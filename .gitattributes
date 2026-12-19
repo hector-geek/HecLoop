@@ -1,0 +1,7 @@
+* text=auto eol=lf
+# Preserve byte-for-byte test evidence, including legacy line endings.
+docs/*.txt -text
+docs/*.log -text
+*.ico binary
+*.png binary
+*.zip binary

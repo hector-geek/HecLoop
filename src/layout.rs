@@ -1,0 +1,176 @@
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+pub fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
+    Rect { x, y, w, h }
+}
+impl Rect {
+    pub fn has(self, x: i32, y: i32) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+    pub fn inset(self, p: i32) -> Self {
+        rect(self.x + p, self.y + p, self.w - 2 * p, self.h - 2 * p)
+    }
+    pub fn overlaps(self, r: Self) -> bool {
+        self.x < r.x + r.w && r.x < self.x + self.w && self.y < r.y + r.h && r.y < self.y + self.h
+    }
+    pub fn scaled(self, s: f32) -> Self {
+        let f = |n: i32| (n as f32 * s).round() as i32;
+        rect(
+            f(self.x),
+            f(self.y),
+            f(self.x + self.w) - f(self.x),
+            f(self.y + self.h) - f(self.y),
+        )
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Control {
+    Profile,
+    Manage,
+    Theme,
+    Lang,
+    On(usize),
+    Key(usize),
+    Interval(usize),
+    Hold(usize),
+    Start,
+    Hot,
+    Process,
+    Refresh,
+    Setting(usize),
+    Info,
+}
+use Control::*;
+#[derive(Default)]
+pub struct Layout {
+    pub scale: f32,
+    pub w: i32,
+    pub h: i32,
+    pub left: Rect,
+    pub right: Rect,
+    pub step: i32,
+    pub items: Vec<(Control, Rect)>,
+}
+impl Layout {
+    pub fn new(width: i32, height: i32, dpi: u32) -> Self {
+        let scale = (dpi as f32 / 96.)
+            .min(width as f32 / 960.)
+            .min(height as f32 / 700.)
+            .max(0.25);
+        let w = (width as f32 / scale).round() as i32;
+        let h = (height as f32 / scale).round() as i32;
+        let cw = w.min(1440);
+        let ch = h.min(980);
+        let x = (w - cw) / 2 + 24;
+        let y = (h - ch) / 2;
+        let rw = (cw * 37 / 100).clamp(342, 470);
+        let left = rect(x, y + 92, cw - rw - 64, ch - 146);
+        let right = rect(x + cw - rw - 48, y + 92, rw, ch - 146);
+        let r = right.x;
+        let end = r + rw;
+        let step = (left.h - 94) / 10;
+        let mut items = vec![(
+            Profile,
+            rect(x + 250, y + 22, (cw - 610).clamp(212, 350), 40),
+        )];
+        items.push((
+            Manage,
+            rect(items[0].1.x + items[0].1.w + 8, y + 22, 40, 40),
+        ));
+        items.extend([
+            (Theme, rect(end - 148, y + 22, 44, 40)),
+            (Lang, rect(end - 96, y + 22, 52, 40)),
+            (Info, rect(end - 36, y + 22, 36, 40)),
+        ]);
+        for i in 0..10 {
+            let a = left.y + 86 + i as i32 * step + (step - 34) / 2;
+            let d = x + left.w;
+            items.extend([
+                (On(i), rect(x + 16, a, 66, 34)),
+                (Key(i), rect(x + 96, a, left.w - 335, 34)),
+                (Interval(i), rect(d - 220, a, 112, 34)),
+                (Hold(i), rect(d - 88, a, 70, 34)),
+            ]);
+        }
+        items.extend([
+            (Start, rect(r + 20, y + 148, rw - 40, 48)),
+            (Hot, rect(r + 20, y + 236, rw - 40, 36)),
+            (Process, rect(r + 20, y + 355, rw - 88, 38)),
+            (Refresh, rect(end - 60, y + 355, 40, 38)),
+        ]);
+        let gap = (ch - 530) / 5;
+        for i in 0..5 {
+            items.push((
+                Setting(i),
+                rect(r + 16, y + 467 + i as i32 * gap, rw - 32, gap),
+            ))
+        }
+        Self {
+            scale,
+            w,
+            h,
+            left,
+            right,
+            step,
+            items,
+        }
+    }
+    pub fn at(&self, c: Control) -> Rect {
+        self.items.iter().find(|(a, _)| *a == c).unwrap().1
+    }
+    pub fn hit(&self, x: i32, y: i32) -> Option<Control> {
+        self.items
+            .iter()
+            .find(|(_, r)| r.has(x, y))
+            .map(|(c, _)| *c)
+    }
+}
+
+pub const MENU_WIDTH: i32 = 340;
+pub const MENU_HEIGHT: i32 = 508;
+/// The anchor and work area are in virtual-screen pixels, including negative origins.
+pub fn place_menu(work: Rect, anchor: (i32, i32), dpi: u32) -> (Rect, f32) {
+    let pad = ((dpi as f32 / 16.).round() as i32).min(work.w.min(work.h) / 8);
+    let safe = work.inset(pad);
+    let scale = (dpi.max(96) as f32 / 96.)
+        .min(safe.w as f32 / MENU_WIDTH as f32)
+        .min(safe.h as f32 / MENU_HEIGHT as f32);
+    let mut r = rect(0, 0, MENU_WIDTH, MENU_HEIGHT).scaled(scale);
+    let axis = |a: i32, edge: i32, span: i32, size: i32| {
+        let v = if a - pad - size >= edge || a > edge + span / 2 {
+            a - pad - size
+        } else {
+            a + pad
+        };
+        v.clamp(edge, edge + span - size)
+    };
+    r.x = axis(anchor.0, safe.x, safe.w, r.w);
+    r.y = axis(anchor.1, safe.y, safe.h, r.h);
+    (r, scale)
+}
+impl Layout {
+    pub fn footer(&self) -> Rect {
+        rect(
+            self.left.x,
+            self.left.y + self.left.h + 10,
+            self.right.x + self.right.w - self.left.x,
+            32,
+        )
+    }
+    pub fn help(&self) -> Rect {
+        rect((self.w - 842) / 2, (self.h - 532) / 2, 842, 532)
+    }
+    pub fn help_buttons(&self) -> [Rect; 2] {
+        let d = self.help();
+        let y = d.y + d.h - 60;
+        [
+            rect(d.x + d.w - 368, y, 222, 40),
+            rect(d.x + d.w - 134, y, 112, 40),
+        ]
+    }
+}

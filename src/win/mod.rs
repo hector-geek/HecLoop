@@ -1,0 +1,618 @@
+use std::{
+    mem::{size_of, zeroed},
+    ptr::{null, null_mut},
+};
+use tenkeyclicker::{engine::*, keys::*, layout::*, profiles::*, scheduler::*};
+use windows_sys::Win32::{
+    Foundation::*,
+    Graphics::Gdi::*,
+    System::{LibraryLoader::*, Performance::*, Threading::*},
+    UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+};
+mod resources;
+use resources::*;
+mod diagnostics;
+mod files;
+mod help;
+mod input;
+mod language;
+mod paint;
+mod processes;
+mod registry;
+mod renderer;
+mod theme;
+mod tray;
+mod ui;
+mod worker;
+use ui::*;
+const STATE: u32 = WM_APP + 1;
+const TRAY: u32 = WM_APP + 2;
+const TOGGLE: u32 = WM_APP + 3;
+use std::cell::RefCell;
+use windows_sys::Win32::{System::Com::*, UI::HiDpi::*};
+thread_local! {static APP:RefCell<Option<App>>=const{RefCell::new(None)};}
+fn alert(s: &str) {
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            wide(s).as_ptr(),
+            wide("TenKeyClicker").as_ptr(),
+            MB_ICONERROR,
+        );
+    }
+}
+pub fn run() {
+    unsafe {
+        SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+        let init = CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED as u32);
+        start();
+        APP.with(|v| drop(v.take()));
+        if init >= 0 {
+            CoUninitialize();
+        }
+    }
+}
+fn start() {
+    unsafe {
+        let Ok((store, mut cfg)) = registry::Store::open() else {
+            alert(
+                "Не удалось открыть настройки. Проверьте реестр.\nCannot load settings. Check registry access and format.",
+            );
+            return;
+        };
+        let class = wide("TenKeyClickerWindow");
+        let mutex = Handle::new(CreateMutexW(
+            null(),
+            0,
+            wide("Local\\TenKeyClicker.Project.SingleInstance").as_ptr(),
+        ));
+        let exists = GetLastError() == ERROR_ALREADY_EXISTS;
+        let tray = tray::Tray::new();
+        if cfg.single && mutex.is_none() {
+            alert("Ошибка защиты от двойного запуска / Mutex failed");
+            return;
+        }
+        if exists && cfg.single {
+            let h = FindWindowW(class.as_ptr(), null());
+            if !h.is_null() {
+                PostMessageW(h, tray.restore, 0, 0);
+            }
+            return;
+        }
+        let inst = GetModuleHandleW(null());
+        let wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(window),
+            hInstance: inst,
+            hIcon: LoadIconW(inst, 1 as _),
+            hIconSm: LoadIconW(inst, 1 as _),
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            lpszClassName: class.as_ptr(),
+            ..zeroed()
+        };
+        if RegisterClassExW(&wc) == 0 {
+            alert("Ошибка класса окна / Window registration failed");
+            return;
+        }
+        let [left, top, w, h] = cfg.rect;
+        let dpi = GetDpiForSystem().max(96);
+        let mut bounds = renderer::native(rect(
+            left.clamp(-100000, 100000),
+            top.clamp(-100000, 100000),
+            w,
+            h,
+        ));
+        let mon = if left == i32::MIN {
+            MonitorFromWindow(null_mut(), MONITOR_DEFAULTTOPRIMARY)
+        } else {
+            MonitorFromRect(&bounds, MONITOR_DEFAULTTONEAREST)
+        };
+        let mut mi: MONITORINFO = zeroed();
+        mi.cbSize = size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(mon, &mut mi) == 0 {
+            return;
+        }
+        let work = mi.rcWork;
+        let mw = work.right - work.left;
+        let mh = work.bottom - work.top;
+        let mut dx = dpi;
+        let mut dy = dpi;
+        if GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) < 0 {
+            dx = dpi
+        }
+        let scale = |n: i32| n * dx as i32 / 96;
+        bounds = renderer::native(rect(0, 0, scale(w.max(644)), scale(h.max(455))));
+        AdjustWindowRectExForDpi(&mut bounds, WS_OVERLAPPEDWINDOW, 0, 0, dx);
+        let width = (bounds.right - bounds.left).min(mw);
+        let height = (bounds.bottom - bounds.top).min(mh);
+        let x = if left == i32::MIN {
+            work.left + (mw - width) / 2
+        } else {
+            left.clamp(work.left, work.right - width)
+        };
+        let y = if top == i32::MIN {
+            work.top + (mh - height) / 2
+        } else {
+            top.clamp(work.top, work.bottom - height)
+        };
+        let hwnd = CreateWindowExW(
+            0,
+            class.as_ptr(),
+            wide(concat!("TenKeyClicker ", env!("CARGO_PKG_VERSION"))).as_ptr(),
+            WS_OVERLAPPEDWINDOW,
+            x,
+            y,
+            width,
+            height,
+            null_mut(),
+            null_mut(),
+            inst,
+            null(),
+        );
+        if hwnd.is_null() {
+            alert("Ошибка создания окна / Window creation failed");
+            return;
+        }
+        let Some(worker) = worker::Worker::new(hwnd) else {
+            alert("Ошибка запуска таймера / Engine initialization failed");
+            DestroyWindow(hwnd);
+            return;
+        };
+        if cfg.rect[0] == i32::MIN {
+            cfg.rect[0] = x;
+            cfg.rect[1] = y;
+        }
+        let warning = store.warning;
+        let mut a = App {
+            h: hwnd,
+            cfg,
+            store,
+            worker,
+            hot: Default::default(),
+            layout: Default::default(),
+            canvas: None,
+            focus: None,
+            hover: None,
+            down: None,
+            keyboard: false,
+            running: false,
+            state: 0,
+            everywhere: false,
+            startup: registry::startup(),
+            processes: Vec::new(),
+            popup: None,
+            rename: None,
+            interval: None,
+            notice: String::new(),
+            info: None,
+            dirty: false,
+            wheel: 0,
+            track_leave: false,
+            hidden: false,
+            tracking: false,
+            taskmsg: tray.explorer,
+            restoremsg: tray.restore,
+            tray,
+            suspended: false,
+            high: 0,
+        };
+        a.apply_theme();
+        a.resize();
+        a.rebind();
+        if a.cfg.top {
+            a.set_top(true);
+        }
+        if a.cfg.tray {
+            a.hide();
+        }
+        let show = !a.hidden;
+        let maximized = a.cfg.maximized;
+        a.tracking = true;
+        APP.with(|v| v.replace(Some(a)));
+        if show {
+            ShowWindow(hwnd, if maximized { SW_SHOWMAXIMIZED } else { SW_SHOW });
+            UpdateWindow(hwnd);
+        }
+        if warning {
+            MessageBoxW(hwnd,wide("Восстановлены доступные настройки. Повреждённые данные пропущены.\nRecovered available settings. Invalid data was skipped.").as_ptr(),wide("TenKeyClicker").as_ptr(),MB_ICONWARNING);
+        }
+        let mut msg = zeroed();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            if msg.message != WM_KEYDOWN
+                || msg.wParam != VK_SPACE as usize
+                || APP.with(|v| {
+                    v.borrow()
+                        .as_ref()
+                        .is_some_and(|a| a.rename.is_some() || a.popup.is_some())
+                })
+            {
+                TranslateMessage(&msg);
+            }
+            DispatchMessageW(&msg);
+            tray::finish_close();
+        }
+        drop(mutex);
+    }
+}
+unsafe extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        if m == WM_ERASEBKGND {
+            return 1;
+        }
+        if m == WM_GETMINMAXINFO && l != 0 {
+            let dpi = GetDpiForWindow(h).max(96) as i32;
+            let r = &mut *(l as *mut MINMAXINFO);
+            r.ptMinTrackSize = POINT {
+                x: 660 * dpi / 96,
+                y: 496 * dpi / 96,
+            };
+            return 0;
+        }
+        if m == WM_DESTROY {
+            PostQuitMessage(0);
+            return 0;
+        }
+        let result = APP.with(|cell| {
+            let Ok(mut slot) = cell.try_borrow_mut() else {
+                if m == WM_PAINT {
+                    ValidateRect(h, null());
+                    return Some(0);
+                }
+                if matches!(
+                    m,
+                    WM_CLOSE | WM_INPUT | WM_HOTKEY | WM_TIMER | WM_SYSCOMMAND
+                ) && m != WM_INPUT
+                {
+                    return Some(0);
+                }
+                return None;
+            };
+            let app = slot.as_mut()?;
+            if app.h != h {
+                return None;
+            }
+            app.handle(m, w, l)
+        });
+        // Present the pressed state before process enumeration, even for a fast click.
+        if m == WM_LBUTTONDOWN && result.is_some() {
+            UpdateWindow(h);
+        }
+        match result {
+            Some(v) => v,
+            None => DefWindowProcW(h, m, w, l),
+        }
+    }
+}
+impl App {
+    // Navigation inside a popup must not also trigger a global action.
+    fn reserved(&self) -> bool {
+        (self.tray.open() || self.info.is_some())
+            && matches!(
+                HOT[self.cfg.active().hot].1,
+                VK_ESCAPE
+                    | VK_TAB
+                    | VK_UP
+                    | VK_DOWN
+                    | VK_LEFT
+                    | VK_RIGHT
+                    | VK_SPACE
+                    | VK_RETURN
+                    | VK_HOME
+                    | VK_END
+            )
+    }
+    fn handle(&mut self, m: u32, w: WPARAM, l: LPARAM) -> Option<isize> {
+        unsafe {
+            let h = self.h;
+            if m == self.restoremsg && m != 0 {
+                self.restore();
+                return Some(0);
+            }
+            if m == self.taskmsg && m != 0 && self.hidden {
+                self.tray.dismiss();
+                self.tray.shown = false;
+                if !self.tray.update(h, self.state, self.cfg.en) {
+                    self.restore();
+                }
+                return Some(0);
+            }
+            match m {
+                WM_PAINT => {
+                    let regions = renderer::update_regions(h);
+                    let mut ps = zeroed();
+                    let dc = BeginPaint(h, &mut ps);
+                    if !dc.is_null() {
+                        self.paint(dc, ps.rcPaint, regions.as_slice());
+                    }
+                    EndPaint(h, &ps);
+                }
+                WM_SIZE => {
+                    if w != SIZE_MINIMIZED as usize && !self.hidden {
+                        self.resize();
+                        self.redraw();
+                        if (IsZoomed(h) != 0) != self.cfg.maximized {
+                            self.remember()
+                        }
+                    }
+                }
+                WM_DPICHANGED if l != 0 => {
+                    let r = *(l as *const RECT);
+                    SetWindowPos(
+                        h,
+                        null_mut(),
+                        r.left,
+                        r.top,
+                        r.right - r.left,
+                        r.bottom - r.top,
+                        SWP_NOACTIVATE | SWP_NOZORDER,
+                    );
+                    self.resize();
+                    self.redraw()
+                }
+                WM_EXITSIZEMOVE => self.remember(),
+                WM_SYSCOMMAND if w & 0xfff0 == SC_MINIMIZE as usize => {
+                    self.hide();
+                    if !self.hidden {
+                        return None;
+                    }
+                }
+                WM_TIMER => match w {
+                    2 => {
+                        self.flush();
+                    }
+                    3 => {
+                        KillTimer(h, 3);
+                        self.notice.clear();
+                        self.foot()
+                    }
+                    8 => {
+                        if self.hot.poll() && !self.reserved() {
+                            self.toggle()
+                        }
+                    }
+                    _ => {}
+                },
+                WM_LBUTTONDOWN => {
+                    let (x, y) = self.point(l);
+                    self.press(x, y)
+                }
+                WM_LBUTTONUP => {
+                    let (x, y) = self.point(l);
+                    self.release(x, y)
+                }
+                WM_CAPTURECHANGED => {
+                    if let Some(c) = self.down.take() {
+                        self.damage_control(c)
+                    }
+                    if let Some(panel) = &mut self.info {
+                        panel.down = None;
+                        self.damage(self.layout.help());
+                    }
+                    if let Some(p) = &mut self.popup {
+                        p.drag = None;
+                    }
+                }
+                WM_MOUSEMOVE => {
+                    let (x, y) = self.point(l);
+                    if !self.track_leave {
+                        let mut track = TRACKMOUSEEVENT {
+                            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: h,
+                            dwHoverTime: 32,
+                        };
+                        self.track_leave = TrackMouseEvent(&mut track) != 0;
+                    }
+                    self.motion(x, y)
+                }
+                WM_NCMOUSEMOVE => {
+                    if self.hover.is_some() {
+                        self.leave();
+                    }
+                    return None;
+                }
+                0x02a3 => self.leave(), // WM_MOUSELEAVE
+                WM_MOUSEWHEEL => {
+                    self.wheel += (w >> 16) as i16 as i32;
+                    let n = self.wheel / 120;
+                    self.wheel %= 120;
+                    if n != 0 {
+                        self.scroll(n * 3)
+                    }
+                }
+                WM_KILLFOCUS => {
+                    self.commit_interval();
+                    if self.popup.is_some() {
+                        self.close_popup();
+                    }
+                    self.down = None;
+                    self.hover = None;
+                    self.keyboard = false;
+                    self.redraw()
+                }
+                WM_KEYDOWN => {
+                    let k = w as u16;
+                    if k == VK_CONTROL {
+                        return Some(0);
+                    }
+                    if self.info.is_some() {
+                        if l & (1 << 30) == 0 {
+                            self.help_key(k);
+                        }
+                        return Some(0);
+                    }
+                    if k == b'A' as u16 && GetKeyState(VK_CONTROL as i32) < 0 {
+                        if let Some(n) = &mut self.rename {
+                            n.select = true;
+                            self.redraw()
+                        } else if let Some(Control::Interval(i)) = self.focus {
+                            self.interval = Some((i, String::new()));
+                            self.redraw()
+                        }
+                    } else if k == b'V' as u16 && GetKeyState(VK_CONTROL as i32) < 0 {
+                        self.paste();
+                    } else if l & (1 << 30) == 0 || !matches!(k, VK_SPACE | VK_RETURN) {
+                        self.key(k);
+                    }
+                }
+                WM_CHAR => {
+                    let ch = w as u16;
+                    if (0xd800..=0xdbff).contains(&ch) {
+                        self.high = ch
+                    } else {
+                        let n = if self.high != 0 && (0xdc00..=0xdfff).contains(&ch) {
+                            0x10000 + ((self.high as u32 - 0xd800) << 10) + (ch as u32 - 0xdc00)
+                        } else {
+                            ch as u32
+                        };
+                        self.high = 0;
+                        if let Some(c) = char::from_u32(n) {
+                            self.character(c)
+                        }
+                    }
+                }
+                WM_HOTKEY if w == 33 => {
+                    if self.hot.registered(l) {
+                        self.toggle()
+                    }
+                }
+                WM_INPUT => {
+                    if self.hot.raw(l)
+                        && !self.reserved()
+                        && self.popup.is_none()
+                        && self.rename.is_none()
+                    {
+                        PostMessageW(h, TOGGLE, 0, 0);
+                    }
+                    return None;
+                }
+                TOGGLE => {
+                    if self.interval.is_none() || HOT[self.cfg.active().hot].1 <= 6 {
+                        self.toggle()
+                    }
+                }
+                STATE => {
+                    if w == 3 {
+                        self.running = false;
+                        self.state = 0;
+                        self.sync_tray();
+                        self.refresh_help();
+                        self.warning(
+                            "Сбой таймера. Перезапустите программу.",
+                            "Timer failure. Restart the app.",
+                        );
+                        self.redraw()
+                    } else if self.running && w != 0 {
+                        self.state = w;
+                        self.refresh_help();
+                        self.sync_tray();
+                        let d = self.layout.right;
+                        self.damage(rect(d.x, d.y, d.w, 50));
+                    } else if !self.running && w == 0 {
+                        self.refresh_help();
+                    }
+                }
+                WM_POWERBROADCAST => {
+                    match w as u32 {
+                        PBT_APMSUSPEND => {
+                            self.suspended = true;
+                            if self.running {
+                                self.worker.send(worker::Command::Stop);
+                                self.state = 2;
+                                self.refresh_help();
+                                self.sync_tray();
+                            }
+                        }
+                        PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND | PBT_APMRESUMECRITICAL => {
+                            if self.suspended && self.running {
+                                self.worker.send(worker::Command::Start(
+                                    self.cfg.active().clone(),
+                                    self.everywhere,
+                                ))
+                            }
+                            self.suspended = false;
+                            self.worker.changed();
+                            self.redraw();
+                        }
+                        _ => {}
+                    }
+                    return Some(1);
+                }
+                TRAY if self.hidden => match l as u32 {
+                    WM_LBUTTONDBLCLK => self.restore(),
+                    WM_RBUTTONUP => {
+                        tray::menu(self);
+                        self.worker.changed();
+                    }
+                    _ => {}
+                },
+                WM_QUERYENDSESSION => {
+                    self.commit_interval();
+                    self.flush();
+                    return Some(1);
+                }
+                WM_CLOSE | WM_ENDSESSION if m == WM_CLOSE || w != 0 => {
+                    self.tray.dismiss();
+                    self.worker.send(worker::Command::Stop);
+                    self.running = false;
+                    self.state = 0;
+                    self.sync_tray();
+                    self.commit_interval();
+                    self.remember();
+                    if !self.flush()
+                        && m == WM_CLOSE
+                        && MessageBoxW(
+                            h,
+                            wide(self.l(
+                                "Не удалось сохранить настройки. Выйти без сохранения?",
+                                "Save failed. Exit without saving?",
+                            ))
+                            .as_ptr(),
+                            wide("TenKeyClicker").as_ptr(),
+                            MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
+                        ) != IDYES
+                    {
+                        self.redraw();
+                        return Some(0);
+                    }
+                    self.hot.clear(h);
+                    self.tray.remove(h);
+                    DestroyWindow(h);
+                }
+                _ => return None,
+            }
+            Some(0)
+        }
+    }
+    fn paste(&mut self) {
+        unsafe {
+            use windows_sys::Win32::System::{DataExchange::*, Memory::*};
+            if self.rename.is_none()
+                && self.popup.is_none()
+                && !matches!(self.focus, Some(Control::Interval(_)))
+            {
+                return;
+            }
+            if OpenClipboard(self.h) == 0 {
+                return;
+            }
+            let b = GetClipboardData(13);
+            if !b.is_null() {
+                let p = GlobalLock(b) as *const u16;
+                if !p.is_null() {
+                    let s = text(std::slice::from_raw_parts(p, (GlobalSize(b) / 2).min(256)));
+                    GlobalUnlock(b);
+                    if self.popup.is_some()
+                        || self.rename.is_some()
+                        || s.trim().chars().all(|c| c.is_ascii_digit())
+                    {
+                        for c in s.trim().chars().filter(|c| !c.is_control()) {
+                            self.character(c);
+                        }
+                    }
+                }
+            }
+            CloseClipboard();
+        }
+    }
+}

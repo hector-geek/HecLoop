@@ -1,0 +1,310 @@
+use tenkeyclicker::{engine::*, keys::*, profiles::*, scheduler::*};
+#[test]
+fn indices_and_migration() {
+    let p = Profile::new("Проверка 🦀");
+    assert_eq!(
+        p.rows.map(|r| KEYS[r.key].0),
+        [
+            "1", "2", "3", "4", "5", "6", "Q", "Space", "LButton", "RButton"
+        ]
+    );
+    assert_eq!(HOT[p.hot], ("MButton", 4));
+    assert!(p.rows.iter().all(|r| !r.on));
+    for k in 0..118 {
+        for ms in [1, 2, 9, 10, 100, 1000, 600000] {
+            let mut q = p.clone();
+            q.rows[9].key = k;
+            q.rows[9].ms = ms;
+            q.hot = k % 109;
+            assert_eq!(Profile::from_legacy(&q.legacy()), Some(q.clone()));
+            assert_eq!(Profile::import(&q.export()), Some(q));
+        }
+    }
+}
+#[test]
+fn invalid_binary() {
+    let mut b = Config::default().encode();
+    for n in 0..b.len() {
+        assert!(Config::decode(&b[..n]).is_none());
+        b[n] ^= 1;
+        assert!(Config::decode(&b).is_none());
+        b[n] ^= 1;
+    }
+    let p = Profile::new("x");
+    for k in [4, 44, 84, 124, 164, 168, 250] {
+        let mut b = p.legacy();
+        b[k..k + 4].fill(255);
+        if k >= 168 {
+            b[k..k + 2].copy_from_slice(&0xd800u16.to_le_bytes());
+        }
+        assert!(Profile::from_legacy(&b).is_none());
+    }
+}
+#[test]
+fn profile_management() {
+    let mut c = Config::default();
+    c.edit().rows[0].ms = 10;
+    let mut p = c.active().clone();
+    p.name = "Copy".into();
+    p.target = "Test.exe".into();
+    c.put(p.clone(), false).unwrap();
+    c.edit().rows[0].ms = 55;
+    assert_eq!(c.put(Profile::new("copy"), false), Err(Issue::Duplicate));
+    assert_eq!(Config::decode(&c.encode()).unwrap(), c);
+    p.name = "New".into();
+    c.put(p, true).unwrap();
+    c.delete();
+    assert_eq!(c.active().rows[0].ms, 10);
+    for i in 1..24 {
+        c.put(Profile::new(&i.to_string()), false).unwrap();
+    }
+    assert_eq!(c.put(Profile::new("24"), false), Err(Issue::Full));
+    assert_eq!(Config::decode(&c.encode()), Some(c));
+}
+#[test]
+fn conflicts() {
+    let mut p = Profile::new("abc");
+    assert_eq!(p.check(), Err(Issue::Empty));
+    p.rows[0].on = true;
+    p.rows[1] = p.rows[0];
+    assert!(p.check().is_ok());
+    p.rows[1].hold = true;
+    assert_eq!(p.check(), Err(Issue::Duplicate));
+    p.rows[1].key = 116;
+    assert_eq!(p.check(), Err(Issue::Wheel));
+    p.rows[1].key = 113;
+    assert_eq!(p.check(), Err(Issue::Conflict));
+}
+#[test]
+fn deadlines() {
+    for hz in [32768, 3579545, 10000000, 24000001, 100000000] {
+        for ms in 1..=14 {
+            let mut c = Clock::new(0, hz, ms);
+            for k in 1..=10000 {
+                assert_eq!(c.due, (hz * k * ms as i64 + 999) / 1000);
+                c.advance(c.due);
+            }
+            let day = hz * 86400;
+            c.advance(day);
+            assert!(c.due > day && c.due - day <= (hz * ms as i64 + 999) / 1000);
+        }
+    }
+    assert_eq!(relative(0, 1000), -1);
+    assert_eq!(relative(1, 1000), -10000);
+}
+#[derive(Default)]
+struct Mock {
+    t: i64,
+    focus: bool,
+    mouse: bool,
+    fail: bool,
+    sent: Vec<(usize, Kind)>,
+}
+impl Sink for Mock {
+    fn eligible(&mut self, m: bool) -> bool {
+        self.focus && (!m || self.mouse)
+    }
+    fn now(&self) -> i64 {
+        self.t
+    }
+    fn send(&mut self, k: usize, kind: Kind) -> u32 {
+        self.sent.push((k, kind));
+        match kind {
+            Kind::Pair if !self.fail => 2,
+            Kind::Up if self.fail => 0,
+            _ => 1,
+        }
+    }
+}
+#[test]
+fn partial_and_stop() {
+    for i in 0..116 {
+        let mut s = Mock {
+            focus: true,
+            mouse: true,
+            fail: true,
+            ..Mock::default()
+        };
+        let mut e = Engine::default();
+        let mut p = Profile::new("a");
+        p.rows[0].on = true;
+        p.rows[0].key = i;
+        e.start(p.rows, 1000, 0);
+        s.t = 100;
+        e.tick(&mut s, 1000);
+        assert!(!e.clean());
+        e.enabled = false;
+        assert!(!e.release(&mut s));
+        s.fail = false;
+        assert!(e.release(&mut s));
+        assert_eq!(s.sent.last(), Some(&(i, Kind::Up)));
+    }
+}
+#[test]
+fn run_pause_repeat() {
+    let mut s = Mock {
+        focus: true,
+        mouse: true,
+        ..Mock::default()
+    };
+    let mut p = Profile::new("a");
+    for r in &mut p.rows {
+        r.on = true;
+        r.ms = 1;
+    }
+    p.rows[1].hold = true;
+    let mut e = Engine::default();
+    for _ in 0..10000 {
+        s.sent.clear();
+        e.start(p.rows, 1000, 0);
+        s.t = 1;
+        e.tick(&mut s, 1000);
+        assert_eq!(s.sent.len(), 10);
+        s.focus = false;
+        assert_eq!(e.tick(&mut s, 1000), (false, None));
+        assert!(e.clean());
+        s.focus = true;
+        s.mouse = false;
+        s.t = 60000;
+        e.tick(&mut s, 1000);
+        assert_eq!(s.sent.len(), 19);
+        s.mouse = true;
+        e.enabled = false;
+        assert!(e.release(&mut s));
+    }
+}
+#[test]
+fn dpi_layout() {
+    use tenkeyclicker::layout::*;
+    for dpi in [96, 120, 144, 168, 192] {
+        for w in (644..=1744).step_by(50) {
+            for h in (455..=1055).step_by(50) {
+                let l = Layout::new(w * dpi / 96, h * dpi / 96, dpi as u32);
+                assert_eq!(l.items.len(), 54);
+                for (i, (c, d)) in l.items.iter().enumerate() {
+                    assert!(d.x >= 0 && d.y >= 0 && d.x + d.w <= l.w && d.y + d.h <= l.h);
+                    assert_eq!(l.hit(d.x + d.w / 2, d.y + d.h / 2), Some(*c));
+                    for (e, r) in &l.items[..i] {
+                        assert!(!d.overlaps(*r), "{c:?} {e:?} {d:?} {r:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+#[test]
+fn ten_rows_and_lost_focus_between_events() {
+    struct Switch {
+        calls: u32,
+    }
+    impl Sink for Switch {
+        fn now(&self) -> i64 {
+            2000
+        }
+        fn eligible(&mut self, _: bool) -> bool {
+            self.calls == 0
+        }
+        fn send(&mut self, _: usize, _: Kind) -> u32 {
+            self.calls += 1;
+            2
+        }
+    }
+    let mut p = Profile::new("test");
+    for r in &mut p.rows {
+        r.on = true;
+    }
+    let mut e = Engine::default();
+    e.start(p.rows, 1000, 0);
+    let mut sink = Switch { calls: 0 };
+    assert_eq!(e.tick(&mut sink, 1000), (false, None));
+    assert_eq!(sink.calls, 1);
+}
+#[test]
+fn held_button_fails_to_release() {
+    let mut p = Profile::new("test");
+    p.rows[8].on = true;
+    p.rows[8].hold = true;
+    let mut e = Engine::default();
+    e.start(p.rows, 1000, 0);
+    let mut s = Mock {
+        focus: true,
+        mouse: true,
+        ..Mock::default()
+    };
+    e.tick(&mut s, 1000);
+    s.mouse = false;
+    s.fail = true;
+    e.tick(&mut s, 1000);
+    assert!(!e.clean());
+    e.enabled = false;
+    s.fail = false;
+    assert_eq!(e.tick(&mut s, 1000), (false, None));
+    assert!(e.clean());
+}
+
+#[test]
+fn tray_work_areas_mixed_dpi() {
+    use tenkeyclicker::layout::*;
+    for (x, y, w, h) in [
+        (0, 0, 1920, 1080),
+        (-1920, 170, 1920, 1080),
+        (1920, -200, 3840, 2160),
+        (0, -768, 1366, 768),
+        (-800, -600, 800, 600),
+    ] {
+        for dpi in [96, 120, 144, 168, 192] {
+            for (left, top, right, bottom) in [
+                (0, 0, 0, 48),
+                (0, 60, 0, 0),
+                (60, 0, 0, 0),
+                (0, 0, 64, 0),
+                (0, 0, 0, 0),
+            ] {
+                let work = rect(x + left, y + top, w - left - right, h - top - bottom);
+                for px in [x, x + w / 2, x + w - 1] {
+                    for py in [y, y + h / 2, y + h - 1] {
+                        let (menu, s) = place_menu(work, (px, py), dpi);
+                        assert!(menu.w > 0 && menu.h > 0);
+                        assert!(work.has(menu.x, menu.y));
+                        assert!(work.has(menu.x + menu.w - 1, menu.y + menu.h - 1));
+                        assert!(s <= dpi as f32 / 96.);
+                        assert_eq!(
+                            (menu.w, menu.h),
+                            (
+                                (MENU_WIDTH as f32 * s).round() as i32,
+                                (MENU_HEIGHT as f32 * s).round() as i32
+                            )
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+#[test]
+fn help_fits_both_columns_and_footer() {
+    use tenkeyclicker::layout::*;
+    for dpi in [96, 120, 144, 168, 192] {
+        for (w, h) in [
+            (644, 455),
+            (960, 700),
+            (1080, 754),
+            (1366, 720),
+            (1920, 1048),
+            (3840, 2112),
+        ] {
+            let layout = Layout::new(w, h, dpi);
+            let d = layout.help().inset(-6).scaled(layout.scale);
+            assert!(d.x >= 0 && d.y >= 0 && d.x + d.w <= w && d.y + d.h <= h);
+            let f = layout.footer().scaled(layout.scale);
+            assert!(!d.overlaps(f) && f.y + f.h <= h);
+            let [a, b] = layout
+                .help_buttons()
+                .map(|r| r.inset(-3).scaled(layout.scale));
+            assert!(!a.overlaps(b));
+            for r in [a, b] {
+                assert!(d.has(r.x, r.y) && d.has(r.x + r.w - 1, r.y + r.h - 1));
+            }
+        }
+    }
+}

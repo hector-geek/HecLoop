@@ -1,0 +1,137 @@
+name: Windows x64
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Test and package Windows x64
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      TARGET: x86_64-pc-windows-msvc
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Rust and locate the Windows SDK
+        shell: pwsh
+        run: |
+          rustup show active-toolchain
+          rustc --version
+          if (-not (Get-Command rc.exe -ErrorAction SilentlyContinue)) {
+            $sdk = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Directory |
+              Where-Object { $_.Name -match '^10\.0\.\d+\.\d+$' -and (Test-Path "$_\x64\rc.exe") } |
+              Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+            if (-not $sdk) { throw 'Windows SDK rc.exe is missing' }
+            "$($sdk.FullName)\x64" >> $env:GITHUB_PATH
+          }
+
+      - name: Audit public files, documentation, and release metadata
+        run: |
+          cargo fmt --all --check
+          python tools/author_preflight.py
+          python tools/public_preflight.py
+          python tools/handbook.py check
+          python tools/release_preflight.py
+      - name: Download locked dependencies
+        run: cargo fetch --locked --target $env:TARGET
+      - name: Run native Win32 and regression tests
+        run: cargo test --frozen --release --target $env:TARGET -- --test-threads=1
+      - name: Build the standalone executable
+        run: cargo build --frozen --release --target $env:TARGET --bin TenKeyClicker
+
+      - name: Verify PE architecture, version and SHA-256
+        shell: pwsh
+        run: |
+          $exe = "target\$env:TARGET\release\TenKeyClicker.exe"
+          $extra = @()
+          if ($env:GITHUB_REF_TYPE -eq 'tag') { $extra = @('--tag', $env:GITHUB_REF_NAME) }
+          python tools/package_windows.py $exe @extra
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $digest = (Get-FileHash dist/TenKeyClicker.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ((Get-Content dist/SHA256.txt -Raw).Trim() -cne "$digest  TenKeyClicker.exe") {
+            throw 'SHA-256 mismatch'
+          }
+          $versionInfo = (Get-Item dist/TenKeyClicker.exe).VersionInfo
+          $metadata = @($versionInfo.CompanyName, $versionInfo.LegalCopyright, $versionInfo.Comments) -join "`n"
+          if ($metadata -match '(?i)[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}' -or
+              $metadata.Contains('Users' + [char]92) -or $metadata.Contains('/' + 'home' + '/')) {
+            throw 'Executable resources contain an email address or personal user path'
+          }
+          if ($versionInfo.CompanyName -ne 'TenKeyClicker Project' -or
+              $versionInfo.LegalCopyright -ne 'Copyright (c) 2026 TenKeyClicker Project' -or
+              $versionInfo.ProductName -ne 'TenKeyClicker') {
+            throw 'Executable publisher metadata does not match the neutral project identity'
+          }
+          "TenKeyClicker.exe · SHA-256 $digest" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Upload EXE and checksum
+        if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: TenKeyClicker-Windows-x64
+          path: |
+            dist/TenKeyClicker.exe
+            dist/SHA256.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    name: Publish verified Stable release
+    needs: windows
+    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: TenKeyClicker-Windows-x64
+          path: dist
+          digest-mismatch: error
+      - name: Verify tag, notes, and downloaded files
+        env:
+          EXPECTED: ${{ github.ref_name }}
+        run: |
+          test "$GITHUB_REPOSITORY" = "hector-geek/TenKeyClicker"
+          [[ "$EXPECTED" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          notes="docs/releases/${EXPECTED#v}.md"
+          test -s "$notes"
+          test -s dist/SHA256.txt
+          test "$(cat dist/SHA256.txt)" = "$(sha256sum dist/TenKeyClicker.exe | awk '{print $1 "  TenKeyClicker.exe"}')"
+          (cd dist && sha256sum --check --strict SHA256.txt)
+      - name: Create or update GitHub Stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes="docs/releases/${GITHUB_REF_NAME#v}.md"
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "TenKeyClicker $GITHUB_REF_NAME" \
+              --notes-file "$notes"
+            gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --clobber dist/TenKeyClicker.exe dist/SHA256.txt
+          else
+            gh release create "$GITHUB_REF_NAME" \
+              --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "TenKeyClicker $GITHUB_REF_NAME" \
+              --notes-file "$notes" \
+              dist/TenKeyClicker.exe dist/SHA256.txt
+          fi
