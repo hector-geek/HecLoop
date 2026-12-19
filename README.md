@@ -35,11 +35,12 @@ Version 3.0 can import supported settings from earlier TenKeyClicker versions. S
 
 ## Screenshots
 
-An optional real capture of the English main window:
-
-### Main Window
-
-<img src="docs/screenshots/main-light-en.png" alt="TenKeyClicker main window in English" width="540">
+<table width="100%">
+  <tr>
+    <td width="50%" align="center"><strong>Dark Theme</strong><br><a href="docs/screenshots/main-dark-ru.png"><img src="docs/screenshots/main-dark-ru.png" alt="TenKeyClicker main window, dark theme, Russian interface" width="100%"></a></td>
+    <td width="50%" align="center"><strong>Light Theme</strong><br><a href="docs/screenshots/main-light-en.png"><img src="docs/screenshots/main-light-en.png" alt="TenKeyClicker main window, light theme, English interface" width="100%"></a></td>
+  </tr>
+</table>
 
 ## Build and test on Windows
 
