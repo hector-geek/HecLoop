@@ -35,11 +35,12 @@ TenKeyClicker — нативный кликер для Windows 10 22H2 и Window
 
 ## Скриншоты
 
-Необязательный настоящий снимок главного окна на русском языке:
-
-### Главное окно
-
-<img src="docs/screenshots/main-dark-ru.png" alt="Главное окно TenKeyClicker на русском языке" width="540">
+<table width="100%">
+  <tr>
+    <td width="50%" align="center"><strong>Тёмная тема</strong><br><a href="docs/screenshots/main-dark-ru.png"><img src="docs/screenshots/main-dark-ru.png" alt="Главное окно TenKeyClicker, тёмная тема, русский интерфейс" width="100%"></a></td>
+    <td width="50%" align="center"><strong>Светлая тема</strong><br><a href="docs/screenshots/main-light-en.png"><img src="docs/screenshots/main-light-en.png" alt="Главное окно TenKeyClicker, светлая тема, английский интерфейс" width="100%"></a></td>
+  </tr>
+</table>
 
 ## Сборка и тестирование в Windows
 
