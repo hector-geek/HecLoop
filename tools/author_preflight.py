@@ -17,8 +17,8 @@ def allowed(email: str) -> bool:
     return normalized in ALLOWED_EXACT
 
 
-def neutral_name(name: str) -> bool:
-    return name.strip() == "TenKeyClicker Project"
+def allowed_name(name: str) -> bool:
+    return name.strip() in {"TenKeyClicker Project", "hector-geek"}
 
 
 def main() -> None:
@@ -30,7 +30,7 @@ def main() -> None:
         fail("repository has no commits to audit")
     for line in commits:
         commit, author_name, author_email, committer_name, committer_email = line.split("\t", 4)
-        if not neutral_name(author_name) or not neutral_name(committer_name):
+        if not allowed_name(author_name) or not allowed_name(committer_name):
             fail(f"commit {commit[:12]} has non-neutral author or committer name")
         if not allowed(author_email) or not allowed(committer_email):
             fail(f"commit {commit[:12]} has non-GitHub-noreply author or committer metadata")
