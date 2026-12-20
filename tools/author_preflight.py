@@ -1,50 +1,106 @@
-"""Reject commit and annotated-tag metadata that exposes personal email."""
-from pathlib import Path
+"""Audit raw Git objects and every outgoing tree without printing personal data."""
+from functools import lru_cache
+import re
 import subprocess
 import sys
 
-ROOT = Path(__file__).resolve().parents[1]
-ALLOWED_EXACT = {"370945328+hector-geek@users." + "noreply.github.com"}
+import public_preflight as public
+
+EMAIL = "370945328+hector-geek@users." + "noreply.github.com"
+NAME = "Hector Geek"
+BASE = "aa7b6fc765af730d3d8b2f2901d6e40fec97654a"
+OLD_TAG = "04b263747bbfa5af78b5266223f8a8539802de47"
 
 
-def fail(message: str) -> None:
-    print(f"author preflight: {message}", file=sys.stderr)
-    raise SystemExit(1)
+def git(*args):
+    return subprocess.run(["git", "--no-replace-objects", *args], cwd=public.ROOT,
+                          check=True, capture_output=True).stdout
 
 
-def allowed(email: str) -> bool:
-    normalized = email.strip().strip("<>").lower()
-    return normalized in ALLOWED_EXACT
+def fail(msg):
+    sys.exit(f"Git privacy check failed: {msg}")
 
 
-def allowed_name(name: str) -> bool:
-    return name.strip() in {"TenKeyClicker Project", "hector-geek"}
+def identity(line, historical):
+    names = {NAME}
+    if historical:
+        names.update({"TenKeyClicker Project", "hector-geek"})
+    if not any(re.fullmatch(re.escape(f"{name} <{EMAIL}>") + r" [0-9]+ [+-][0-9]{4}", line)
+               for name in names):
+        fail("unapproved name or email")
 
 
-def main() -> None:
-    commits = subprocess.run(
-        ["git", "log", "--all", "--format=%H%x09%an%x09%ae%x09%cn%x09%ce"],
-        cwd=ROOT, check=True, capture_output=True, text=True,
-    ).stdout.splitlines()
-    if not commits:
-        fail("repository has no commits to audit")
-    for line in commits:
-        commit, author_name, author_email, committer_name, committer_email = line.split("\t", 4)
-        if not allowed_name(author_name) or not allowed_name(committer_name):
-            fail(f"commit {commit[:12]} has non-neutral author or committer name")
-        if not allowed(author_email) or not allowed(committer_email):
-            fail(f"commit {commit[:12]} has non-GitHub-noreply author or committer metadata")
+def metadata(kind, oid, historical):
+    data = git("cat-file", kind, oid).decode("utf-8")
+    headers, message = data.split("\n\n", 1)
+    required = {"tagger"} if kind == "tag" else {"author", "committer"}
+    for line in headers.splitlines():
+        key, value = line.split(" ", 1)
+        if key in required:
+            identity(value, historical)
+            required.remove(key)
+        elif key in ("tree", "parent", "object") and re.fullmatch("[a-f0-9]{40}", value):
+            continue
+        elif kind == "tag" and (line == "type commit" or re.fullmatch(r"tag v\d+\.\d+\.\d+", line)):
+            continue
+        else:
+            fail(f"signature or unreviewed header at {oid[:12]}")
+    if required or re.search(r"(?im)^\s*(?:co-authored-by:|signed-off-by:|-----BEGIN )", message):
+        fail(f"missing identity, extra attribution or signature at {oid[:12]}")
+    public.audit_text(message, f"{kind} {oid[:12]}")
 
-    tags = subprocess.run(
-        ["git", "for-each-ref", "--format=%(refname:short)%09%(taggeremail)", "refs/tags"],
-        cwd=ROOT, check=True, capture_output=True, text=True,
-    ).stdout.splitlines()
+
+@lru_cache(maxsize=512)
+def blob(oid):
+    return git("cat-file", "blob", oid)
+
+
+def tree(commit, reviewed):
+    files = {}
+    for entry in git("ls-tree", "-rz", commit).split(b"\0"):
+        if not entry:
+            continue
+        header, path = entry.split(b"\t", 1)
+        mode, kind, oid = header.decode().split()
+        if kind != "blob" or mode not in ("100644", "100755"):
+            fail("submodule or symlink in outgoing commit")
+        files[path.decode()] = oid
+    manifest = "tools/public-files.txt"
+    if manifest not in files:
+        fail("missing manifest in outgoing tree")
+    public.check_list(blob(files[manifest]), list(files))
+    for path, oid in files.items():
+        if (path, oid) not in reviewed:
+            public.audit_blob(path, blob(oid))
+            reviewed.add((path, oid))
+
+
+def main():
+    if git("rev-parse", "--is-shallow-repository").strip() != b"false":
+        fail("full history required")
+    commits = git("rev-list", "HEAD", "--tags", "--remotes", "--branches").decode().splitlines()
+    historical = set(git("rev-list", BASE).decode().splitlines())
+    outgoing = set(git("rev-list", "HEAD", "--tags", "--not", BASE).decode().splitlines())
+    reviewed = set()
+    for commit in commits:
+        # Other local worktrees may have old branches that will never be sent.
+        metadata("commit", commit, commit in historical or commit not in outgoing)
+        if commit in outgoing:
+            tree(commit, reviewed)
+    tags = git("for-each-ref", "--format=%(objecttype) %(objectname) %(refname)", "refs/tags").decode().splitlines()
     for line in tags:
-        name, email = line.split("\t", 1)
-        if email and not allowed(email):
-            fail(f"annotated tag {name} has non-GitHub-noreply tagger metadata")
-    print(f"Author privacy passed: {len(commits)} commits and {len(tags)} tags audited.")
+        kind, oid, ref = line.split(" ", 2)
+        if not re.fullmatch(r"refs/tags/v(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}", ref):
+            fail("unexpected tag")
+        if kind == "tag":
+            metadata(kind, oid, oid == OLD_TAG)
+        elif kind != "commit":
+            fail("unexpected tag target")
+    print(f"Git privacy passed for {len(commits)} commits, {len(tags)} tags and {len(outgoing)} new trees.")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (ValueError, OSError, subprocess.CalledProcessError):
+        fail("incomplete audit or unapproved data")

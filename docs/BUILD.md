@@ -4,34 +4,23 @@
 
 ## Windows x64
 
-Install the Rust toolchain selected by `rust-toolchain.toml`, the `x86_64-pc-windows-msvc` target, Python 3.11 or newer for repository checks, Visual Studio Build Tools with **Desktop development with C++**, and the Windows SDK. The resource compiler `rc.exe` must be available on `PATH`. Run the commands below from an x64 Developer PowerShell in the repository root. Python is not needed to run the application.
+Install Rust via rustup, Python 3.11+, Visual Studio Build Tools with Desktop development with C++ and a Windows SDK. Use an x64 Developer PowerShell in the source root. The toolchain file selects Rust 1.93.1, rustfmt and Clippy. The Windows SDK supplies `rc.exe`. Only the build machine needs these tools.
 
 ```powershell
+.\tools\build_windows.ps1
+Get-FileHash .\dist\HecLoop.exe -Algorithm SHA256
+```
+
+The [script](../tools/build_windows.ps1) checks the sources and documentation, downloads the dependencies in `Cargo.lock`, checks formatting and lints, runs all targets serially, and builds `HecLoop` in Release mode for `x86_64-pc-windows-msvc` with the static CRT. It verifies PE metadata and generates `dist/SHA256.txt`. A source export can build locally without Git history. Publication requires a complete checkout.
+
+## Linux
+
+Run `bash tools/setup-linux.sh` for portable checks in a Git checkout. The optional [cross-build recipe](../tools/cross_build.py) uses Zig 0.13.0 on PATH for resources and runtime support, Rust LLD, and the x64 library directory from Debian mingw-w64-x86-64-dev 12.0.0-5. It uses the MSVC Rust target with MinGW-w64 startup and Windows system MSVCRT. A small ABI descriptor is compiled only in this mode.
+
+```sh
 rustup target add x86_64-pc-windows-msvc
 cargo fetch --locked --target x86_64-pc-windows-msvc
-cargo fmt --all --check
-python tools/author_preflight.py
-python tools/public_preflight.py
-python tools/handbook.py check
-python tools/release_preflight.py
-cargo test --frozen --release --target x86_64-pc-windows-msvc -- --test-threads 1
-cargo build --frozen --release --target x86_64-pc-windows-msvc --bin TenKeyClicker
+python3 tools/cross_build.py /usr/x86_64-w64-mingw32/lib --runner /usr/lib/wine/wine64
 ```
 
-The standalone executable is written to `target\x86_64-pc-windows-msvc\release\TenKeyClicker.exe`. `.cargo/config.toml` enables static CRT linking.
-
-## Linux checks
-
-Linux can run formatting, documentation checks, and the platform-independent regression suite. Run `bash tools/setup-linux.sh` to install the pinned Rust toolchain when needed, fetch locked dependencies, and run those checks. Building the Windows executable requires the Windows MSVC SDK and libraries; the supported release build runs on a Windows GitHub Actions runner.
-
-## Pre-push checks
-
-After cloning, enable the repository hook once so the public file audit and documentation checks run before every push:
-
-```powershell
-git config core.hooksPath .githooks
-```
-
-## Stable releases
-
-GitHub Actions verifies documentation and version metadata, runs tests, builds the Windows x64 executable, and checks its PE architecture and SHA-256. A release is published only when the workflow succeeds for a matching `vMAJOR.MINOR.PATCH` tag on `main`. The release contains `TenKeyClicker.exe` and `SHA256.txt`. See the [release policy](RELEASES.md).
+Use an isolated graphical Wine prefix. Without `--runner` the script only builds and packages. Native and cross-build toolchains can produce different bytes. Test each new SHA-256 separately. See [release verification](RELEASES.md).

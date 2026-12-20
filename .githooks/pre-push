@@ -1,10 +1,26 @@
 #!/bin/sh
 set -eu
-
+case "$2" in
+    https://github.com/hector-geek/HecLoop|https://github.com/hector-geek/HecLoop.git|"git@"github.com:hector-geek/HecLoop.git) ;;
+    *) echo 'Check the HecLoop destination.' >&2; exit 1 ;;
+esac
+head=$(git rev-parse HEAD)
+while read -r local_ref local_oid remote_ref remote_oid; do
+    case "$remote_ref" in
+        refs/heads/hecloop) test "$local_oid" = "$head" ;;
+        refs/tags/v*)
+            test "$local_ref" = "$remote_ref"
+            test "$(git rev-parse "$local_oid^{commit}")" = "$head"
+            export GITHUB_REF_TYPE=tag GITHUB_REF_NAME="$(git describe --tags --exact-match "$local_oid")"
+            test "$remote_ref" = "refs/tags/$GITHUB_REF_NAME" ;;
+        *) echo 'Only hecloop and matching Stable tags are allowed.' >&2; exit 1 ;;
+    esac
+done
+git diff --quiet HEAD --
 PYTHON=python
 if ! command -v "$PYTHON" >/dev/null 2>&1; then PYTHON=python3; fi
-
 "$PYTHON" tools/author_preflight.py
 "$PYTHON" tools/public_preflight.py
 "$PYTHON" tools/handbook.py check
 "$PYTHON" tools/release_preflight.py
+gitleaks git --no-banner --redact --log-opts="--all HEAD" .

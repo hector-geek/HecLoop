@@ -3,8 +3,11 @@ from pathlib import Path
 from urllib.parse import urlsplit, unquote
 import re
 import sys
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
+VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+NOTES = ROOT / f"docs/releases/{VERSION}.md"
 DOCS = [
     ("Architecture", "Архитектура", "docs/ARCHITECTURE.md", "docs/ARCHITECTURE.ru.md"),
     ("Build and test", "Сборка и тестирование", "docs/BUILD.md", "docs/BUILD.ru.md"),
@@ -28,9 +31,9 @@ def index_text(russian: bool) -> str:
         other_name, other_path = (en, english_path) if russian else (ru, russian_path)
         lines.append(f"- [{name}]({Path(path).name}) · [{other_name}]({Path(other_path).name})")
     lines += ["", "## Приложение" if russian else "## Application", "",
-              ("- [История изменений](../CHANGELOG.md)\n- [Стабильные описания выпусков](releases/3.0.1.md)\n- [Галерея скриншотов](../README.ru.md#скриншоты)"
+              (f"- [История изменений](../CHANGELOG.md)\n- [Стабильные описания выпусков](releases/{VERSION}.md)\n- [Галерея скриншотов](../README.ru.md#скриншоты)"
                if russian else
-               "- [Changelog](../CHANGELOG.md)\n- [Stable release notes](releases/3.0.1.md)\n- [Screenshot gallery](../README.md#screenshots)"), ""]
+               f"- [Changelog](../CHANGELOG.md)\n- [Stable release notes](releases/{VERSION}.md)\n- [Screenshot gallery](../README.md#screenshots)"), ""]
     return "\n".join(lines)
 
 
@@ -62,7 +65,7 @@ def check() -> None:
 
     for path in [ROOT / "README.md", ROOT / "README.ru.md", *[ROOT / f for _, _, a, b in DOCS for f in (a, b)],
                  ROOT / "CHANGELOG.md", ROOT / "docs/INDEX.md", ROOT / "docs/INDEX.ru.md",
-                 ROOT / "docs/releases/3.0.1.md"]:
+                 NOTES]:
         local_links(path)
 
     english = (ROOT / "README.md").read_text(encoding="utf-8")
@@ -73,7 +76,7 @@ def check() -> None:
         for path in (ROOT / english_path, ROOT / russian_path):
             if not path.is_file():
                 fail(f"missing localized document: {path.relative_to(ROOT)}")
-    notes = (ROOT / "docs/releases/3.0.1.md").read_text(encoding="utf-8")
+    notes = (NOTES).read_text(encoding="utf-8")
     if "## English" not in notes or "## Русский" not in notes:
         fail("release notes must be bilingual")
 

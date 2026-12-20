@@ -8,5 +8,5 @@ fn main() {
 }
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("TenKeyClicker requires Windows x64");
+    eprintln!("HecLoop requires Windows x64");
 }

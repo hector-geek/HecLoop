@@ -18,7 +18,12 @@ def main() -> None:
     sys.path.insert(0, str(ROOT / "tools"))
     import author_preflight
     import public_preflight
-    author_preflight.main()
+    if (ROOT / ".git").exists():
+        author_preflight.main()
+    elif os.environ.get("CI"):
+        fail("full Git history is mandatory in CI")
+    else:
+        print("No Git metadata in source export. Publication is disabled.")
     public_preflight.validate()
 
     cargo = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
@@ -32,16 +37,20 @@ def main() -> None:
 
     resource = (ROOT / "app.rc").read_text(encoding="utf-8")
     manifest = (ROOT / "app.manifest").read_text(encoding="utf-8")
-    numeric = version.replace(".", ",") + ",0"
-    for value in (f'"FileVersion", "{version}.0"', f'"ProductVersion", "{version}.0"', numeric):
+    if cargo["package"]["authors"] != ["Hector Geek"] or cargo["package"]["repository"] != "https://github.com/hector-geek/HecLoop":
+        fail("unexpected developer or repository")
+    if any(int(n) > 65535 for n in version.split(".")):
+        fail("version exceeds Windows resource limits")
+    for value in ('"FileVersion", "@VERSION@"', '"ProductVersion", "@VERSION@"',
+                  'FILEVERSION @NUMERIC@', 'PRODUCTVERSION @NUMERIC@', '"CompanyName", "@AUTHOR@"'):
         if value not in resource:
-            fail("app.rc version does not match Cargo.toml")
-    if f'version="{version}.0"' not in manifest:
-        fail("app.manifest version does not match Cargo.toml")
+            fail("resource template is not synchronized with Cargo")
+    if 'version="@VERSION@"' not in manifest or 'name="@NAME@"' not in manifest:
+        fail("manifest must use the build templates")
 
     english = (ROOT / "README.md").read_text(encoding="utf-8")
     russian = (ROOT / "README.ru.md").read_text(encoding="utf-8")
-    if f"TenKeyClicker {version}" not in english or f"TenKeyClicker {version}" not in russian:
+    if f"HecLoop {version}" not in english or f"HecLoop {version}" not in russian:
         fail("README version headings do not match Cargo.toml")
     for name, document, required in (
         ("README.md", english, ("## Features", "## Download and run", "## Build and test on Windows")),
@@ -60,6 +69,9 @@ def main() -> None:
     if f"### {version}" not in changelog or "## English" not in changelog or "## Русский" not in changelog:
         fail("CHANGELOG.md must have bilingual entries for the current version")
 
+    for section in ["English", "Русский"]:
+        if f"### {version}" not in changelog.split("## " + section + "\n", 1)[1].split("\n## ", 1)[0]:
+            fail("missing localized changelog")
     if os.environ.get("GITHUB_REF_TYPE") == "tag" and os.environ.get("GITHUB_REF_NAME") != f"v{version}":
         fail("release tag must exactly match the current stable version")
     print(f"Stable version and bilingual release documentation are synchronized: {version}")

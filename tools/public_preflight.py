@@ -2,12 +2,13 @@
 from pathlib import Path
 import re
 import struct
+import zlib
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "tools/public-files.txt"
-TEXT_SUFFIXES = {".md", ".rs", ".toml", ".py", ".sh", ".ps1", ".yml", ".yaml", ".rc", ".manifest", ".txt"}
+TEXT_SUFFIXES = {".cc", ".md", ".rs", ".toml", ".py", ".sh", ".ps1", ".yml", ".yaml", ".rc", ".manifest", ".txt"}
 DENIED_NAMES = {
     "AGENTS.md", "CONTEXT.md", "START.html", "SHA256.txt", "CODEX-CLOUD.md",
     "AUDIT.md", "DECISIONS.md", "VERIFY.md", "WINDOWS-QA.md", "RUN-TEMPLATE.md",
@@ -22,14 +23,13 @@ SECRET_PATTERNS = [
     re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
 ]
 EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
-PERSONAL_PATH = re.compile(r"(?i)(?:/workspace/[^\s\"']+|/home/[^\s\"']+|[A-Z]:[\\/]Users[\\/][^\\/\s\"']+)")
-PROJECT_GITHUB_LINK = re.compile(r"(?i)https?://github\.com/([^/\s)\]#?]+)(?:/([^/\s)\]#?]+))?")
+PERSONAL_PATH = re.compile(r"(?i)(?:[/]workspace/[^\s\"']+|[/](?:home|Users|root)/[^\s\"']+|[A-Z]:[\\/]Users[\\/][^\\/\s\"']+)")
+PROJECT_GITHUB_LINK = re.compile(r"(?i)https?://github\.com/([A-Za-z0-9_.-]+)(?:/([A-Za-z0-9_.-]+))?")
 PNG_METADATA_CHUNKS = {b"tEXt", b"zTXt", b"iTXt", b"eXIf"}
 OPTIONAL_FILE_PREFIXES = ("docs/screenshots/",)
 
 
-def validate_png_metadata(path: Path, rel: str) -> None:
-    data = path.read_bytes()
+def validate_png_metadata(data: bytes, rel: str) -> None:
     if not data.startswith(b"\x89PNG\r\n\x1a\n"):
         fail(f"invalid PNG signature: {rel}")
     offset = 8
@@ -39,6 +39,8 @@ def validate_png_metadata(path: Path, rel: str) -> None:
         end = offset + 12 + size
         if end > len(data):
             fail(f"truncated PNG chunk: {rel}")
+        if zlib.crc32(data[offset+4:end-4]) != int.from_bytes(data[end-4:end], "big"):
+            fail(f"PNG integrity failure: {rel}")
         if kind in PNG_METADATA_CHUNKS:
             fail(f"metadata chunk is not allowed in public screenshot: {rel}")
         offset = end
@@ -54,11 +56,11 @@ def fail(message: str) -> None:
 
 
 def published_paths() -> list[str]:
-    result = subprocess.run(
-        ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
-        cwd=ROOT, check=False, capture_output=True,
-    )
-    if result.returncode == 0:
+    if (ROOT / ".git").exists():
+        result = subprocess.run(
+            ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+            cwd=ROOT, check=True, capture_output=True,
+        )
         return sorted(
             rel for rel in (path.decode("utf-8") for path in result.stdout.split(b"\0") if path)
             if (ROOT / rel).is_file()
@@ -70,49 +72,80 @@ def published_paths() -> list[str]:
     )
 
 
-def validate() -> None:
-    if not MANIFEST.is_file():
-        fail("tools/public-files.txt is missing")
-    expected = [line.strip() for line in MANIFEST.read_text(encoding="utf-8").splitlines() if line.strip()]
-    if len(expected) != len(set(expected)):
-        fail("tools/public-files.txt contains duplicate paths")
-    actual = published_paths()
-    if actual != sorted(expected):
-        missing = sorted(
-            path for path in set(expected) - set(actual)
-            if not any(path.startswith(prefix) for prefix in OPTIONAL_FILE_PREFIXES)
-        )
-        extra = sorted(set(actual) - set(expected))
-        if missing or extra:
-            fail(f"public file list mismatch; missing={missing}; unreviewed={extra}")
 
+def audit_text(text: str, rel: str) -> None:
+    if "\0" in text:
+        fail(f"unexpected binary content in {rel}")
+    if any(pattern.search(text) for pattern in SECRET_PATTERNS):
+        fail(f"possible credential in {rel}")
+    if EMAIL.search(text) or PERSONAL_PATH.search(text):
+        fail(f"email or personal path in {rel}")
+    if re.search(r"(?<!\w)\+\d{1,3}[- (]\d{2,4}[ )-]+\d{3}[- ]\d{2}[- ]\d{2}\b", text):
+        fail(f"possible personal number in {rel}")
+    for owner, repository in PROJECT_GITHUB_LINK.findall(text):
+        if (repository.lower() in {"tenkeyclicker", "hecloop"} or not repository) and owner.lower().rstrip('".') != "hector-geek":
+            fail(f"unexpected project owner in {rel}")
+
+
+def audit_blob(rel: str, data: bytes) -> None:
+    path = Path(rel)
+    if (path.is_absolute() or ".." in path.parts or "\\" in rel
+            or any(part.lower() in {".codex", ".git", ".ssh", "backup", "backups",
+                                    "history", "private", "requirements"} for part in path.parts)
+            or path.parts[0].lower() in DENIED_TOP_LEVEL):
+        fail("unsafe or private path")
+    if (path.name.lower() in {value.lower() for value in DENIED_NAMES}
+            or path.suffix.lower() in DENIED_SUFFIXES or path.name.startswith(".env")):
+        fail("private, temporary or archive file")
+    if rel.startswith("docs/") and (path.suffix.lower() in {".log", ".txt"} or path.name.startswith("PERFORMANCE")):
+        fail("internal report or log in documentation")
+    if path.suffix == ".png":
+        validate_png_metadata(data, rel)
+    elif path.suffix == ".ico":
+        if len(data) < 6 or data[:4] != b"\x00\x00\x01\x00":
+            fail(f"invalid ICO header in {rel}")
+        count = int.from_bytes(data[4:6], "little")
+        last = 6 + 16 * count
+        if not count or last > len(data):
+            fail(f"missing icon directory in {rel}")
+        for i in range(count):
+            n, start = struct.unpack_from("<II", data, 14 + i * 16)
+            if start != last or start + n > len(data):
+                fail(f"invalid ICO frame in {rel}")
+            frame = data[start:start+n]
+            if frame.startswith(b"\x89PNG"):
+                validate_png_metadata(frame, rel)
+            else:
+                w, h = (v or 256 for v in data[6+16*i:8+16*i])
+                if len(frame) != 40 + w*h*4 + ((w+31)//32)*4*h or frame[:4] != b"(\0\0\0":
+                    fail(f"unexpected bitmap icon in {rel}")
+            last += n
+        if last != len(data):
+            fail(f"unaccounted ICO payload in {rel}")
+    elif path.suffix.lower() in TEXT_SUFFIXES | {".lock"} or rel in {
+            ".gitignore", ".gitattributes", ".githooks/pre-push", "LICENSE"}:
+        audit_text(data.decode("utf-8"), rel)
+    else:
+        fail("unapproved file format")
+
+
+def check_list(manifest: bytes, paths: list[str]) -> None:
+    lines = [line.strip() for line in manifest.decode().splitlines() if line.strip()]
+    if len(lines) != len(set(lines)):
+        fail("duplicate public paths")
+    missing = [p for p in set(lines) - set(paths) if not p.startswith(OPTIONAL_FILE_PREFIXES)]
+    if missing or set(paths) - set(lines):
+        fail("unreviewed or missing files, compare the tree with tools/public-files.txt locally")
+
+
+def validate() -> None:
+    actual = published_paths()
+    check_list(MANIFEST.read_bytes(), actual)
     for rel in actual:
-        path = Path(rel)
-        if path.is_absolute() or ".." in path.parts or path.parts[0] in DENIED_TOP_LEVEL:
-            fail(f"private or unsafe path: {rel}")
-        if path.name in DENIED_NAMES or path.suffix.lower() in DENIED_SUFFIXES:
-            fail(f"private, temporary, or binary archive in source tree: {rel}")
-        if path.name == ".env" or (path.name.startswith(".env.") and path.name not in {".env.example", ".env.sample"}):
-            fail(f"environment secrets file in source tree: {rel}")
-        if rel.startswith("docs/") and (path.suffix.lower() in {".log", ".txt"} or path.name.startswith("PERFORMANCE")):
-            fail(f"internal report or raw log in public documentation: {rel}")
-        if path.suffix.lower() in TEXT_SUFFIXES or path.name in {".gitignore", ".gitattributes", "LICENSE"}:
-            try:
-                text = (ROOT / path).read_text(encoding="utf-8")
-            except UnicodeDecodeError:
-                continue
-            for pattern in SECRET_PATTERNS:
-                if pattern.search(text):
-                    fail(f"possible secret in {rel}: {pattern.pattern}")
-            if EMAIL.search(text):
-                fail(f"email address in public file: {rel}")
-            if rel != "tools/public_preflight.py" and PERSONAL_PATH.search(text):
-                fail(f"personal or machine-specific path in public file: {rel}")
-            for owner, repository in PROJECT_GITHUB_LINK.findall(text):
-                if (repository.lower() == "tenkeyclicker" or not repository) and owner.lower() != "hector-geek":
-                    fail(f"stale project owner link in public file: {rel}")
-        if path.suffix.lower() == ".png":
-            validate_png_metadata(ROOT / path, rel)
+        path = ROOT / rel
+        if path.is_symlink() or not path.resolve().is_relative_to(ROOT):
+            fail("symlink or unsafe path")
+        audit_blob(rel, path.read_bytes())
 
 
 def main() -> None:

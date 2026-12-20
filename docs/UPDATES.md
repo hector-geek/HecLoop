@@ -1,17 +1,17 @@
-# Stable releases and updates
+# Updates and migration
 
 [English](UPDATES.md) | [Русский](UPDATES.ru.md)
 
-The project uses one public GitHub repository and one Stable release stream. Stable version tags use the exact form `vMAJOR.MINOR.PATCH`. The application has no release-channel setting, and saved profiles do not contain a channel value.
+Download the Stable EXE and SHA-256 from [Releases](https://github.com/hector-geek/HecLoop/releases). Updates are manual. The SemVer parser accepts `MAJOR.MINOR.PATCH`. There is no automatic check, background service, separate channel or silent download. Help opens links only on request.
 
-## Release workflow
+## From TenKeyClicker 3.0.1
 
-The Windows x64 workflow runs formatting, documentation checks, native and regression tests, then builds a standalone EXE. A GitHub Release is created only for a valid version tag after that job succeeds. It contains the Windows x64 executable and its SHA-256 checksum. The release notes file in `docs/releases/` is included in English and Russian. Pull requests and ordinary branch pushes never publish releases.
+1. Stop automation and exit the old application, including its tray icon. Keep the old EXE. Export important profiles as `.tkc` if desired.
+2. Put `HecLoop.exe` in its permanent folder, verify its checksum and start it as the same Windows user. A saved start-in-tray setting may hide the window.
+3. When no new snapshot exists, HecLoop reads `HKCU\Software\TenKeyClicker\3.0`, validates the current snapshot or recovers the previous one and verifies the copy at `HKCU\Software\Hector Geek\HecLoop`. The original stays intact. An older compatible profile store is used only when no 3.x snapshot exists. A damaged store without a usable fallback or a newer unsupported format stops migration.
+4. The current user's `Software\Microsoft\Windows\CurrentVersion\Run` entry for a quoted `TenKeyClicker.exe` path without arguments is migrated to the verified HecLoop path. A conflicting entry or unrecognized command produces a warning. Inspect Windows startup before enabling it again.
+5. Check profiles, target, hotkey, intervals, theme, position and tray. Change a setting and restart to confirm the new store takes precedence. Work everywhere is session-only.
 
-## Existing user data
+## Going back
 
-The application does not store an update channel. Its existing settings and profiles remain in the same Windows registry locations and keep their current TKP1, TKP3, and TKC3 formats. Removing the former channel design therefore requires no profile conversion and does not delete or rewrite user data.
-
-## Update client status
-
-`src/semver.rs` parses and compares strict `MAJOR.MINOR.PATCH` values. Automatic checks against GitHub Releases, download, cryptographic update verification, EXE replacement, and rollback are not implemented in the application. SHA-256 is used by CI to detect file mismatch; it is not a publisher signature. The current app does not download or install updates, so this documentation does not promise an updater that is absent from the code.
+Turn off HecLoop startup and exit HecLoop. Start 3.0.1 from its original location and re-enable its startup option if needed. Its settings are independent. Later edits do not sync in either direction. Use `.tkc` to exchange individual profiles.

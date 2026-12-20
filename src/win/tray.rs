@@ -2,15 +2,26 @@ use super::*;
 use windows_sys::Win32::UI::Shell::*;
 pub struct Tray {
     pub shown: bool,
+    last: Option<(usize, bool, u32)>,
+    icons: RefCell<[Option<(i32, Icon)>; 10]>,
     menu: Option<Menu>,
     pub explorer: u32,
     pub restore: u32,
+}
+fn tray_status(state: usize, en: bool) -> &'static str {
+    [
+        ["Остановлен", "Stopped"],
+        ["Работает", "Running"],
+        ["Ожидание окна", "Waiting for window"],
+    ][state.min(2)][en as usize]
 }
 impl Tray {
     pub fn new() -> Self {
         unsafe {
             Self {
                 shown: false,
+                last: None,
+                icons: Default::default(),
                 menu: None,
                 explorer: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
                 restore: RegisterWindowMessageW(
@@ -19,31 +30,62 @@ impl Tray {
             }
         }
     }
+    // Roles 1..6 are drawn on the canvas. Shell roles have a separate
+    // size, so exposing Help never invalidates an icon used by the shell.
+    pub fn icon(&self, role: usize, size: i32, scale: f32) -> HICON {
+        let pixels = (size as f32 * scale).round().max(1.) as i32;
+        let mut cache = self.icons.borrow_mut();
+        let slot = &mut cache[role];
+        if let Some((px, icon)) = slot
+            && *px == pixels
+        {
+            return icon.0;
+        }
+        let id = if role >= 7 { role - 5 } else { role };
+        unsafe {
+            let inst = GetModuleHandleW(null());
+            let raw = LoadImageW(inst, id as _, IMAGE_ICON, pixels, pixels, LR_DEFAULTCOLOR);
+            if raw.is_null() {
+                return LoadIconW(inst, id as _);
+            }
+            *slot = Some((pixels, Icon(raw)));
+            raw
+        }
+    }
     pub fn update(&mut self, h: HWND, state: usize, en: bool) -> bool {
         self.repaint();
         unsafe {
+            let dpi = GetDpiForWindow(h).max(96);
+            let key = (state.min(2), en, dpi);
+            if self.shown && self.last == Some(key) {
+                return true;
+            }
             let mut n: NOTIFYICONDATAW = zeroed();
             n.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
             n.hWnd = h;
             n.uID = 1;
             n.uCallbackMessage = TRAY;
             n.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
-            n.hIcon = LoadIconW(GetModuleHandleW(null()), (2 + state.min(2)) as _);
-            let status = [
-                ["Остановлен", "Stopped"],
-                ["Работает", "Running"],
-                ["Ожидание окна", "Waiting for window"],
-            ][state.min(2)][en as usize];
+            n.hIcon = self.icon(7 + state.min(2), 16, dpi as f32 / 96.);
+            let status = tray_status(state, en);
             for (d, x) in n
                 .szTip
                 .iter_mut()
-                .zip(format!("TenKeyClicker · {status}").encode_utf16())
+                .zip(format!("{NAME} — {status}").encode_utf16())
             {
                 *d = x;
             }
-            let ok = Shell_NotifyIconW(if self.shown { NIM_MODIFY } else { NIM_ADD }, &n) != 0;
+            // A shell restart can race a state change or leave an existing entry.
+            // Retry the alternate operation once, without timers or polling.
+            let (first, retry) = if self.shown {
+                (NIM_MODIFY, NIM_ADD)
+            } else {
+                (NIM_ADD, NIM_MODIFY)
+            };
+            let ok = Shell_NotifyIconW(first, &n) != 0 || Shell_NotifyIconW(retry, &n) != 0;
             if ok {
                 self.shown = true;
+                self.last = Some(key);
             }
             ok
         }
@@ -68,7 +110,7 @@ use theme::Theme;
 
 const COUNT: usize = 10;
 const FIRST_SETTING: usize = 2;
-const CLASS: &str = "TenKeyClickerTrayPopup";
+const CLASS: &str = "HecLoopTrayPopup";
 struct Menu {
     hwnd: HWND,
     anchor: POINT,
@@ -148,6 +190,7 @@ pub fn menu(a: &mut App) {
         wc.cbSize = size_of::<WNDCLASSEXW>() as u32;
         if GetClassInfoExW(inst, name.as_ptr(), &mut wc) == 0 {
             wc.lpfnWndProc = Some(popup);
+            wc.hIcon = LoadIconW(inst, 1 as _);
             wc.lpszClassName = name.as_ptr();
             wc.hInstance = inst;
             wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
@@ -159,7 +202,7 @@ pub fn menu(a: &mut App) {
         let h = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
             name.as_ptr(),
-            wide("TenKeyClicker").as_ptr(),
+            wide(NAME).as_ptr(),
             WS_POPUP,
             r.x,
             r.y,
@@ -587,7 +630,7 @@ fn draw(a: &App, g: &Canvas) {
             bg,
         );
         let label = match i {
-            0 => a.l("Открыть TenKeyClicker", "Open TenKeyClicker"),
+            0 => a.l("Открыть HecLoop", "Open HecLoop"),
             2..=6 => language::setting(i - FIRST_SETTING, a.cfg.en),
             7 => a.l("Тёмная тема", "Dark theme"),
             8 => a.l("Язык", "Language"),
@@ -652,4 +695,21 @@ fn menu_targets_are_disjoint() {
             }
         }
     }
+}
+
+#[test]
+fn state_icons_and_language() {
+    let tray = Tray::new();
+    for dpi in [96, 120, 144, 168, 192] {
+        let scale = dpi as f32 / 96.;
+        let frames = [7, 8, 9].map(|role| tray.icon(role, 16, scale));
+        for (i, &handle) in frames.iter().enumerate() {
+            assert!(!handle.is_null() && !frames[..i].contains(&handle));
+            assert_eq!(handle, tray.icon(i + 7, 16, scale));
+            assert_ne!(tray_status(i, true), tray_status(i, false));
+        }
+    }
+    assert_eq!(tray_status(0, true), "Stopped");
+    assert_eq!(tray_status(1, true), "Running");
+    assert_eq!(tray_status(2, false), "Ожидание окна");
 }

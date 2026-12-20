@@ -1,14 +1,17 @@
+use hecloop::{engine::*, keys::*, layout::*, profiles::*, scheduler::*};
 use std::{
     mem::{size_of, zeroed},
     ptr::{null, null_mut},
 };
-use tenkeyclicker::{engine::*, keys::*, layout::*, profiles::*, scheduler::*};
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
     System::{LibraryLoader::*, Performance::*, Threading::*},
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
+const NAME: &str = env!("CARGO_BIN_NAME");
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+const AUTHOR: &str = env!("CARGO_PKG_AUTHORS");
 mod resources;
 use resources::*;
 mod diagnostics;
@@ -36,7 +39,7 @@ fn alert(s: &str) {
         MessageBoxW(
             null_mut(),
             wide(s).as_ptr(),
-            wide("TenKeyClicker").as_ptr(),
+            wide(NAME).as_ptr(),
             MB_ICONERROR,
         );
     }
@@ -54,12 +57,7 @@ pub fn run() {
 }
 fn start() {
     unsafe {
-        let Ok((store, mut cfg)) = registry::Store::open() else {
-            alert(
-                "Не удалось открыть настройки. Проверьте реестр.\nCannot load settings. Check registry access and format.",
-            );
-            return;
-        };
+        // Keep the discovery class for 3.0.1's "restore existing" request.
         let class = wide("TenKeyClickerWindow");
         let mutex = Handle::new(CreateMutexW(
             null(),
@@ -68,15 +66,21 @@ fn start() {
         ));
         let exists = GetLastError() == ERROR_ALREADY_EXISTS;
         let tray = tray::Tray::new();
-        if cfg.single && mutex.is_none() {
-            alert("Ошибка защиты от двойного запуска / Mutex failed");
-            return;
-        }
-        if exists && cfg.single {
+        if exists && registry::single_instance().unwrap_or(true) {
             let h = FindWindowW(class.as_ptr(), null());
             if !h.is_null() {
                 PostMessageW(h, tray.restore, 0, 0);
             }
+            return;
+        }
+        let Ok((store, mut cfg)) = registry::Store::open() else {
+            alert(
+                "Не удалось открыть настройки. Проверьте реестр.\nCannot load settings. Check registry access and format.",
+            );
+            return;
+        };
+        if cfg.single && mutex.is_none() {
+            alert("Ошибка защиты от двойного запуска / Mutex failed");
             return;
         }
         let inst = GetModuleHandleW(null());
@@ -85,7 +89,14 @@ fn start() {
             lpfnWndProc: Some(window),
             hInstance: inst,
             hIcon: LoadIconW(inst, 1 as _),
-            hIconSm: LoadIconW(inst, 1 as _),
+            hIconSm: LoadImageW(
+                inst,
+                1 as _,
+                IMAGE_ICON,
+                GetSystemMetrics(SM_CXSMICON),
+                GetSystemMetrics(SM_CYSMICON),
+                LR_SHARED,
+            ),
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
             lpszClassName: class.as_ptr(),
             ..zeroed()
@@ -138,7 +149,12 @@ fn start() {
         let hwnd = CreateWindowExW(
             0,
             class.as_ptr(),
-            wide(concat!("TenKeyClicker ", env!("CARGO_PKG_VERSION"))).as_ptr(),
+            wide(concat!(
+                env!("CARGO_BIN_NAME"),
+                " ",
+                env!("CARGO_PKG_VERSION")
+            ))
+            .as_ptr(),
             WS_OVERLAPPEDWINDOW,
             x,
             y,
@@ -163,6 +179,7 @@ fn start() {
             cfg.rect[1] = y;
         }
         let warning = store.warning;
+        let startup_warning = store.migrate_startup().is_err();
         let mut a = App {
             h: hwnd,
             cfg,
@@ -213,8 +230,11 @@ fn start() {
             ShowWindow(hwnd, if maximized { SW_SHOWMAXIMIZED } else { SW_SHOW });
             UpdateWindow(hwnd);
         }
+        if startup_warning {
+            MessageBoxW(hwnd,wide("Проверьте автозагрузку Windows. Не удалось перенести запись.\nCheck Windows startup. The entry could not be migrated.").as_ptr(),wide(NAME).as_ptr(),MB_ICONWARNING);
+        }
         if warning {
-            MessageBoxW(hwnd,wide("Восстановлены доступные настройки. Повреждённые данные пропущены.\nRecovered available settings. Invalid data was skipped.").as_ptr(),wide("TenKeyClicker").as_ptr(),MB_ICONWARNING);
+            MessageBoxW(hwnd,wide("Восстановлены доступные настройки. Повреждённые данные пропущены.\nRecovered available settings. Invalid data was skipped.").as_ptr(),wide(NAME).as_ptr(),MB_ICONWARNING);
         }
         let mut msg = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
@@ -347,6 +367,7 @@ impl App {
                         SWP_NOACTIVATE | SWP_NOZORDER,
                     );
                     self.resize();
+                    self.sync_tray();
                     self.redraw()
                 }
                 WM_EXITSIZEMOVE => self.remember(),
@@ -391,6 +412,22 @@ impl App {
                     if let Some(p) = &mut self.popup {
                         p.drag = None;
                     }
+                }
+                WM_SETCURSOR if l as u16 == HTCLIENT as u16 && self.info.is_some() => {
+                    let mut cursor: POINT = zeroed();
+                    if GetCursorPos(&mut cursor) != 0 && ScreenToClient(h, &mut cursor) != 0 {
+                        let scale = self.layout.scale;
+                        let link = self.help_link_at(
+                            (cursor.x as f32 / scale) as i32,
+                            (cursor.y as f32 / scale) as i32,
+                        );
+                        SetCursor(LoadCursorW(
+                            null_mut(),
+                            if link { IDC_HAND } else { IDC_ARROW },
+                        ));
+                        return Some(1);
+                    }
+                    return None;
                 }
                 WM_MOUSEMOVE => {
                     let (x, y) = self.point(l);
@@ -568,7 +605,7 @@ impl App {
                                 "Save failed. Exit without saving?",
                             ))
                             .as_ptr(),
-                            wide("TenKeyClicker").as_ptr(),
+                            wide(NAME).as_ptr(),
                             MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
                         ) != IDYES
                     {

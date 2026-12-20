@@ -160,7 +160,7 @@ impl Hotkey {
         if flags & (mask << 1) != 0 {
             self.edge(false);
         }
-        return fired;
+        fired
     }
     pub fn raw(&mut self, l: LPARAM) -> bool {
         unsafe {
@@ -218,13 +218,13 @@ mod tests {
     }
     #[test]
     fn all_event_formats() {
-        for i in 0..118 {
+        for (i, (_, vk)) in KEYS.iter().enumerate() {
             let down = event(i, false);
             let up = event(i, true);
             unsafe {
                 if i < 111 {
                     assert_eq!(down.r#type, INPUT_KEYBOARD);
-                    assert_eq!(down.Anonymous.ki.wVk, KEYS[i].1);
+                    assert_eq!(down.Anonymous.ki.wVk, *vk);
                     assert_eq!(down.Anonymous.ki.dwExtraInfo, TAG);
                     assert_eq!(
                         up.Anonymous.ki.dwFlags,

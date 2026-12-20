@@ -11,7 +11,13 @@ README.md
 README.ru.md
 app.manifest
 app.rc
-assets/TenKeyClicker.ico
+assets/HecLoop.ico
+assets/HecLoop.png
+assets/LICENSE-MinGW.md
+assets/LICENSE-Octicons.md
+assets/LICENSE-Zig.md
+assets/mark-black.ico
+assets/mark-white.ico
 assets/tray_running.ico
 assets/tray_stopped.ico
 assets/tray_waiting.ico
@@ -31,6 +37,9 @@ docs/RELEASES.ru.md
 docs/UPDATES.md
 docs/UPDATES.ru.md
 docs/releases/3.0.1.md
+docs/releases/3.1.0.md
+docs/screenshots/help-dark-ru.png
+docs/screenshots/help-light-en.png
 docs/screenshots/main-dark-ru.png
 docs/screenshots/main-light-en.png
 examples/meter.rs
@@ -59,8 +68,11 @@ src/win/tray.rs
 src/win/ui.rs
 src/win/worker.rs
 tests/regression.rs
-tools/handbook.py
 tools/author_preflight.py
+tools/build_windows.ps1
+tools/cross_build.py
+tools/handbook.py
+tools/msvc_typeinfo.cc
 tools/package_windows.py
 tools/public-files.txt
 tools/public_preflight.py

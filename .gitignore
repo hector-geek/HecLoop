@@ -79,7 +79,13 @@ __pycache__/
 /private/
 /backup/
 /backups/
-/TenKeyClicker-Project.zip
+*.7z
+*.rar
+*.dump
+*.tar.gz
+/.xwin-cache/
+*.pfx.local
+*.prompt
 /docs/CODEX-CLOUD.md
 /docs/AUDIT.md
 /docs/DECISIONS.md

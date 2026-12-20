@@ -27,6 +27,10 @@ unsafe extern "system" fn foreground(
         }
     });
 }
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Keep the start snapshot inline to avoid another allocation when toggling input"
+)]
 pub enum Command {
     Start(Profile, bool),
     Stop,

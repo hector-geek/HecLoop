@@ -31,10 +31,10 @@ impl Engine {
         self.pending.is_none() && !self.held.iter().any(|x| *x)
     }
     pub fn release(&mut self, s: &mut impl Sink) -> bool {
-        if let Some(k) = self.pending {
-            if s.send(k, Kind::Up) == 1 {
-                self.pending = None;
-            }
+        if let Some(k) = self.pending
+            && s.send(k, Kind::Up) == 1
+        {
+            self.pending = None;
         }
         for (i, h) in self.held.iter_mut().enumerate() {
             if *h && s.send(self.rows[i].key, Kind::Up) == 1 {

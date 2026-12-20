@@ -88,23 +88,23 @@ pub fn tip(c: Control, en: bool) -> &'static str {
         ],
         Setting(0) => [
             "Разрешает отправку нажатий независимо от выбранного процесса до выхода из программы.",
-            "Allows input regardless of the selected process until you exit TenKeyClicker.",
+            "Allows input regardless of the selected process until you exit HecLoop.",
         ],
         Setting(1) => [
-            "Удерживает окно TenKeyClicker поверх других приложений.",
-            "Keeps the TenKeyClicker window above other applications.",
+            "Удерживает окно HecLoop поверх других приложений.",
+            "Keeps the HecLoop window above other applications.",
         ],
         Setting(2) => [
             "При следующем запуске оставляет значок в трее и скрывает главное окно.",
             "Hides the main window and shows the tray icon the next time you open the app.",
         ],
         Setting(3) => [
-            "Запускает TenKeyClicker при входе в Windows под вашей учётной записью.",
-            "Opens TenKeyClicker when you sign in to Windows.",
+            "Запускает HecLoop при входе в Windows под вашей учётной записью.",
+            "Opens HecLoop when you sign in to Windows.",
         ],
         Setting(_) => [
             "При повторном запуске открывает окно уже работающего экземпляра.",
-            "Restores the existing window when you launch TenKeyClicker again.",
+            "Restores the existing window when you launch HecLoop again.",
         ],
     };
     pair[en as usize]

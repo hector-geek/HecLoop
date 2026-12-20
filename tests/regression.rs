@@ -1,4 +1,4 @@
-use tenkeyclicker::{engine::*, keys::*, profiles::*, scheduler::*};
+use hecloop::{engine::*, keys::*, profiles::*, scheduler::*};
 #[test]
 fn indices_and_migration() {
     let p = Profile::new("Проверка 🦀");
@@ -175,7 +175,7 @@ fn run_pause_repeat() {
 }
 #[test]
 fn dpi_layout() {
-    use tenkeyclicker::layout::*;
+    use hecloop::layout::*;
     for dpi in [96, 120, 144, 168, 192] {
         for w in (644..=1744).step_by(50) {
             for h in (455..=1055).step_by(50) {
@@ -244,7 +244,7 @@ fn held_button_fails_to_release() {
 
 #[test]
 fn tray_work_areas_mixed_dpi() {
-    use tenkeyclicker::layout::*;
+    use hecloop::layout::*;
     for (x, y, w, h) in [
         (0, 0, 1920, 1080),
         (-1920, 170, 1920, 1080),
@@ -283,7 +283,7 @@ fn tray_work_areas_mixed_dpi() {
 }
 #[test]
 fn help_fits_both_columns_and_footer() {
-    use tenkeyclicker::layout::*;
+    use hecloop::layout::*;
     for dpi in [96, 120, 144, 168, 192] {
         for (w, h) in [
             (644, 455),

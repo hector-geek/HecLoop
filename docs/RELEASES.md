@@ -1,15 +1,11 @@
 # Stable releases
 
-[English](RELEASES.md) | [Русский](RELEASES.ru.md) · Project: [hector-geek/TenKeyClicker](https://github.com/hector-geek/TenKeyClicker)
+[English](RELEASES.md) | [Русский](RELEASES.ru.md)
 
-TenKeyClicker publishes Windows x64 builds as stable GitHub Releases. Each release uses semantic versioning: `MAJOR.MINOR.PATCH`, with a matching `vMAJOR.MINOR.PATCH` Git tag.
+HecLoop uses the `hecloop` branch and Stable tags of the form `vMAJOR.MINOR.PATCH`. The version in `Cargo.toml` drives the window title, Help, manifest and EXE resources. Keep the lockfile, READMEs, changelog and [bilingual notes](releases/3.1.0.md) synchronized.
 
-GitHub Actions runs the documentation checks, tests, Windows build, executable architecture validation, and SHA-256 verification before publishing. The release job is skipped if any preceding job fails. A successful release contains only the standalone `TenKeyClicker.exe` and its `SHA256.txt` checksum. Release notes are maintained in English and Russian under [`docs/releases/`](releases/3.0.1.md).
+1. Review the changes and enable `git config core.hooksPath .githooks`. Run the [checks](CONTRIBUTING.md) and [Windows build](BUILD.md).
+2. Test the exact binary and record its SHA-256. Check that branch CI passed on that revision before tagging. Pushes, pull requests and tags run checks only.
+3. A maintainer can dispatch the Windows workflow on a matching tag after manual approval. Enter the full tested SHA-256. A different build requires a new manual test. The workflow checks repository identity, branch ancestry, metadata and files, and only creates a new release. Never replace published assets.
 
-Download the current version from [GitHub Releases](https://github.com/hector-geek/TenKeyClicker/releases). Verify the downloaded executable before running it:
-
-```powershell
-Get-FileHash .\TenKeyClicker.exe -Algorithm SHA256
-```
-
-Compare the result with the `TenKeyClicker.exe` entry in the release's `SHA256.txt` file. A checksum detects accidental file changes; it is not a digital publisher signature.
+[Releases](https://github.com/hector-geek/HecLoop/releases) have two uploaded files, `HecLoop.exe` and `SHA256.txt`. Compare `Get-FileHash .\HecLoop.exe -Algorithm SHA256` with the checksum before running. The checksum detects changes but cannot authenticate the publisher.

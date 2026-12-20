@@ -1,6 +1,8 @@
 # Contributing
 
-TenKeyClicker uses `main` as its only long-lived repository branch. Prepare changes on a fork and submit a pull request to `main`.
+[English](CONTRIBUTING.md) | [Русский](CONTRIBUTING.ru.md)
+
+HecLoop uses `hecloop` as its only long-lived repository branch. Prepare changes on a fork and submit a pull request to `hecloop`.
 
 ## Before submitting
 
@@ -29,4 +31,4 @@ The documentation and release checks use Python 3.11 or newer.
 
 6. Screenshots are optional repository illustrations and are not required for builds, tests, or Stable releases. If you add or update one, use a genuine, unedited capture and remove README links when an image is removed. PNG privacy metadata is checked automatically.
 
-Stable releases use `MAJOR.MINOR.PATCH` and are published only by a matching `vMAJOR.MINOR.PATCH` tag after the Windows x64 workflow succeeds. See the [release guide](RELEASES.md).
+Install Gitleaks 8.30.1 on PATH for the hook. Review the staged files and attribution before committing. The release maintainer uses the public Hector Geek identity and the verified GitHub noreply address. New identities or signatures need a privacy review before inclusion. A tag runs verification only. See the [release guide](RELEASES.md).

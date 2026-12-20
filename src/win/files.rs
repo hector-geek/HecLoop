@@ -10,7 +10,7 @@ pub fn choose(h: HWND, save: bool) -> Option<PathBuf> {
     unsafe {
         let mut ofn: OPENFILENAMEW = zeroed();
         let mut path = [0u16; 2048];
-        let filter = wide("TenKeyClicker (*.tkc)\0*.tkc\0");
+        let filter = wide("HecLoop (*.tkc)\0*.tkc\0");
         let ext = wide("tkc");
         ofn.lStructSize = size_of::<OPENFILENAMEW>() as u32;
         ofn.hwndOwner = h;
@@ -48,7 +48,7 @@ pub fn import(p: PathBuf) -> Option<Profile> {
     Profile::import(&b)
 }
 pub fn export(p: PathBuf, profile: &Profile) -> std::io::Result<()> {
-    let tmp = p.with_extension(format!("tkc.{}.tmp", std::process::id()));
+    let tmp = p.with_extension(format!("hecloop.{}.tmp", std::process::id()));
     let mut f = std::fs::File::create_new(&tmp)?;
     let result = (|| {
         f.write_all(&profile.export())?;
@@ -65,7 +65,8 @@ pub fn export(p: PathBuf, profile: &Profile) -> std::io::Result<()> {
 #[cfg(test)]
 #[test]
 fn file_roundtrip() {
-    let path = std::env::temp_dir().join(format!("tkc-{}-{}.tkc", std::process::id(), counter()));
+    let path =
+        std::env::temp_dir().join(format!("hecloop-{}-{}.tkc", std::process::id(), counter()));
     let p = Profile::new("Новое имя");
     export(path.clone(), &p).unwrap();
     assert_eq!(import(path.clone()), Some(p));

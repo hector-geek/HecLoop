@@ -165,10 +165,10 @@ impl Target {
                 return false;
             }
             if !self.global
-                && !self
+                && self
                     .handle
                     .as_ref()
-                    .is_some_and(|h| WaitForSingleObject(h.0, 0) == WAIT_TIMEOUT)
+                    .is_none_or(|h| WaitForSingleObject(h.0, 0) != WAIT_TIMEOUT)
             {
                 return false;
             }

@@ -264,7 +264,7 @@ impl App {
             MessageBoxW(
                 self.h,
                 wide(self.l(ru, en)).as_ptr(),
-                wide("TenKeyClicker").as_ptr(),
+                wide("HecLoop").as_ptr(),
                 MB_ICONWARNING,
             );
         }
@@ -662,7 +662,7 @@ impl App {
                 if MessageBoxW(
                     self.h,
                     wide(&q).as_ptr(),
-                    wide("TenKeyClicker").as_ptr(),
+                    wide("HecLoop").as_ptr(),
                     MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
                 ) == IDYES
                 {
@@ -912,22 +912,21 @@ impl App {
         }
         if let Some(Interval(i)) = self.focus
             && self.available(Interval(i))
+            && (ch.is_ascii_digit() || ch == '\x08')
         {
-            if ch.is_ascii_digit() || ch == '\x08' {
-                let (_, s) = self.interval.get_or_insert((i, String::new()));
-                if ch == '\x08' {
-                    s.pop();
-                } else if s.len() < 6 {
-                    s.push(ch)
-                }
-                if let Ok(ms) = s.parse::<u32>()
-                    && ms > 0
-                {
-                    self.cfg.edit().rows[i].ms = ms.min(MAX_MS);
-                    self.changed();
-                }
-                self.damage_control(Interval(i));
+            let (_, s) = self.interval.get_or_insert((i, String::new()));
+            if ch == '\x08' {
+                s.pop();
+            } else if s.len() < 6 {
+                s.push(ch)
             }
+            if let Ok(ms) = s.parse::<u32>()
+                && ms > 0
+            {
+                self.cfg.edit().rows[i].ms = ms.min(MAX_MS);
+                self.changed();
+            }
+            self.damage_control(Interval(i));
         }
     }
     pub fn key(&mut self, key: u16) {

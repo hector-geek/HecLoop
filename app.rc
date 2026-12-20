@@ -1,11 +1,14 @@
-1 ICON "assets/TenKeyClicker.ico"
+1 ICON "assets/@NAME@.ico"
 2 ICON "assets/tray_stopped.ico"
 3 ICON "assets/tray_running.ico"
 4 ICON "assets/tray_waiting.ico"
+5 ICON "assets/mark-black.ico"
+6 ICON "assets/mark-white.ico"
 1 24 "app.manifest"
+1 10 "notices.txt"
 1 VERSIONINFO
-FILEVERSION 3,0,1,0
-PRODUCTVERSION 3,0,1,0
+FILEVERSION @NUMERIC@
+PRODUCTVERSION @NUMERIC@
 FILEOS 0x40004
 FILETYPE 1
 BEGIN
@@ -13,13 +16,14 @@ BEGIN
  BEGIN
   BLOCK "040904B0"
   BEGIN
-   VALUE "FileDescription", "TenKeyClicker"
-   VALUE "CompanyName", "TenKeyClicker Project"
-   VALUE "FileVersion", "3.0.1.0"
-   VALUE "LegalCopyright", "Copyright (c) 2026 TenKeyClicker Project"
-   VALUE "OriginalFilename", "TenKeyClicker.exe"
-   VALUE "ProductName", "TenKeyClicker"
-   VALUE "ProductVersion", "3.0.1.0"
+   VALUE "FileDescription", "@NAME@"
+   VALUE "CompanyName", "@AUTHOR@"
+   VALUE "FileVersion", "@VERSION@"
+   VALUE "LegalCopyright", "Copyright (c) 2026 @AUTHOR@"
+   VALUE "InternalName", "@NAME@"
+   VALUE "OriginalFilename", "@NAME@.exe"
+   VALUE "ProductName", "@NAME@"
+   VALUE "ProductVersion", "@VERSION@"
   END
  END
  BLOCK "VarFileInfo"

@@ -3,7 +3,9 @@ use std::os::windows::ffi::OsStrExt;
 use windows_sys::Win32::System::Registry::*;
 const V3: &str = "Software\\TenKeyClicker\\3.0";
 const RUN: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-const APP: &str = "TenKeyClicker";
+const CURRENT: &str = r"Software\Hector Geek\HecLoop";
+const OLD_RUN: &str = "TenKeyClicker";
+const APP: &str = NAME;
 struct Key(HKEY);
 impl Drop for Key {
     fn drop(&mut self) {
@@ -114,16 +116,42 @@ impl Drop for WriteLock {
         }
     }
 }
+fn recover(current: Option<&[u8]>, previous: Option<&[u8]>) -> Result<Config, ()> {
+    if current.is_some_and(|b| b.starts_with(b"TKC3") && b.get(4).is_some_and(|v| *v > 1)) {
+        return Err(());
+    }
+    previous.and_then(Config::decode).ok_or(())
+}
 pub struct Store {
     key: Key,
     base: Option<Vec<u8>>,
     pub warning: bool,
 }
+// Probe without creating a snapshot while 3.0.1 may still be editing it.
+pub fn single_instance() -> Result<bool, ()> {
+    let _lock = WriteLock::acquire()?;
+    for path in [CURRENT, V3] {
+        if let Some(key) = Key::open(path, false)? {
+            let now = key.get("Current", REG_BINARY)?;
+            if let Some(config) = now.as_deref().and_then(Config::decode) {
+                return Ok(config.single);
+            }
+            let prev = key.get("Previous", REG_BINARY)?;
+            if now.is_some() || prev.is_some() {
+                return Ok(recover(now.as_deref(), prev.as_deref())?.single);
+            }
+        }
+    }
+    match Key::open(r"Software\TenKeyClicker", false)? {
+        Some(key) => Ok(key.num("SingleInstance", 1)? != 0),
+        None => Ok(true),
+    }
+}
 impl Store {
     pub fn open() -> Result<(Self, Config), ()> {
-        Self::read(V3, r"Software\TenKeyClicker")
+        Self::read(CURRENT, V3, r"Software\TenKeyClicker")
     }
-    fn read(current: &str, legacy: &str) -> Result<(Self, Config), ()> {
+    fn read(current: &str, previous: &str, legacy: &str) -> Result<(Self, Config), ()> {
         let lock = WriteLock::acquire()?;
         let k = Key::open(current, true)?.ok_or(())?;
         let base = k.get("Current", REG_BINARY)?;
@@ -140,14 +168,22 @@ impl Store {
         let prev = store.key.get("Previous", REG_BINARY)?;
         let mut cfg = Config::default();
         if store.base.is_some() || prev.is_some() {
-            if let Some(b) = store.base.as_ref()
-                && b.starts_with(b"TKC3")
-                && b.get(4).is_some_and(|v| *v > 1)
-            {
-                return Err(());
-            }
-            cfg = Config::decode(&prev.ok_or(())?).ok_or(())?;
+            cfg = recover(store.base.as_deref(), prev.as_deref())?;
             store.warning = true;
+        } else if let Some(old) = Key::open(previous, false)?
+            && let (cur, backup) = (
+                old.get("Current", REG_BINARY)?,
+                old.get("Previous", REG_BINARY)?,
+            )
+            && (cur.is_some() || backup.is_some())
+        {
+            // Never fall through to 2.x defaults when a 3.x snapshot exists.
+            if let Some(valid) = cur.as_deref().and_then(Config::decode) {
+                cfg = valid;
+            } else {
+                cfg = recover(cur.as_deref(), backup.as_deref())?;
+                store.warning = true;
+            }
         } else if let Some(old) = Key::open(legacy, false)? {
             for i in 0..SLOTS {
                 let bytes = old.get(&format!("Profile{i:02}"), REG_BINARY)?;
@@ -173,8 +209,19 @@ impl Store {
             cfg.rect[2] = old.num("WindowWidth", 1080)?.clamp(644, 4096) as i32;
             cfg.rect[3] = old.num("WindowHeight", 754)?.clamp(455, 3072) as i32;
         }
-        drop(lock);
+        // The named mutex is recursive. Keep it until the new snapshot verifies.
         store.save(&cfg)?;
+        if store
+            .key
+            .get("Current", REG_BINARY)?
+            .as_deref()
+            .and_then(Config::decode)
+            .as_ref()
+            != Some(&cfg)
+        {
+            return Err(());
+        }
+        drop(lock);
         Ok((store, cfg))
     }
     pub fn save(&mut self, c: &Config) -> Result<(), ()> {
@@ -210,6 +257,74 @@ fn command() -> Result<Vec<u8>, ()> {
     }
     Ok(s.into_iter().flat_map(u16::to_le_bytes).collect())
 }
+// A 3.0.1 startup value contains just a quoted absolute executable path.
+// Do not copy an arbitrary command, arguments or a foreign program into Run.
+fn old_command(data: &[u8]) -> bool {
+    if !data.len().is_multiple_of(2) {
+        return false;
+    }
+    let words: Vec<_> = data
+        .chunks_exact(2)
+        .map(|x| u16::from_le_bytes([x[0], x[1]]))
+        .collect();
+    let Ok(value) = String::from_utf16(&words) else {
+        return false;
+    };
+    let Some(path) = value.strip_prefix('"').and_then(|v| v.strip_suffix("\"\0")) else {
+        return false;
+    };
+    !path.contains(['"', '\0'])
+        && std::path::Path::new(path).is_absolute()
+        && path
+            .rsplit(['\\', '/'])
+            .next()
+            .is_some_and(|x| x.eq_ignore_ascii_case("TenKeyClicker.exe"))
+}
+fn remove_value(key: &Key, name: &str) -> Result<(), ()> {
+    match unsafe { RegDeleteValueW(key.0, wide(name).as_ptr()) } {
+        0 | ERROR_FILE_NOT_FOUND => Ok(()),
+        _ => Err(()),
+    }
+}
+impl Store {
+    pub fn migrate_startup(&self) -> Result<(), ()> {
+        self.migrate_run(RUN)
+    }
+    fn migrate_run(&self, path: &str) -> Result<(), ()> {
+        let _lock = WriteLock::acquire()?;
+        const DONE: &str = "StartupMigrated";
+        if self.key.get(DONE, REG_DWORD)?.as_deref() == Some(&1u32.to_le_bytes()) {
+            return Ok(());
+        }
+        if let Some(read) = Key::open(path, false)?
+            && let Some(old) = read.get(OLD_RUN, REG_SZ)?
+        {
+            if !old_command(&old) {
+                return Err(());
+            }
+            let dest = command()?;
+            let k = Key::open(path, true)?.ok_or(())?;
+            let present = k.get(APP, REG_SZ)?;
+            if present.as_ref().is_some_and(|v| v != &dest) {
+                return Err(());
+            }
+            if present.is_none() && k.set(APP, REG_SZ, &dest).is_err() {
+                if k.get(APP, REG_SZ)?.as_ref() == Some(&dest) {
+                    remove_value(&k, APP)?;
+                }
+                return Err(());
+            }
+            if k.get(OLD_RUN, REG_SZ)?.as_ref() != Some(&old) || remove_value(&k, OLD_RUN).is_err()
+            {
+                if present.is_none() && k.get(APP, REG_SZ)?.as_ref() == Some(&dest) {
+                    remove_value(&k, APP)?;
+                }
+                return Err(());
+            }
+        }
+        self.key.set(DONE, REG_DWORD, &1u32.to_le_bytes())
+    }
+}
 pub fn startup() -> bool {
     if let Ok(Some(k)) = Key::open(RUN, false)
         && let Ok(Some(v)) = k.get(APP, REG_SZ)
@@ -219,18 +334,18 @@ pub fn startup() -> bool {
     false
 }
 pub fn set_startup(on: bool) -> Result<(), ()> {
+    let _lock = WriteLock::acquire()?;
     let k = Key::open(RUN, true)?.ok_or(())?;
     if on {
+        if k.get(OLD_RUN, REG_SZ)?.is_some() {
+            return Err(());
+        }
         return k.set(APP, REG_SZ, &command()?);
     }
     if !startup() {
         return Err(());
     }
-    if unsafe { RegDeleteValueW(k.0, wide(APP).as_ptr()) } == 0 {
-        Ok(())
-    } else {
-        Err(())
-    }
+    remove_value(&k, APP)
 }
 
 #[cfg(test)]
@@ -249,25 +364,146 @@ fn isolated_migration_backup_and_conflict() {
             .unwrap();
         k.set("Settings.EnglishLanguage", REG_DWORD, &1u32.to_le_bytes())
             .unwrap();
-        let (mut store, mut cfg) = Store::read(&now, &old).unwrap();
+        let (mut store, mut cfg) = Store::read(&now, &format!(r"{old}\Missing"), &old).unwrap();
         assert_eq!(cfg.active(), &p);
         assert!(cfg.en);
-        let (mut stale, mut other) = Store::read(&now, &old).unwrap();
+        let (mut stale, mut other) = Store::read(&now, &format!(r"{old}\Missing"), &old).unwrap();
         cfg.current = 19;
         store.save(&cfg).unwrap();
         other.dark = false;
         assert!(stale.save(&other).is_err());
-        assert_eq!(Store::read(&now, &old).unwrap().1.current, 19);
+        assert_eq!(
+            Store::read(&now, &format!(r"{old}\Missing"), &old)
+                .unwrap()
+                .1
+                .current,
+            19
+        );
         store.key.set("Current", REG_BINARY, b"broken").unwrap();
-        let (r, c) = Store::read(&now, &old).unwrap();
+        let (r, c) = Store::read(&now, &format!(r"{old}\Missing"), &old).unwrap();
         assert!(r.warning);
         assert_eq!(c.active(), &p);
         assert_eq!(k.get("Profile00", REG_BINARY).unwrap().unwrap(), b"bad");
         r.key.set("Current", REG_BINARY, b"TKC3\x02\0\0\0").unwrap();
-        assert!(Store::read(&now, &old).is_err());
+        assert!(Store::read(&now, &format!(r"{old}\Missing"), &old).is_err());
     }
     unsafe {
         assert_eq!(RegDeleteKeyW(HKEY_CURRENT_USER, wide(&now).as_ptr()), 0);
         assert_eq!(RegDeleteKeyW(HKEY_CURRENT_USER, wide(&old).as_ptr()), 0);
+    }
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+    struct Sandbox(String);
+    impl Sandbox {
+        fn new() -> Self {
+            Self(format!(
+                r"Software\HecLoop-Test-{}-{}",
+                std::process::id(),
+                counter()
+            ))
+        }
+        fn read(&self) -> Result<(Store, Config), ()> {
+            Store::read(
+                &format!(r"{}\New", self.0),
+                &format!(r"{}\Old", self.0),
+                &self.0,
+            )
+        }
+        fn key(&self, name: &str) -> Key {
+            Key::open(&format!(r"{}\{}", self.0, name), true)
+                .unwrap()
+                .unwrap()
+        }
+    }
+    impl Drop for Sandbox {
+        fn drop(&mut self) {
+            unsafe {
+                RegDeleteTreeW(HKEY_CURRENT_USER, wide(&self.0).as_ptr());
+            }
+        }
+    }
+    #[test]
+    fn transfer_all_slots_once() {
+        let site = Sandbox::new();
+        let mut original = Config {
+            current: 23,
+            dark: false,
+            en: true,
+            tray: true,
+            top: true,
+            single: false,
+            maximized: true,
+            rect: [-840, 123, 840, 662],
+            ..Default::default()
+        };
+        for (index, slot) in original.profiles.iter_mut().enumerate() {
+            let mut profile = Profile::new(&format!("Профиль {index}"));
+            if index % 2 != 0 {
+                profile.target = "Example.exe".into();
+            }
+            profile.hot = 9;
+            profile.rows[0].on = true;
+            profile.rows[0].ms = 51 + index as u32;
+            profile.rows[0].hold = index % 2 == 0;
+            *slot = Some(profile);
+        }
+        let old = site.key("Old");
+        old.set("Current", REG_BINARY, &original.encode()).unwrap();
+        let (mut store, mut cfg) = site.read().unwrap();
+        assert_eq!(cfg, original);
+        cfg.edit().rows[1].ms = 877;
+        store.save(&cfg).unwrap();
+        assert_eq!(site.read().unwrap().1, cfg);
+        assert_eq!(
+            old.get("Current", REG_BINARY).unwrap(),
+            Some(original.encode())
+        );
+    }
+    #[test]
+    fn corrupt_source_does_not_seed_defaults() {
+        let site = Sandbox::new();
+        let old = site.key("Old");
+        old.set("Current", REG_BINARY, b"broken").unwrap();
+        assert!(site.read().is_err());
+        let mut cfg = Config::default();
+        cfg.edit().name = "Recovered".into();
+        old.set("Previous", REG_BINARY, &cfg.encode()).unwrap();
+        let (store, migrated) = site.read().unwrap();
+        assert!(store.warning);
+        assert_eq!(migrated, cfg);
+        assert!(!site.read().unwrap().0.warning);
+    }
+    #[test]
+    fn startup_uses_one_verified_command() {
+        let site = Sandbox::new();
+        let run = site.key("Run");
+        let path = format!(r"{}\Run", site.0);
+        let store = site.read().unwrap().0;
+        let bytes = |v: &str| {
+            wide(v)
+                .into_iter()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>()
+        };
+        let other = bytes(r#""C:\Demo\Other.exe""#);
+        run.set(OLD_RUN, REG_SZ, &other).unwrap();
+        assert!(store.migrate_run(&path).is_err());
+        assert_eq!(run.get(OLD_RUN, REG_SZ).unwrap(), Some(other));
+        assert!(run.get(APP, REG_SZ).unwrap().is_none());
+        run.set(
+            OLD_RUN,
+            REG_SZ,
+            &bytes(r#""C:\Demo App\TenKeyClicker.exe""#),
+        )
+        .unwrap();
+        store.migrate_run(&path).unwrap();
+        assert_eq!(run.get(APP, REG_SZ).unwrap(), Some(command().unwrap()));
+        assert!(run.get(OLD_RUN, REG_SZ).unwrap().is_none());
+        remove_value(&run, APP).unwrap();
+        store.migrate_run(&path).unwrap();
+        assert!(run.get(APP, REG_SZ).unwrap().is_none());
     }
 }

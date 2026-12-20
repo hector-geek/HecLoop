@@ -2,7 +2,7 @@
 
 [English](ARCHITECTURE.md) | [Русский](ARCHITECTURE.ru.md)
 
-TenKeyClicker separates the Windows interface from the click scheduler. The UI owns configuration and window messages; a worker thread advances the click engine and sends input through a platform interface. Commands, a signal event, and atomic counters connect the two without polling the UI or doing file work on the input path.
+HecLoop separates the Windows interface from the click scheduler. The UI owns configuration and window messages; a worker thread advances the click engine and sends input through a platform interface. Commands, a signal event, and atomic counters connect the two without polling the UI or doing file work on the input path.
 
 ```text
 Window / tray / activation key
@@ -42,3 +42,9 @@ Platform-independent data structures and validation live in `profiles.rs`. The W
 ## Tests
 
 The library tests cover scheduler and version behavior. [`tests/regression.rs`](../tests/regression.rs) checks profile validation, persistence formats, recovery, and input-state edge cases. The Windows workflow runs the full test suite before packaging the executable.
+
+## Help, icons and privacy
+
+[Help](../src/win/help.rs) uses the main window's canvas and input events. F1, the arrow keys, Tab, Enter and Escape operate one overlay. Diagnostics use a snapshot and copy a fixed set of fields. The profile name is drawn locally and omitted from the clipboard. Only explicit actions can open HTTPS links through the shell.
+
+[Tray](../src/win/tray.rs) caches icon handles by role and size. State, language, DPI or a shell restart can refresh the icon. The window class, restore message and named locks retain their old identifiers to coordinate with 3.0.1. See [migration](UPDATES.md).

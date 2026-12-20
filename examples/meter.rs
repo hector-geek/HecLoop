@@ -42,7 +42,7 @@ fn main() {
         .unwrap_or(10)
         .clamp(1, 600000) as f64;
     unsafe {
-        let name: Vec<u16> = "TenKeyClicker Meter\0".encode_utf16().collect();
+        let name: Vec<u16> = "HecLoop Meter\0".encode_utf16().collect();
         let title: Vec<u16> =
             format!("Meter · 1 / {period} ms · keep in foreground · close for results\0")
                 .encode_utf16()

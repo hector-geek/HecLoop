@@ -23,6 +23,14 @@ fn sun(g: &Canvas, x: i32, y: i32, c: u32, bg: u32) {
         g.line(p(8.), p(11.), 2, c);
     }
 }
+pub(super) fn theme_glyph(g: &Canvas, x: i32, y: i32, fg: u32, face: u32, dark: bool) {
+    if dark {
+        sun(g, x, y, fg, face);
+    } else {
+        g.fill(rect(x - 10, y - 10, 20, 20), 10, fg);
+        g.fill(rect(x - 4, y - 13, 18, 18), 9, face);
+    }
+}
 fn refresh(g: &Canvas, x: i32, y: i32, fg: u32, bg: u32) {
     g.fill(rect(x - 9, y - 9, 18, 18), 9, fg);
     g.fill(rect(x - 7, y - 7, 14, 14), 7, bg);
@@ -97,33 +105,8 @@ impl App {
         {
             return;
         }
-        // App mark: three rows of keycaps.
-        g.fill(rect(x, y + 22, 40, 40), 11, 0x416bdc);
-        for j in 0..3 {
-            for k in 0..3 {
-                if j == 2 && k == 1 {
-                    continue;
-                }
-                g.fill(
-                    rect(
-                        x + 8 + k * 9,
-                        y + 32 + j * 8,
-                        if j == 2 && k == 0 { 15 } else { 6 },
-                        5,
-                    ),
-                    2,
-                    0xffffff,
-                );
-            }
-        }
-        g.label(
-            rect(x + 52, y + 13, 192, 36),
-            "TenKeyClicker",
-            22,
-            t.fg,
-            true,
-            false,
-        );
+        g.icon(self.tray.icon(1, 40, l.scale), rect(x, y + 22, 40, 40));
+        g.label(rect(x + 52, y + 13, 192, 36), NAME, 22, t.fg, true, false);
         g.txt(
             rect(x + 53, y + 44, 180, 24),
             concat!("v", env!("CARGO_PKG_VERSION"), "   /   Windows x64"),
@@ -326,14 +309,7 @@ impl App {
                             if pressed { t.accent } else { fg },
                             face,
                         ),
-                        _ => {
-                            if self.cfg.dark {
-                                sun(g, cx, cy, fg, face)
-                            } else {
-                                g.fill(rect(cx - 10, cy - 10, 20, 20), 10, fg);
-                                g.fill(rect(cx - 4, cy - 13, 18, 18), 9, face)
-                            }
-                        }
+                        _ => theme_glyph(g, cx, cy, fg, face, self.cfg.dark),
                     }
                 }
                 Start => {

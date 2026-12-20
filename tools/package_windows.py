@@ -7,7 +7,7 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-NAME = "TenKeyClicker.exe"
+NAME = "HecLoop.exe"
 
 
 def validate(data: bytes) -> None:
@@ -43,6 +43,21 @@ def main() -> None:
             parser.error(f"Expected tag v{version}")
     data = args.binary.read_bytes()
     validate(data)
+    # Check ASCII and UTF-16 strings before the binary can enter dist.
+    import public_preflight
+    for encoding, offset in [("latin1", 0), ("utf-16le", 0), ("utf-16le", 1)]:
+        strings = data[offset:].decode(encoding, "replace")
+        if re.search(r"(?i)\.pdb\b|RSDS|NB10", strings):
+            raise ValueError("CodeView or PDB data in executable")
+        if public_preflight.PERSONAL_PATH.search(strings) or public_preflight.EMAIL.search(strings):
+            raise ValueError("Machine path or email in executable")
+        if any(pattern.search(strings) for pattern in public_preflight.SECRET_PATTERNS):
+            raise ValueError("Potential credential in executable")
+    for value in ("HecLoop", NAME, "Hector Geek", f"{version}.0", "Copyright (c) 2026 Hector Geek"):
+        if (value + "\0").encode("utf-16le") not in data:
+            raise ValueError("Missing release identity in executable")
+    if f'version="{version}.0" processorArchitecture="amd64" name="HecLoop"'.encode() not in data:
+        raise ValueError("Missing or stale application manifest")
     digest = hashlib.sha256(data).hexdigest()
     args.out.mkdir(parents=True, exist_ok=True)
     exe = args.out / NAME

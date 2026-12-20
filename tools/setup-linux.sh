@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Set up the Rust toolchain and run portable checks from a TenKeyClicker checkout.
+# Set up the Rust toolchain and run portable checks from a HecLoop checkout.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$HOME/.cargo/bin:$PATH"

@@ -16,5 +16,5 @@
 ## Application
 
 - [Changelog](../CHANGELOG.md)
-- [Stable release notes](releases/3.0.1.md)
+- [Stable release notes](releases/3.1.0.md)
 - [Screenshot gallery](../README.md#screenshots)

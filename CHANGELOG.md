@@ -4,6 +4,12 @@
 
 ## English
 
+### 3.1.0
+
+- Renamed TenKeyClicker to HecLoop and updated Windows resources and tray status icons.
+- Added first-run settings and startup migration with support for existing `.tkc` profiles.
+- Organized F1 Help into four sections with bilingual instructions, diagnostics and project links.
+
 ### 3.0.1
 
 - Added a themed system tray menu with light and dark appearance, current clicker state, selected target, and activation key.
@@ -20,6 +26,12 @@
 - Rebuilt the interface with Win32, Direct2D, and DirectWrite.
 
 ## Русский
+
+### 3.1.0
+
+- TenKeyClicker переименован в HecLoop. Обновлены ресурсы Windows и значки состояния трея.
+- Добавлен перенос настроек и автозагрузки при первом запуске. Сохранена поддержка профилей `.tkc`.
+- Справка по F1 разделена на четыре раздела с двуязычными инструкциями, диагностикой и ссылками проекта.
 
 ### 3.0.1
 
