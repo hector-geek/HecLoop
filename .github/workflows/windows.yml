@@ -12,6 +12,10 @@ on:
         description: SHA-256 of the manually tested EXE (empty for verification only)
         required: false
         type: string
+      manifest_signature:
+        description: Public Base64 Ed25519 signature for the approved manifest
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -31,6 +35,7 @@ jobs:
           set -euo pipefail
           python3 tools/author_preflight.py
           python3 tools/public_preflight.py
+          python3 tools/test_release.py
           python3 tools/handbook.py check
           python3 tools/release_preflight.py
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
@@ -65,12 +70,15 @@ jobs:
         shell: pwsh
         env:
           APPROVED: ${{ inputs.approved_sha256 }}
+          UPDATE_SIGNATURE: ${{ inputs.manifest_signature }}
         run: |
           if ($env:APPROVED -notmatch '^[a-fA-F0-9]{64}$' -or
               (Get-FileHash dist/HecLoop.exe).Hash -ne $env:APPROVED) {
             throw 'This binary requires a new manual test'
           }
-      - name: Upload EXE and checksum
+          python tools/update_sign.py --assemble
+          if ($LASTEXITCODE -ne 0) { throw 'Missing or invalid update signature' }
+      - name: Stage the four verified release assets
         if: github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && inputs.approved_sha256 != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -78,6 +86,8 @@ jobs:
           path: |
             dist/HecLoop.exe
             dist/SHA256.txt
+            dist/update.json
+            dist/update.json.sig
           if-no-files-found: error
           retention-days: 1
 
@@ -110,7 +120,8 @@ jobs:
           python3 tools/release_preflight.py
           git merge-base --is-ancestor HEAD origin/hecloop
           test "$(git rev-parse "$GITHUB_REF^{commit}")" = "$(git rev-parse HEAD)"
-          test "$(find dist -mindepth 1 | wc -l)" -eq 2
+          test "$(find dist -mindepth 1 | wc -l)" -eq 4
+          python3 tools/update_sign.py --verify
           python3 tools/package_windows.py dist/HecLoop.exe --tag "$GITHUB_REF_NAME" --out "$RUNNER_TEMP/check"
           cmp "$RUNNER_TEMP/check/SHA256.txt" dist/SHA256.txt
           test "$(cut -d ' ' -f1 dist/SHA256.txt)" = "${APPROVED,,}"
@@ -124,4 +135,12 @@ jobs:
           if [[ "$tag" == v3.1.0 ]]; then title="$title — New Identity & Help Center"; fi
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "$title" --notes-file "docs/releases/${tag#v}.md" \
-            dist/HecLoop.exe dist/SHA256.txt
+            dist/HecLoop.exe dist/SHA256.txt dist/update.json dist/update.json.sig
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/published.md"
+          python3 - "$RUNNER_TEMP/published.md" "docs/releases/${tag#v}.md" <<'PY'
+          from pathlib import Path
+          import sys
+          actual, expected = [Path(p).read_text(encoding="utf-8").rstrip() for p in sys.argv[1:]]
+          if actual != expected:
+              raise SystemExit("Published notes differ from the reviewed Markdown")
+          PY

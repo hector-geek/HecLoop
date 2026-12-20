@@ -20,7 +20,7 @@ SECRET_PATTERNS = [
     re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}\b"),
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{40,}\b"),
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
-    re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
+    re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |ENCRYPTED )?PRIVATE KEY-----"),
 ]
 EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 PERSONAL_PATH = re.compile(r"(?i)(?:[/]workspace/[^\s\"']+|[/](?:home|Users|root)/[^\s\"']+|[A-Z]:[\\/]Users[\\/][^\\/\s\"']+)")
@@ -99,6 +99,8 @@ def audit_blob(rel: str, data: bytes) -> None:
         fail("private, temporary or archive file")
     if rel.startswith("docs/") and (path.suffix.lower() in {".log", ".txt"} or path.name.startswith("PERFORMANCE")):
         fail("internal report or log in documentation")
+    if rel == "assets/update-public.txt" and not re.fullmatch(rb"(?:unconfigured|[a-f0-9]{64})\n?", data):
+        fail("unexpected public key format")
     if path.suffix == ".png":
         validate_png_metadata(data, rel)
     elif path.suffix == ".ico":

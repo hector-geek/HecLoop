@@ -24,6 +24,7 @@ fn main() {
         include_str!("LICENSE"),
         include_str!("assets/LICENSE-Octicons.md")
     );
+    notices.push_str(include_str!("assets/LICENSE-Rust.md"));
     if !cfg!(windows) {
         notices.push_str(include_str!("assets/LICENSE-Zig.md"));
         notices.push_str(include_str!("assets/LICENSE-MinGW.md"));

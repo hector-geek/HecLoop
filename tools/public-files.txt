@@ -15,12 +15,14 @@ assets/HecLoop.ico
 assets/HecLoop.png
 assets/LICENSE-MinGW.md
 assets/LICENSE-Octicons.md
+assets/LICENSE-Rust.md
 assets/LICENSE-Zig.md
 assets/mark-black.ico
 assets/mark-white.ico
 assets/tray_running.ico
 assets/tray_stopped.ico
 assets/tray_waiting.ico
+assets/update-public.txt
 build.rs
 docs/ARCHITECTURE.md
 docs/ARCHITECTURE.ru.md
@@ -52,10 +54,13 @@ src/main.rs
 src/profiles.rs
 src/scheduler.rs
 src/semver.rs
+src/update.rs
 src/win/diagnostics.rs
 src/win/files.rs
 src/win/help.rs
+src/win/http.rs
 src/win/input.rs
+src/win/install.rs
 src/win/language.rs
 src/win/mod.rs
 src/win/paint.rs
@@ -66,6 +71,7 @@ src/win/resources.rs
 src/win/theme.rs
 src/win/tray.rs
 src/win/ui.rs
+src/win/updates.rs
 src/win/worker.rs
 tests/regression.rs
 tools/author_preflight.py
@@ -78,3 +84,5 @@ tools/public-files.txt
 tools/public_preflight.py
 tools/release_preflight.py
 tools/setup-linux.sh
+tools/test_release.py
+tools/update_sign.py

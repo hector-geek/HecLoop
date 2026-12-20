@@ -35,6 +35,7 @@ pub enum Command {
     Start(Profile, bool),
     Stop,
     Quit,
+    PrepareInstall,
 }
 pub struct Worker {
     wake: Arc<Signal>,
@@ -90,6 +91,7 @@ impl Worker {
                     let mut last = 0;
                     let mut pending = None;
                     let mut quit = false;
+                    let mut preparing = false;
                     let mut refresh = true;
                     let mut must_release = false;
                     loop {
@@ -102,6 +104,7 @@ impl Worker {
                                     pending = Some((p, g))
                                 }
                                 Command::Stop => {}
+                                Command::PrepareInstall => preparing = true,
                                 Command::Quit => {
                                     quit = true;
                                     break;
@@ -136,6 +139,10 @@ impl Worker {
                         // succeeded on the second try while processing this wake.
                         if pending.is_some() && engine.clean() {
                             continue;
+                        }
+                        if preparing && !engine.enabled && engine.clean() {
+                            preparing = false;
+                            PostMessageW(window as HWND, RELEASED, 0, 0);
                         }
                         let status = if !engine.enabled && engine.clean() {
                             0

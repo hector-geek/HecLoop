@@ -45,6 +45,10 @@ The library tests cover scheduler and version behavior. [`tests/regression.rs`](
 
 ## Help, icons and privacy
 
-[Help](../src/win/help.rs) uses the main window's canvas and input events. F1, the arrow keys, Tab, Enter and Escape operate one overlay. Diagnostics use a snapshot and copy a fixed set of fields. The profile name is drawn locally and omitted from the clipboard. Only explicit actions can open HTTPS links through the shell.
+[Help](../src/win/help.rs) uses the main window's canvas and input events. F1, the arrow keys, Tab, Enter and Escape operate one overlay. Diagnostics use a snapshot and copy a fixed set of fields. No profile names, window titles or local paths are copied. Only explicit actions can open HTTPS links through the shell.
 
 [Tray](../src/win/tray.rs) caches icon handles by role and size. State, language, DPI or a shell restart can refresh the icon. The window class, restore message and named locks retain their old identifiers to coordinate with 3.0.1. See [migration](UPDATES.md).
+
+## Stable updates
+
+[Policy](../src/update.rs) parses the release, restricts redirects and verifies Ed25519 signatures, SHA-256, version and PE identity. A [WinHTTP](../src/win/http.rs) thread sends progress to the [UI](../src/win/updates.rs) through window messages. Only the UI can commit a pending package. The [installer](../src/win/install.rs) rechecks it, waits for the old process, replaces the binary in its original directory and requires a readiness signal. Registry profiles are independent of staged files. See [updates](UPDATES.md) and [release signing](RELEASES.md).

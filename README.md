@@ -15,7 +15,7 @@ Lightweight, open-source keyboard and mouse automation for Windows. HecLoop is w
 - Target a selected application window or enable **Work everywhere**.
 - Save multiple profiles and import or export a profile as a `.tkc` file.
 - Use light or dark themes, English or Russian interface text, and the system tray menu.
-- Press **F1** for a setup guide, features, diagnostics and project links.
+- Press **F1** for controls, features, troubleshooting, project links and updates.
 
 Synthetic input is subject to Windows `SendInput` restrictions. Windows can block input sent to an elevated application. Follow the rules of the software where you use the clicker.
 
@@ -70,4 +70,4 @@ The script builds and verifies `dist/HecLoop.exe` and `dist/SHA256.txt` locally.
 - [Documentation index](docs/INDEX.md) · [Указатель документации](docs/INDEX.ru.md)
 - [MIT License](LICENSE)
 
-Stable publication requires successful Windows checks and approval of the exact binary hash. Updates are manual.
+Stable publication requires successful Windows checks and approval of the exact binary hash. Use **F1 → Check for updates** or opt into installation on the next launch. Automatic updates are off by default.

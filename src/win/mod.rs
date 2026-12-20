@@ -17,6 +17,11 @@ use resources::*;
 mod diagnostics;
 mod files;
 mod help;
+mod http;
+mod install;
+mod updates;
+const UPDATE: u32 = WM_APP + 4;
+const RELEASED: u32 = WM_APP + 5;
 mod input;
 mod language;
 mod paint;
@@ -47,6 +52,9 @@ fn alert(s: &str) {
 pub fn run() {
     unsafe {
         SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if install::installer() {
+            return;
+        }
         let init = CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED as u32);
         start();
         APP.with(|v| drop(v.take()));
@@ -57,6 +65,10 @@ pub fn run() {
 }
 fn start() {
     unsafe {
+        let boot = install::Boot::mode();
+        if matches!(boot, install::Boot::Normal) && install::busy() {
+            return;
+        }
         // Keep the discovery class for 3.0.1's "restore existing" request.
         let class = wide("TenKeyClickerWindow");
         let mutex = Handle::new(CreateMutexW(
@@ -82,6 +94,14 @@ fn start() {
         if cfg.single && mutex.is_none() {
             alert("Ошибка защиты от двойного запуска / Mutex failed");
             return;
+        }
+        let mut update_error = None;
+        if !exists && matches!(boot, install::Boot::Normal) {
+            match install::startup() {
+                Ok(true) => return,
+                Err(e) => update_error = Some(e),
+                Ok(false) => {}
+            }
         }
         let inst = GetModuleHandleW(null());
         let wc = WNDCLASSEXW {
@@ -202,6 +222,7 @@ fn start() {
             interval: None,
             notice: String::new(),
             info: None,
+            updates: updates::Updates::new(),
             dirty: false,
             wheel: 0,
             track_leave: false,
@@ -213,6 +234,7 @@ fn start() {
             suspended: false,
             high: 0,
         };
+        a.update_boot(boot, update_error);
         a.apply_theme();
         a.resize();
         a.rebind();
@@ -230,6 +252,7 @@ fn start() {
             ShowWindow(hwnd, if maximized { SW_SHOWMAXIMIZED } else { SW_SHOW });
             UpdateWindow(hwnd);
         }
+        boot.ready();
         if startup_warning {
             MessageBoxW(hwnd,wide("Проверьте автозагрузку Windows. Не удалось перенести запись.\nCheck Windows startup. The entry could not be migrated.").as_ptr(),wide(NAME).as_ptr(),MB_ICONWARNING);
         }
@@ -337,6 +360,8 @@ impl App {
                 return Some(0);
             }
             match m {
+                UPDATE => self.update_event(),
+                RELEASED => self.released(),
                 WM_PAINT => {
                     let regions = renderer::update_regions(h);
                     let mut ps = zeroed();
@@ -454,7 +479,11 @@ impl App {
                     let n = self.wheel / 120;
                     self.wheel %= 120;
                     if n != 0 {
-                        self.scroll(n * 3)
+                        if self.info.is_some() {
+                            self.help_scroll(-n * 66)
+                        } else {
+                            self.scroll(n * 3)
+                        }
                     }
                 }
                 WM_KILLFOCUS => {
@@ -531,6 +560,7 @@ impl App {
                 STATE => {
                     if w == 3 {
                         self.running = false;
+                        self.prepare_update();
                         self.state = 0;
                         self.sync_tray();
                         self.refresh_help();

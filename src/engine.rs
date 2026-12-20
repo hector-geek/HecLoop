@@ -16,6 +16,7 @@ pub struct Engine {
     rows: [Row; 10],
     clocks: [Clock; 10],
     held: [bool; 10],
+    paused: [bool; 10],
     pending: Option<usize>,
     pub enabled: bool,
     pub sent: u64,
@@ -24,6 +25,7 @@ pub struct Engine {
 impl Engine {
     pub fn start(&mut self, rows: [Row; 10], hz: i64, t: i64) {
         self.rows = rows;
+        self.paused.fill(false);
         self.clocks = rows.map(|r| Clock::new(t, hz, r.ms));
         self.enabled = true;
     }
@@ -54,6 +56,7 @@ impl Engine {
             }
         }
         if !s.eligible(false) {
+            self.paused.fill(true);
             let ok = self.release(s);
             return (false, (!ok).then(|| s.now() + retry()));
         }
@@ -73,7 +76,9 @@ impl Engine {
                 continue;
             }
             if (mouse || sent) && !s.eligible(mouse) {
+                self.paused[i] = true;
                 if !s.eligible(false) {
+                    self.paused.fill(true);
                     let ok = self.release(s);
                     return (false, (!ok).then(|| s.now() + retry()));
                 }
@@ -107,7 +112,13 @@ impl Engine {
                         Kind::Pair
                     };
                     sent = true;
+                    // A missed deadline on focus loss can fall just before the next
+                    // phase boundary. Send once and start a fresh period on return.
                     let n = s.send(r.key, kind);
+                    if self.paused[i] {
+                        self.clocks[i] = Clock::new(s.now(), hz, r.ms);
+                        self.paused[i] = false;
+                    }
                     if n == 0 {
                         self.failures += 1;
                     } else if n == 1 && kind == Kind::Pair {

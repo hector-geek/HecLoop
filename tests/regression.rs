@@ -308,3 +308,39 @@ fn help_fits_both_columns_and_footer() {
         }
     }
 }
+
+#[test]
+fn resume_has_a_full_period_and_never_replays_missed_ticks() {
+    for index in [0, 111, 116] {
+        let mut p = Profile::new("demo");
+        p.rows[0].key = index;
+        p.rows[0].on = true;
+        p.rows[0].ms = 234;
+        let mut e = Engine::default();
+        let mut s = Mock {
+            focus: true,
+            mouse: true,
+            ..Mock::default()
+        };
+        e.start(p.rows, 1000, 0);
+        s.t = 234;
+        e.tick(&mut s, 1000);
+        s.t = 280;
+        s.focus = index >= 111;
+        s.mouse = false;
+        e.tick(&mut s, 1000);
+        s.t = 234 * 100 - 1;
+        s.focus = true;
+        s.mouse = true;
+        e.tick(&mut s, 1000);
+        assert_eq!(s.sent.len(), 2);
+        for _ in 0..233 {
+            s.t += 1;
+            e.tick(&mut s, 1000);
+        }
+        assert_eq!(s.sent.len(), 2);
+        s.t += 1;
+        e.tick(&mut s, 1000);
+        assert_eq!(s.sent.len(), 3);
+    }
+}

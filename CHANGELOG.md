@@ -8,7 +8,9 @@
 
 - Renamed TenKeyClicker to HecLoop and updated Windows resources and tray status icons.
 - Added first-run settings and startup migration with support for existing `.tkc` profiles.
-- Organized F1 Help into four sections with bilingual instructions, diagnostics and project links.
+- Reworked F1 Help into two columns with contextual troubleshooting and a privacy-filtered report.
+- Added signed Stable updates, optional background downloads and rollback on a failed launch.
+- Restarted the repeat interval after focus returns to avoid replaying missed input.
 
 ### 3.0.1
 
@@ -31,7 +33,9 @@
 
 - TenKeyClicker переименован в HecLoop. Обновлены ресурсы Windows и значки состояния трея.
 - Добавлен перенос настроек и автозагрузки при первом запуске. Сохранена поддержка профилей `.tkc`.
-- Справка по F1 разделена на четыре раздела с двуязычными инструкциями, диагностикой и ссылками проекта.
+- В справке по F1 появились две колонки, подсказки по текущей ситуации и отчёт без данных профиля.
+- Добавлены подписанные стабильные обновления, фоновая загрузка по выбору и откат при ошибке запуска.
+- После возврата фокуса интервал отсчитывается заново, пропущенные нажатия не воспроизводятся.
 
 ### 3.0.1
 

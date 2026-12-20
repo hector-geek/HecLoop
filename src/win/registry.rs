@@ -348,6 +348,40 @@ pub fn set_startup(on: bool) -> Result<(), ()> {
     remove_value(&k, APP)
 }
 
+// Independent values preserve the TKC3 format and allow old profiles to round-trip.
+pub fn auto_updates() -> bool {
+    Key::open(CURRENT, false)
+        .ok()
+        .flatten()
+        .and_then(|k| k.num("AutoUpdates", 0).ok())
+        == Some(1)
+}
+impl Store {
+    pub fn set_updates(&self, on: bool) -> Result<(), ()> {
+        let _lock = WriteLock::acquire()?;
+        self.key.set(
+            "Settings.AutoUpdates",
+            REG_DWORD,
+            &u32::from(on).to_le_bytes(),
+        )
+    }
+    pub fn claim_check(&self, now: u64, force: bool) -> Result<bool, ()> {
+        let _lock = WriteLock::acquire()?;
+        let last = self
+            .key
+            .get("UpdateChecked", REG_QWORD)?
+            .and_then(|b| b.try_into().ok())
+            .map(u64::from_le_bytes)
+            .unwrap_or(0);
+        if !auto_updates() || (!force && !hecloop::update::due(true, last, now)) {
+            return Ok(false);
+        }
+        self.key
+            .set("UpdateChecked", REG_QWORD, &now.to_le_bytes())?;
+        Ok(true)
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn isolated_migration_backup_and_conflict() {
@@ -475,6 +509,18 @@ mod migration_tests {
         assert!(store.warning);
         assert_eq!(migrated, cfg);
         assert!(!site.read().unwrap().0.warning);
+    }
+    #[test]
+    fn update_opt_in_is_independent_of_profiles() {
+        let site = Sandbox::new();
+        let (store, original) = site.read().unwrap();
+        assert_eq!(store.key.num("AutoUpdates", 0), Ok(0));
+        store.set_updates(true).unwrap();
+        let (again, profile) = site.read().unwrap();
+        assert_eq!(profile, original);
+        assert_eq!(again.key.num("AutoUpdates", 0), Ok(1));
+        again.set_updates(false).unwrap();
+        assert_eq!(site.read().unwrap().0.key.num("AutoUpdates", 0), Ok(0));
     }
     #[test]
     fn startup_uses_one_verified_command() {

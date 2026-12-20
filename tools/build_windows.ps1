@@ -5,6 +5,8 @@ function Invoke-Checked([string]$Tool, [string[]]$Arguments) {
     & $Tool @Arguments
     if ($LASTEXITCODE -ne 0) { throw "$Tool failed ($LASTEXITCODE)" }
 }
+$previousFlags = $env:CARGO_ENCODED_RUSTFLAGS
+$previousPath = $env:PATH
 Push-Location (Split-Path $PSScriptRoot -Parent)
 try {
     foreach ($tool in 'rustup', 'rustc', 'cargo', 'python') {
@@ -22,6 +24,9 @@ try {
     Invoke-Checked python @('-c', 'import sys; sys.exit(sys.version_info < (3,11))')
     Invoke-Checked rustup @('target','add',$target)
     Invoke-Checked rustup @('component','add','rustfmt','clippy')
+    $env:CARGO_ENCODED_RUSTFLAGS = @('-Ctarget-feature=+crt-static', '-Clink-arg=/Brepro', '-Clink-arg=/DEBUG:NONE',
+        "--remap-path-prefix=$($PWD.Path)=.", "--remap-path-prefix=$HOME=rust") -join [char]31
+    Invoke-Checked python @('tools/test_release.py')
     Invoke-Checked python @('tools/handbook.py','check')
     Invoke-Checked python @('tools/release_preflight.py')
     Invoke-Checked cargo @('fmt','--all','--','--check')
@@ -43,5 +48,7 @@ try {
     if ((Get-Content dist/SHA256.txt -Raw).Trim() -cne "$digest  HecLoop.exe") { throw 'SHA-256 mismatch' }
     Write-Output "dist/HecLoop.exe  $digest"
 } finally {
+    $env:CARGO_ENCODED_RUSTFLAGS = $previousFlags
+    $env:PATH = $previousPath
     Pop-Location
 }

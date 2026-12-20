@@ -103,6 +103,7 @@ pub struct App {
     pub interval: Option<(usize, String)>,
     pub notice: String,
     pub info: Option<help::Panel>,
+    pub updates: updates::Updates,
     pub dirty: bool,
     pub wheel: i32,
     pub track_leave: bool,
@@ -181,6 +182,12 @@ impl App {
         self.damage(self.layout.footer())
     }
     pub fn hint(&self) -> &str {
+        if self.info.is_some() {
+            return self.l(
+                "Справка   ·   Tab   переход      ·      Enter   выбор      ·      Esc   закрыть",
+                "Help   ·   Tab   move focus      ·      Enter   select      ·      Esc   close",
+            );
+        }
         if !self.notice.is_empty() {
             return &self.notice;
         }
@@ -377,6 +384,9 @@ impl App {
         }
     }
     pub fn toggle(&mut self) {
+        if self.updates.state == updates::State::Preparing {
+            return;
+        }
         if self.suspended
             || self.rename.is_some()
             || self.popup.is_some()
@@ -389,6 +399,7 @@ impl App {
         if self.running {
             self.worker.send(worker::Command::Stop);
             self.running = false;
+            self.prepare_update();
             self.state = 0;
         } else {
             if let Err(e) = self.cfg.active().check() {

@@ -99,3 +99,11 @@ __pycache__/
 tools/handbook-files.txt
 tools/handbook.html.in
 tools/codex-setup.sh
+*.part
+*.auto-update
+*.manual-update
+*.previous
+*.new
+*.der
+*.sig
+/update.json

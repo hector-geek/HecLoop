@@ -85,6 +85,19 @@ fn main() {
                 println!("Not enough events");
                 return;
             }
+            let intervals: Vec<_> = q
+                .windows(2)
+                .map(|s| (s[1] - s[0]) as f64 * 1000. / hz as f64)
+                .collect();
+            let resumed: Vec<_> = intervals
+                .windows(2)
+                .filter(|pair| pair[0] > period * 2.)
+                .map(|pair| pair[1])
+                .collect();
+            println!(
+                "min_ms={:.3} first_intervals_after_pause_ms={resumed:.3?}",
+                intervals.iter().copied().fold(f64::INFINITY, f64::min)
+            );
             let mut data: Vec<f64> = q
                 .windows(2)
                 .map(|s| ((s[1] - s[0]) as f64 * 1000. / hz as f64 - period).abs())

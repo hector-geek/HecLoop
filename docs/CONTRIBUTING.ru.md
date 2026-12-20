@@ -21,6 +21,7 @@
    python tools/author_preflight.py
    python tools/public_preflight.py
    python tools/handbook.py check
+   python tools/test_release.py
    python tools/release_preflight.py
    cargo test --locked --test regression
    ```

@@ -163,14 +163,14 @@ impl Layout {
         )
     }
     pub fn help(&self) -> Rect {
-        rect((self.w - 842) / 2, (self.h - 532) / 2, 842, 532)
+        rect((self.w - 900) / 2, (self.h - 584) / 2, 900, 584)
     }
     pub fn help_buttons(&self) -> [Rect; 2] {
         let d = self.help();
-        let y = d.y + d.h - 60;
+        let y = d.y + 530;
         [
-            rect(d.x + d.w - 368, y, 222, 40),
-            rect(d.x + d.w - 134, y, 112, 40),
+            rect(d.x + 307, d.y + 443, 266, 40),
+            rect(d.x + d.w - 136, y, 112, 38),
         ]
     }
 }

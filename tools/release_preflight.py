@@ -14,6 +14,67 @@ def fail(message: str) -> None:
     raise SystemExit(1)
 
 
+CATEGORIES = [
+    ("✨ New Features", "✨ Новые возможности"),
+    ("⚡ Improvements", "⚡ Улучшения"),
+    ("🐛 Bug Fixes", "🐛 Исправления"),
+    ("🔒 Security", "🔒 Безопасность"),
+    ("📝 Important Notes", "📝 Важная информация"),
+]
+
+
+def render_notes(groups):
+    """Omit a category only if both languages are empty."""
+    blocks = []
+    for lang, title in enumerate(("English", "Русский")):
+        lines = ["## " + title]
+        for pair, headings in zip(groups, CATEGORIES, strict=True):
+            if len(pair) != 2 or len(pair[0]) != len(pair[1]):
+                raise ValueError("missing translation")
+            if pair[lang]:
+                lines.extend(["", "### " + headings[lang], ""])
+                lines.extend("- " + item for item in pair[lang])
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks) + "\n"
+
+
+def check_notes(notes, version, tag):
+    if (not SEMVER.fullmatch(version) or notes.name != version + ".md" or tag != "v" + version):
+        raise ValueError("release filename, version or tag mismatch")
+    if tuple(map(int, version.split("."))) < (3, 1, 0):
+        body = notes.read_text(encoding="utf-8")
+        if "## English" not in body or "## Русский" not in body:
+            raise ValueError("release notes must include English and Russian sections")
+        return
+    groups = [([], []) for _ in CATEGORIES]
+    lang = section = -1
+    for line in notes.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        if line in ("## English", "## Русский"):
+            if line != { -1: "## English", 0: "## Русский" }.get(lang):
+                raise ValueError("unexpected language order")
+            lang += 1
+            section = -1
+        elif line.startswith("### ") and lang >= 0:
+            i = [h[lang] for h in CATEGORIES].index(line[4:])
+            if i <= section or (section >= 0 and not groups[section][lang]):
+                raise ValueError("empty or misplaced category")
+            section = i
+        elif line.startswith("- ") and section >= 0:
+            text = line[2:].strip()
+            if (not re.search(("[a-zA-Z]{2,}", "[А-Яа-яёЁ]{2,}")[lang], text)
+                    or (not lang and re.search("[А-Яа-яёЁ]", text))):
+                raise ValueError("missing localized list item")
+            groups[section][lang].append(text)
+        else:
+            raise ValueError("expected release heading or list item")
+    if lang != 1 or section < 0 or not groups[section][lang]:
+        raise ValueError("missing language or empty section")
+    if render_notes(groups).strip() != notes.read_text(encoding="utf-8").strip():
+        raise ValueError("missing translation, empty section or incorrect Markdown spacing")
+
+
 def main() -> None:
     sys.path.insert(0, str(ROOT / "tools"))
     import author_preflight
@@ -62,9 +123,11 @@ def main() -> None:
     notes = ROOT / "docs" / "releases" / f"{version}.md"
     if not notes.is_file():
         fail(f"missing bilingual release notes: {notes.relative_to(ROOT)}")
-    body = notes.read_text(encoding="utf-8")
-    if "## English" not in body or "## Русский" not in body:
-        fail("release notes must include English and Russian sections")
+    tag = os.environ.get("GITHUB_REF_NAME") if os.environ.get("GITHUB_REF_TYPE") == "tag" else "v" + version
+    check_notes(notes, version, tag)
+    if os.environ.get("GITHUB_REF_TYPE") == "tag":
+        import update_sign
+        update_sign.key_bytes()
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     if f"### {version}" not in changelog or "## English" not in changelog or "## Русский" not in changelog:
         fail("CHANGELOG.md must have bilingual entries for the current version")
@@ -72,8 +135,6 @@ def main() -> None:
     for section in ["English", "Русский"]:
         if f"### {version}" not in changelog.split("## " + section + "\n", 1)[1].split("\n## ", 1)[0]:
             fail("missing localized changelog")
-    if os.environ.get("GITHUB_REF_TYPE") == "tag" and os.environ.get("GITHUB_REF_NAME") != f"v{version}":
-        fail("release tag must exactly match the current stable version")
     print(f"Stable version and bilingual release documentation are synchronized: {version}")
 
 

@@ -2,7 +2,11 @@
 
 [English](UPDATES.md) | [Русский](UPDATES.ru.md)
 
-Download the Stable EXE and SHA-256 from [Releases](https://github.com/hector-geek/HecLoop/releases). Updates are manual. The SemVer parser accepts `MAJOR.MINOR.PATCH`. There is no automatic check, background service, separate channel or silent download. Help opens links only on request.
+Get the initial EXE and SHA-256 from [Releases](https://github.com/hector-geek/HecLoop/releases). Only published Stable tags matching `vMAJOR.MINOR.PATCH` are eligible. A missing release (404) is an error. Existing versions cannot be downgraded through the updater.
+
+- **Manual**. Press F1, choose **Check for updates**, then **Update to …**. Wait for verification. Stop active clicks to allow installation. HecLoop waits for held keys to be released and restarts without resuming input.
+- **Automatic**. Off by default. Enabling it checks immediately. Subsequent startup checks are limited to once per 24 hours. Verified downloads wait until the next launch. Clear the checkbox to cancel a pending automatic update. The current user's settings include `Settings.AutoUpdates` and `UpdateChecked`.
+- **Trust and recovery**. Updates use HTTPS and the GitHub Releases API. No profile data or tokens are sent. The app requires a trusted embedded Ed25519 key, a signed manifest and a matching EXE. Builds with an unconfigured key cannot install updates. Use a writable directory and close other copies. If the replacement fails to start, the temporary helper tries to restore the previous version once. If Windows prevents restoration, close all instances and restore the verified `.previous` file as `HecLoop.exe`.
 
 ## From TenKeyClicker 3.0.1
 
