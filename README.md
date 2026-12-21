@@ -12,7 +12,7 @@ Lightweight, open-source keyboard and mouse automation for Windows. HecLoop is w
 
 - Configure up to ten keyboard or mouse actions, each with its own interval and optional hold behavior.
 - Start and stop actions with a configurable activation key. The default is the middle mouse button.
-- Target a selected application window or enable **Work everywhere**.
+- Select an executable, use **Work everywhere** or detect Path of Exile (including PoE 2) or Diablo automatically.
 - Save multiple profiles and import or export a profile as a `.tkc` file.
 - Use light or dark themes, English or Russian interface text, and the system tray menu.
 - Press **F1** for controls, features, troubleshooting, project links and updates.
@@ -25,7 +25,12 @@ Download [`HecLoop.exe`](https://github.com/hector-geek/HecLoop/releases/latest/
 
 For a first test, open an empty Notepad document and select its window in **Window / process**. Enable one row, choose an action and interval, then press **Start**. Focus the target window to send input. Use the activation key or **Stop** to stop.
 
-The middle mouse button (`MButton`) is the default activation key. Manual process selection stores the executable name; if multiple matching instances are running, the active one may be selected. The **Work everywhere** option resets when the application exits.
+On a clean install, **General** and new blank profiles start with **Work everywhere** selected. Automation stays stopped until you start it. Each profile remembers one mode across restarts. Changing the name has no effect on targeting.
+
+- **Work everywhere** sends input to the active application. Check the destination before starting.
+- **Auto-detect Path of Exile** and **Auto-detect Diablo** wait for a matching game window in the foreground. Launchers do not count. Right-click the tray icon to see the profile, target, activation key and status.
+- Selecting a process turns off the three switches and remembers the executable name. Multiple instances share that name. Return to the matching window to resume. Closing it keeps the binding.
+- Turning off the selected switch clears the target and blocks input. Cancelling the process list leaves the mode unchanged. Stop automation before editing the profile.
 
 The row indicator shows its behavior: gray means disabled, green means repeat, and blue means hold. A held key is released when clicking stops or the target is lost. The mouse wheel cannot be held.
 

@@ -16,6 +16,7 @@ fn indices_and_migration() {
             q.rows[9].key = k;
             q.rows[9].ms = ms;
             q.hot = k % 109;
+            q.target = Binding::Diablo;
             assert_eq!(Profile::from_legacy(&q.legacy()), Some(q.clone()));
             assert_eq!(Profile::import(&q.export()), Some(q));
         }
@@ -46,7 +47,7 @@ fn profile_management() {
     c.edit().rows[0].ms = 10;
     let mut p = c.active().clone();
     p.name = "Copy".into();
-    p.target = "Test.exe".into();
+    p.target = Binding::Manual("Test.exe".into());
     c.put(p.clone(), false).unwrap();
     c.edit().rows[0].ms = 55;
     assert_eq!(c.put(Profile::new("copy"), false), Err(Issue::Duplicate));
@@ -180,7 +181,10 @@ fn dpi_layout() {
         for w in (644..=1744).step_by(50) {
             for h in (455..=1055).step_by(50) {
                 let l = Layout::new(w * dpi / 96, h * dpi / 96, dpi as u32);
-                assert_eq!(l.items.len(), 54);
+                assert_eq!(l.items.len(), 56);
+                for i in 0..7 {
+                    assert!(l.at(Control::Setting(i)).h >= 34);
+                }
                 for (i, (c, d)) in l.items.iter().enumerate() {
                     assert!(d.x >= 0 && d.y >= 0 && d.x + d.w <= l.w && d.y + d.h <= l.h);
                     assert_eq!(l.hit(d.x + d.w / 2, d.y + d.h / 2), Some(*c));
@@ -343,4 +347,98 @@ fn resume_has_a_full_period_and_never_replays_missed_ticks() {
         e.tick(&mut s, 1000);
         assert_eq!(s.sent.len(), 3);
     }
+}
+
+#[test]
+fn binding_matrix() {
+    use Binding::*;
+    let modes = [
+        Everywhere,
+        Poe,
+        Diablo,
+        Manual("App.exe".into()),
+        Unselected,
+    ];
+    let mut initial = Config::default();
+    assert_eq!(initial.active().name, "General");
+    assert_eq!(initial.active().target, Everywhere);
+    initial.top = true;
+    initial.edit().rows[0].on = true;
+    for source in &modes {
+        for dest in &modes {
+            let mut cfg = initial.clone();
+            cfg.edit().target = source.clone();
+            let target = &mut cfg.edit().target;
+            if let Some(i) = Binding::SWITCHES.iter().position(|m| m == dest) {
+                target.toggle(i);
+            } else {
+                *target = dest.clone();
+            }
+            let want = if source == dest && Binding::SWITCHES.contains(dest) {
+                Unselected
+            } else {
+                dest.clone()
+            };
+            let mut expected = initial.clone();
+            expected.edit().target = want.clone();
+            assert_eq!(cfg, expected);
+            assert_eq!(
+                cfg.active().check(),
+                if want == Unselected {
+                    Err(Issue::NoTarget)
+                } else {
+                    Ok(())
+                }
+            );
+            let mut copy = Profile::import(&cfg.active().export()).unwrap();
+            copy.name = "Diablo".into();
+            cfg.put(copy, false).unwrap();
+            assert_eq!(cfg.active().target, want);
+            cfg.put(Profile::new("Blank"), false).unwrap();
+            assert_eq!(cfg.active().target, Everywhere);
+            let mut saved = Config::decode(&cfg.encode()).unwrap();
+            assert_eq!(saved, cfg);
+            for index in [0, 1] {
+                saved.current = index;
+                assert_eq!(saved.active().target, want);
+            }
+        }
+    }
+}
+
+#[test]
+fn direct_switch_between_two_eligible_windows() {
+    let mut p = Profile::new("Scope");
+    p.rows[0].on = true;
+    p.rows[1].on = true;
+    p.rows[1].hold = true;
+    let mut e = Engine::default();
+    let mut sink = Mock {
+        focus: true,
+        ..Mock::default()
+    };
+    e.start(p.rows, 1000, 0);
+    e.tick(&mut sink, 1000);
+    assert_eq!(sink.sent, [(2, Kind::Down)]);
+    sink.t = 999;
+    e.pause();
+    assert!(e.release(&mut sink));
+    let (active, next) = e.tick(&mut sink, 1000);
+    assert!(active);
+    assert_eq!(next, Some(1099));
+    assert_eq!(
+        sink.sent,
+        [
+            (2, Kind::Down),
+            (2, Kind::Up),
+            (1, Kind::Pair),
+            (2, Kind::Down)
+        ]
+    );
+    e.enabled = false;
+    assert!(e.release(&mut sink));
+    sink.t = 3500;
+    e.tick(&mut sink, 1000);
+    assert_eq!(sink.sent.len(), 5);
+    assert_eq!(sink.sent[4], (2, Kind::Up));
 }

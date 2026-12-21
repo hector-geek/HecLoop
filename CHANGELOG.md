@@ -8,6 +8,8 @@
 
 - Renamed TenKeyClicker to HecLoop and updated Windows resources and tray status icons.
 - Added first-run settings and startup migration with support for existing `.tkc` profiles.
+- Added persistent per-profile targeting, automatic detection for Path of Exile and Diablo, and a safe unselected state.
+- Added shared settings icons, a tray summary and hover-only footer hints.
 - Reworked F1 Help into two columns with contextual troubleshooting and a privacy-filtered report.
 - Added signed Stable updates, optional background downloads and rollback on a failed launch.
 - Restarted the repeat interval after focus returns to avoid replaying missed input.
@@ -33,6 +35,8 @@
 
 - TenKeyClicker переименован в HecLoop. Обновлены ресурсы Windows и значки состояния трея.
 - Добавлен перенос настроек и автозагрузки при первом запуске. Сохранена поддержка профилей `.tkc`.
+- Режим сохраняется в профиле. Добавлены автоопределение Path of Exile и Diablo и блокировка ввода без цели.
+- Обновлены значки настроек, сводка в трее и подсказки при наведении.
 - В справке по F1 появились две колонки, подсказки по текущей ситуации и отчёт без данных профиля.
 - Добавлены подписанные стабильные обновления, фоновая загрузка по выбору и откат при ошибке запуска.
 - После возврата фокуса интервал отсчитывается заново, пропущенные нажатия не воспроизводятся.

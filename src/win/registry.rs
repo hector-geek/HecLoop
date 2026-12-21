@@ -117,7 +117,7 @@ impl Drop for WriteLock {
     }
 }
 fn recover(current: Option<&[u8]>, previous: Option<&[u8]>) -> Result<Config, ()> {
-    if current.is_some_and(|b| b.starts_with(b"TKC3") && b.get(4).is_some_and(|v| *v > 1)) {
+    if current.is_some_and(|b| b.starts_with(b"TKC3") && b.get(4).is_some_and(|v| *v > 2)) {
         return Err(());
     }
     previous.and_then(Config::decode).ok_or(())
@@ -163,6 +163,9 @@ impl Store {
         if let Some(ref b) = store.base
             && let Some(c) = Config::decode(b)
         {
+            if b[4] == 1 {
+                store.save(&c)?;
+            }
             return Ok((store, c));
         }
         let prev = store.key.get("Previous", REG_BINARY)?;
@@ -185,6 +188,7 @@ impl Store {
                 store.warning = true;
             }
         } else if let Some(old) = Key::open(legacy, false)? {
+            cfg.edit().target = Binding::Diablo;
             for i in 0..SLOTS {
                 let bytes = old.get(&format!("Profile{i:02}"), REG_BINARY)?;
                 let mut p = bytes.as_deref().and_then(Profile::from_legacy);
@@ -390,7 +394,7 @@ fn isolated_migration_backup_and_conflict() {
     {
         let k = Key::open(&old, true).unwrap().unwrap();
         let mut p = Profile::new("Проверка");
-        p.target = "meter.exe".into();
+        p.target = Binding::Manual("meter.exe".into());
         p.rows[0].ms = 10;
         k.set("Profile00", REG_BINARY, b"bad").unwrap();
         k.set("Profile00Safe", REG_BINARY, &p.legacy()).unwrap();
@@ -418,7 +422,7 @@ fn isolated_migration_backup_and_conflict() {
         assert!(r.warning);
         assert_eq!(c.active(), &p);
         assert_eq!(k.get("Profile00", REG_BINARY).unwrap().unwrap(), b"bad");
-        r.key.set("Current", REG_BINARY, b"TKC3\x02\0\0\0").unwrap();
+        r.key.set("Current", REG_BINARY, b"TKC3\x03\0\0\0").unwrap();
         assert!(Store::read(&now, &format!(r"{old}\Missing"), &old).is_err());
     }
     unsafe {
@@ -476,7 +480,7 @@ mod migration_tests {
         for (index, slot) in original.profiles.iter_mut().enumerate() {
             let mut profile = Profile::new(&format!("Профиль {index}"));
             if index % 2 != 0 {
-                profile.target = "Example.exe".into();
+                profile.target = Binding::Manual("Example.exe".into());
             }
             profile.hot = 9;
             profile.rows[0].on = true;

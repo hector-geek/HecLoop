@@ -52,3 +52,19 @@ The library tests cover scheduler and version behavior. [`tests/regression.rs`](
 ## Stable updates
 
 [Policy](../src/update.rs) parses the release, restricts redirects and verifies Ed25519 signatures, SHA-256, version and PE identity. A [WinHTTP](../src/win/http.rs) thread sends progress to the [UI](../src/win/updates.rs) through window messages. Only the UI can commit a pending package. The [installer](../src/win/install.rs) rechecks it, waits for the old process, replaces the binary in its original directory and requires a readiness signal. Registry profiles are independent of staged files. See [updates](UPDATES.md) and [release signing](RELEASES.md).
+
+## Profile binding
+
+A single Binding describes the current scope. Columns represent user actions. Manual selection confirms an executable name. Cancelling the list, losing the target or pressing Stop keeps the binding. Changes are locked while automation is enabled.
+
+| Current target | Toggle everywhere | Toggle PoE | Toggle Diablo | Select EXE | Clear selection |
+|---|---|---|---|---|---|
+| Everywhere | None | PoE | Diablo | EXE | None |
+| PoE | Everywhere | None | Diablo | EXE | None |
+| Diablo | Everywhere | PoE | None | EXE | None |
+| EXE | Everywhere | PoE | Diablo | EXE | None |
+| None | Everywhere | PoE | Diablo | EXE | None |
+
+TKC3 and TKP3 version 2 insert one mode byte before each TKP1 record. Values 0 through 4 mean no target, everywhere, PoE, Diablo and manual respectively. Only manual selection stores an executable name. Unknown combinations fail validation. An empty target in version 1 means Diablo. Only the reserved slot 0 of TKC3 version 1 can migrate the built-in Diablo name to General, and only if there is no conflict. Import and duplicate preserve the mode.
+
+[Target selection](../src/win/processes.rs) checks the image name, foreground window and PID. Games match exact case-insensitive executable names. Generic Game.exe needs Diablo II product metadata. The installation directory helps distinguish PoE 2 for display when both games use the same executable name. The tray menu watches window events only while open in a game mode. [MSAA](../src/win/access.rs) exposes the focused control name and state.

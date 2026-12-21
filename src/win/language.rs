@@ -2,6 +2,8 @@ use super::*;
 pub fn setting(i: usize, en: bool) -> &'static str {
     [
         ["Работать везде", "Work everywhere"],
+        ["Автоопределение Path of Exile", "Auto-detect Path of Exile"],
+        ["Автоопределение Diablo", "Auto-detect Diablo"],
         ["Поверх всех окон", "Always on top"],
         ["Запуск сразу в трей", "Start in tray"],
         ["Автозапуск с Windows", "Start with Windows"],
@@ -10,6 +12,10 @@ pub fn setting(i: usize, en: bool) -> &'static str {
 }
 pub fn issue(i: Issue, en: bool) -> &'static str {
     let pair = match i {
+        Issue::NoTarget => [
+            "Выберите окно или включите один из трёх режимов.",
+            "Select a window or turn on one of the three modes.",
+        ],
         Issue::Empty => [
             "Включите хотя бы одно действие",
             "Enable at least one action",
@@ -62,8 +68,8 @@ pub fn tip(c: Control, en: bool) -> &'static str {
             "Create, edit, import or export a profile.",
         ],
         Process => [
-            "Ограничивает нажатия активным окном выбранного процесса. Для мыши наведите курсор на это окно.",
-            "Limits input to the selected app in the foreground. For mouse actions, keep the pointer over its window.",
+            "Выбор EXE выключает три режима. Нажатия получит только активное окно этого процесса.",
+            "Selecting an EXE turns off the three switches. Only a matching foreground window receives input.",
         ],
         Refresh => ["Обновить список процессов", "Refresh process list"],
         Hot => [
@@ -87,18 +93,26 @@ pub fn tip(c: Control, en: bool) -> &'static str {
             "Starts enabled actions or stops them and releases any held keys.",
         ],
         Setting(0) => [
-            "Разрешает отправку нажатий независимо от выбранного процесса до выхода из программы.",
-            "Allows input regardless of the selected process until you exit HecLoop.",
+            "Нажатия получает любое активное приложение. Режим сохранится в этом профиле.",
+            "Sends input to any foreground app. This choice is saved in this profile.",
         ],
         Setting(1) => [
+            "Ждёт активного окна Path of Exile или Path of Exile 2. Снимите флажок, чтобы отменить выбор.",
+            "Waits for Path of Exile or Path of Exile 2 to be in front. Turn off to clear the selection.",
+        ],
+        Setting(2) => [
+            "Нажатия получает только активная игра серии Diablo. Снимите флажок, чтобы отменить выбор.",
+            "Sends input only to a Diablo game in the foreground. Turn off to clear the selection.",
+        ],
+        Setting(3) => [
             "Удерживает окно HecLoop поверх других приложений.",
             "Keeps the HecLoop window above other applications.",
         ],
-        Setting(2) => [
+        Setting(4) => [
             "При следующем запуске оставляет значок в трее и скрывает главное окно.",
             "Hides the main window and shows the tray icon the next time you open the app.",
         ],
-        Setting(3) => [
+        Setting(5) => [
             "Запускает HecLoop при входе в Windows под вашей учётной записью.",
             "Opens HecLoop when you sign in to Windows.",
         ],

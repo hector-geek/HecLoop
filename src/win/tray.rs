@@ -108,18 +108,110 @@ impl Tray {
 use renderer::Canvas;
 use theme::Theme;
 
-const COUNT: usize = 10;
-const FIRST_SETTING: usize = 2;
+const COUNT: usize = 12;
+pub(super) const FIRST_SETTING: usize = 2;
 const CLASS: &str = "HecLoopTrayPopup";
 struct Menu {
     hwnd: HWND,
     anchor: POINT,
+    watch: Option<Watch>,
+    presence: processes::Presence,
     size: Rect,
     scale: f32,
     canvas: Option<Canvas>,
     hover: Option<usize>,
     down: Option<usize>,
     keyboard: bool,
+}
+
+use std::cell::Cell;
+use windows_sys::Win32::UI::Accessibility::*;
+pub(super) const OBSERVE: u32 = WM_APP + 6;
+thread_local! {
+    static OBSERVER:Cell<HWND>=const{Cell::new(null_mut())};
+    static QUEUED:Cell<bool>=const{Cell::new(false)};
+}
+pub(super) struct Watch([HWINEVENTHOOK; 2]);
+unsafe extern "system" fn observe(
+    _: HWINEVENTHOOK,
+    event: u32,
+    h: HWND,
+    obj: i32,
+    child: i32,
+    _: u32,
+    _: u32,
+) {
+    unsafe {
+        if h.is_null() || obj != 0 || child != 0 {
+            return;
+        }
+        if event >= EVENT_OBJECT_CREATE
+            && event != EVENT_OBJECT_DESTROY
+            && GetAncestor(h, GA_ROOT) != h
+        {
+            return;
+        }
+        let dest = OBSERVER.get();
+        if !dest.is_null() && !QUEUED.replace(true) && PostMessageW(dest, OBSERVE, 0, 0) == 0 {
+            QUEUED.set(false);
+        }
+    }
+}
+impl Watch {
+    pub(super) fn new(owner: HWND) -> Self {
+        OBSERVER.set(owner);
+        QUEUED.set(false);
+        Self(
+            [
+                (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE),
+                (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+            ]
+            .map(|(first, last)| unsafe {
+                SetWinEventHook(
+                    first,
+                    last,
+                    null_mut(),
+                    Some(observe),
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                )
+            }),
+        )
+    }
+}
+impl Drop for Watch {
+    fn drop(&mut self) {
+        OBSERVER.set(null_mut());
+        for hook in self.0 {
+            if !hook.is_null() {
+                unsafe {
+                    UnhookWinEvent(hook);
+                }
+            }
+        }
+    }
+}
+impl App {
+    pub fn observe_menu(&mut self) {
+        QUEUED.set(false);
+        let Some(m) = &mut self.tray.menu else {
+            return;
+        };
+        let mode = &self.cfg.active().target;
+        if matches!(mode, Binding::Diablo | Binding::Poe) {
+            m.watch.get_or_insert_with(|| Watch::new(self.h));
+        } else {
+            m.watch = None;
+            m.presence = processes::Presence::Missing;
+            return;
+        }
+        let presence = processes::Presence::detect(mode);
+        if m.presence != presence {
+            m.presence = presence;
+            self.tray.repaint();
+        }
+    }
 }
 impl Tray {
     pub fn open(&self) -> bool {
@@ -135,7 +227,7 @@ impl Tray {
             }
         }
     }
-    fn repaint(&self) {
+    pub(super) fn repaint(&self) {
         if let Some(m) = &self.menu {
             unsafe {
                 InvalidateRect(m.hwnd, null(), 0);
@@ -221,6 +313,8 @@ pub fn menu(a: &mut App) {
         a.tray.menu = Some(Menu {
             hwnd: h,
             anchor: pt,
+            watch: None,
+            presence: Default::default(),
             size: r,
             scale,
             canvas: None,
@@ -232,25 +326,26 @@ pub fn menu(a: &mut App) {
         SetForegroundWindow(h);
         SetFocus(h);
         SetCapture(h);
+        a.observe_menu();
         InvalidateRect(h, null(), 0);
     }
 }
 fn row(i: usize) -> Rect {
     let (y, height) = match i {
         0 => (9, 42),
-        1 => (116, 42),
-        2..=6 => (179 + 36 * (i - 2) as i32, 36),
-        7 | 8 => (375 + 36 * (i - 7) as i32, 36),
-        _ => (464, 34),
+        1 => (166, 42),
+        2..=8 => (224 + 36 * (i - 2) as i32, 36),
+        9 | 10 => (492 + 36 * (i - 9) as i32, 36),
+        _ => (581, 34),
     };
     rect(10, y, MENU_WIDTH - 20, height)
 }
 fn control(i: usize) -> Option<Control> {
     match i {
         1 => Some(Control::Start),
-        2..=6 => Some(Control::Setting(i - FIRST_SETTING)),
-        7 => Some(Control::Theme),
-        8 => Some(Control::Lang),
+        2..=8 => Some(Control::Setting(i - FIRST_SETTING)),
+        9 => Some(Control::Theme),
+        10 => Some(Control::Lang),
         _ => None,
     }
 }
@@ -267,13 +362,16 @@ fn perform(a: &mut App, i: usize) {
             a.tray.dismiss();
             a.toggle();
         }
-        9 => unsafe {
+        11 => unsafe {
             a.tray.dismiss();
             PostMessageW(a.h, WM_CLOSE, 0, 0);
         },
         _ => {
             if let Some(c) = control(i) {
                 a.click(c);
+                if i <= 4 {
+                    a.observe_menu();
+                }
                 a.tray.repaint();
             }
         }
@@ -464,30 +562,10 @@ unsafe extern "system" fn popup(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRES
         }
     }
 }
-fn glyph(g: &Canvas, i: usize, x: i32, y: i32, c: u32, bg: u32) {
+pub(super) fn glyph(g: &Canvas, i: usize, x: i32, y: i32, c: u32, bg: u32) {
     let line = |ax, ay, bx, by| g.line((x + ax, y + ay), (x + bx, y + by), 2, c);
     let box_ = |ax, ay, w, h, r| g.border(rect(x + ax, y + ay, w, h), r, c, bg);
     match i {
-        0 => {
-            g.fill(rect(x - 13, y - 13, 26, 26), 7, 0x416bdc);
-            for j in -1..=1 {
-                for k in -1..=1 {
-                    if j == 1 && k == 0 {
-                        continue;
-                    }
-                    g.fill(
-                        rect(
-                            x + k * 6 - 2,
-                            y + j * 5 - 1,
-                            if j == 1 && k == -1 { 10 } else { 4 },
-                            3,
-                        ),
-                        1,
-                        0xffffff,
-                    );
-                }
-            }
-        }
         2 => {
             for j in [-8, 1] {
                 for k in [-8, 1] {
@@ -496,6 +574,24 @@ fn glyph(g: &Canvas, i: usize, x: i32, y: i32, c: u32, bg: u32) {
             }
         }
         3 => {
+            line(0, -6, -6, 5);
+            line(-6, 5, 6, 5);
+            line(6, 5, 0, -6);
+            for (dx, dy) in [(0, -6), (-6, 5), (6, 5)] {
+                box_(dx - 3, dy - 3, 6, 6, 3);
+            }
+        }
+        4 => {
+            for side in [-1, 1] {
+                line(8 * side, -8, 7 * side, -1);
+                line(7 * side, -1, 4 * side, 1);
+                line(8 * side, -8, 4 * side, -4);
+                line(4 * side, -4, 0, -3);
+                line(4 * side, 1, 3 * side, 5);
+                line(3 * side, 5, 0, 8);
+            }
+        }
+        5 => {
             line(-5, -7, 5, -7);
             line(-3, -7, -3, -1);
             line(3, -7, 3, -1);
@@ -504,23 +600,26 @@ fn glyph(g: &Canvas, i: usize, x: i32, y: i32, c: u32, bg: u32) {
             line(-6, 3, 6, 3);
             line(0, 3, 0, 9);
         }
-        4 => {
-            line(-8, 2, -8, 7);
-            line(-8, 7, 8, 7);
-            line(8, 7, 8, 2);
-            line(0, -8, 0, 3);
-            line(-4, -1, 0, 3);
-            line(4, -1, 0, 3);
-        }
-        5 => {
-            box_(-8, -7, 16, 14, 3);
-            line(-7, -3, 7, -3);
-            g.fill(rect(x - 1, y - 1, 11, 10), 3, bg);
-            line(1, 7, 8, 0);
-            line(3, 0, 8, 0);
-            line(8, 0, 8, 5);
-        }
         6 => {
+            line(-8, 0, -5, -6);
+            line(-5, -6, 5, -6);
+            line(5, -6, 8, 0);
+            line(-8, 0, -3, 0);
+            line(-3, 0, -2, 3);
+            line(-2, 3, 2, 3);
+            line(2, 3, 3, 0);
+            line(3, 0, 8, 0);
+            line(-8, 0, -8, 7);
+            line(-8, 7, 8, 7);
+            line(8, 7, 8, 0);
+        }
+        7 => {
+            g.fill(rect(x - 8, y - 7, 16, 16), 8, c);
+            g.fill(rect(x - 6, y - 5, 12, 12), 6, bg);
+            g.fill(rect(x - 3, y - 8, 6, 8), 0, bg);
+            line(0, -9, 0, 1);
+        }
+        8 => {
             line(-7, -5, 0, -8);
             line(0, -8, 7, -5);
             line(-7, -5, -7, 1);
@@ -532,14 +631,20 @@ fn glyph(g: &Canvas, i: usize, x: i32, y: i32, c: u32, bg: u32) {
             line(-3, -1, -1, 2);
             line(-1, 2, 3, -2);
         }
-        7 => {
+        9 => {
             g.fill(rect(x - 8, y - 8, 16, 16), 8, c);
             g.fill(rect(x - 3, y - 10, 13, 13), 7, bg);
         }
-        8 => {
-            box_(-8, -8, 16, 16, 8);
-            box_(-4, -8, 8, 16, 5);
-            line(-7, 0, 7, 0);
+        10 => {
+            line(-4, -9, -4, -6);
+            line(-10, -6, 2, -6);
+            line(-1, -6, -4, 0);
+            line(-4, 0, -9, 4);
+            line(-8, -4, -5, 0);
+            line(-5, 0, -2, 2);
+            line(0, 8, 5, -3);
+            line(5, -3, 10, 8);
+            line(2, 4, 8, 4);
         }
         _ => {
             line(-1, -7, -7, -7);
@@ -559,27 +664,76 @@ fn draw(a: &App, g: &Canvas) {
     let w = MENU_WIDTH;
     g.fill(rect(0, 0, w, MENU_HEIGHT), 0, t.outline);
     g.border(rect(0, 0, w, MENU_HEIGHT), 12, t.outline, t.card);
-    for y in [168, 367, 455] {
+    for y in [216, 484, 573] {
         g.fill(rect(20, y, w - 40, 1), 0, t.edge);
     }
     let status = t.status(a.state);
     g.fill(rect(21, 63, 8, 8), 4, status);
     g.label(rect(37, 52, 164, 30), a.status(), 14, status, true, false);
-    let hot = rect(w - 133, 54, 112, 26);
-    g.border(hot, 7, t.outline, t.field);
-    g.mid(hot, HOT[a.cfg.active().hot].0, 13, t.fg);
-    let target = if a.everywhere {
-        let saved = &a.cfg.active().target;
-        let name = if saved.is_empty() {
-            a.l("Авто · Diablo", "Auto · Diablo")
-        } else {
-            saved
-        };
-        format!("{}  ·  {}", a.target_name(), name)
-    } else {
-        a.target_name().to_string()
+    let profile = a.cfg.active();
+    let process = match &profile.target {
+        Binding::Diablo | Binding::Poe => match m.presence {
+            processes::Presence::Missing => format!(
+                "{} {}",
+                a.l("Авто: ожидание", "Auto: waiting for"),
+                if profile.target == Binding::Poe {
+                    "Path of Exile"
+                } else {
+                    "Diablo"
+                }
+            ),
+            processes::Presence::Foreground(name) => name.into(),
+            processes::Presence::Background(name) => format!(
+                "{} · {}",
+                match name {
+                    "Diablo II: Resurrected" => "D2R",
+                    "Path of Exile 2" => "PoE 2",
+                    "Path of Exile" => "PoE",
+                    _ => name,
+                },
+                a.l("нужен фокус", "focus needed")
+            ),
+        },
+        _ => a.target_name().to_owned(),
     };
-    g.txt(rect(21, 81, w - 42, 27), &target, 14, t.dim);
+    let line = |x, y, u, v| g.line((x, y), (u, v), 1, t.dim);
+    g.border(rect(22, 83, 8, 8), 4, t.dim, t.card);
+    g.border(rect(19, 92, 14, 6), 3, t.dim, t.card);
+    g.border(rect(18, 107, 16, 13), 2, t.dim, t.card);
+    line(19, 111, 33, 111);
+    g.border(rect(17, 131, 18, 12), 2, t.dim, t.card);
+    for x in [20, 24, 28, 32] {
+        line(x, 134, x, 136);
+    }
+    line(22, 139, 30, 139);
+    for (n, (title, value)) in [
+        (a.l("Профиль", "Profile"), &profile.name[..]),
+        (a.l("Процесс", "Process"), &process),
+        (a.l("Активация", "Activation"), HOT[profile.hot].0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let y = 79 + 23 * n as i32;
+        g.txt(rect(44, y, 80, 23), title, 13, t.dim);
+        let short;
+        let value = if (n == 0 || n == 1 && matches!(profile.target, Binding::Manual(_)))
+            && value.chars().count() > 23
+        {
+            short = format!(
+                "{}…{}",
+                value.chars().take(12).collect::<String>(),
+                value
+                    .chars()
+                    .skip(value.chars().count() - 7)
+                    .collect::<String>()
+            );
+            &short
+        } else {
+            value
+        };
+        g.txt(rect(125, y, w - 140, 23), value, 13, t.fg);
+    }
     for i in 0..COUNT {
         let r = row(i);
         if !g.visible(r.inset(-2)) {
@@ -598,7 +752,7 @@ fn draw(a: &App, g: &Canvas) {
         };
         let fg = if !valid {
             t.dim
-        } else if i == 9 {
+        } else if i == 11 {
             t.red
         } else {
             t.fg
@@ -615,25 +769,29 @@ fn draw(a: &App, g: &Canvas) {
         if active {
             g.fill(r, 8, bg);
         }
-        glyph(
-            g,
-            i,
-            33,
-            cy,
-            if active && i != 9 {
-                t.accent
-            } else if i == 9 {
-                t.red
-            } else {
-                t.dim
-            },
-            bg,
-        );
+        if i == 0 {
+            g.icon(a.tray.icon(1, 26, m.scale), rect(20, cy - 13, 26, 26));
+        } else {
+            glyph(
+                g,
+                i,
+                33,
+                cy,
+                if active && i != 11 {
+                    t.accent
+                } else if i == 11 {
+                    t.red
+                } else {
+                    t.dim
+                },
+                bg,
+            );
+        }
         let label = match i {
             0 => a.l("Открыть HecLoop", "Open HecLoop"),
-            2..=6 => language::setting(i - FIRST_SETTING, a.cfg.en),
-            7 => a.l("Тёмная тема", "Dark theme"),
-            8 => a.l("Язык", "Language"),
+            2..=8 => language::setting(i - FIRST_SETTING, a.cfg.en),
+            9 => a.l("Тёмная тема", "Dark theme"),
+            10 => a.l("Язык", "Language"),
             _ => a.l("Выход", "Exit"),
         };
         g.label(
@@ -650,8 +808,8 @@ fn draw(a: &App, g: &Canvas) {
                 g.line((w - 35, cy - 6), (w - 25, cy - 6), 2, t.dim);
                 g.line((w - 25, cy - 6), (w - 25, cy + 4), 2, t.dim);
             }
-            2..=7 => {
-                let on = if i == 7 {
+            2..=9 => {
+                let on = if i == 9 {
                     a.cfg.dark
                 } else {
                     a.option(i - FIRST_SETTING)
@@ -672,7 +830,7 @@ fn draw(a: &App, g: &Canvas) {
                     if valid { 0xffffff } else { t.dim },
                 );
             }
-            8 => g.mid(
+            10 => g.mid(
                 rect(w - 96, r.y, 80, r.h),
                 a.l("English", "Русский"),
                 13,

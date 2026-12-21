@@ -3,6 +3,9 @@ use renderer::Canvas;
 use theme::Theme;
 use windows_sys::Win32::{System::SystemInformation::*, UI::Shell::ShellExecuteW};
 
+use std::time::Instant;
+const EXTRA: i32 = 142;
+pub(super) const ANIMATION: usize = 9;
 const REPO: &str = env!("CARGO_PKG_REPOSITORY");
 const LINKS: [&str; 5] = [
     "https://github.com/hector-geek",
@@ -30,10 +33,14 @@ use Item::*;
 pub struct Panel {
     pub(super) hover: Option<Item>,
     pub(super) down: Option<Item>,
-    expanded: bool,
+    pub(super) expanded: bool,
     menu: bool,
-    offset: i32,
-    focus: Item,
+    offset: usize,
+    height: i32,
+    animation: Option<(Instant, i32)>,
+    presence: processes::Presence,
+    watch: Option<tray::Watch>,
+    pub(super) focus: Item,
     keyboard: bool,
     copied: Option<bool>,
     failed_link: Option<usize>,
@@ -63,6 +70,16 @@ fn system_version() -> String {
     }
 }
 impl Panel {
+    fn growth(&self, l: &Layout) -> i32 {
+        let d = l.help();
+        (l.h - d.y - d.h - 10).clamp(0, self.height)
+    }
+    fn lift(&self, l: &Layout) -> i32 {
+        self.height - self.growth(l)
+    }
+    fn visible_rows(&self, l: &Layout) -> usize {
+        if self.lift(l) > 25 { 3 } else { 4 }
+    }
     fn items(&self) -> impl Iterator<Item = Item> {
         let main = [
             Expand,
@@ -81,7 +98,7 @@ impl Panel {
             .filter(|i| {
                 !self.menu
                     && match i {
-                        Copy | Refresh => self.expanded && self.offset == 3,
+                        Copy | Refresh => self.expanded && self.height == EXTRA,
                         Address => self.failed_link.is_some(),
                         _ => true,
                     }
@@ -90,16 +107,21 @@ impl Panel {
     }
     fn bounds(&self, l: &Layout, item: Item) -> Rect {
         let d = l.help();
-        let at = |x, y, w, h| rect(d.x + x, d.y + y, w, h);
+        let growth = self.growth(l);
+        let at = |x, y, w, h| rect(d.x + x, d.y + y + growth, w, h);
+        let button = |mut r: Rect| {
+            r.y += growth;
+            r
+        };
         match item {
-            Expand => at(22, 383 - 72 * self.offset, 856, 40),
-            Exit => at(842, 10, 36, 36),
+            Expand => at(22, 383 - self.height, 856, 40),
+            Exit => at(842, 10 - growth, 36, 36),
             Menu => at(22, 462, 112, 29),
-            Update => l.help_buttons()[0],
-            Close => l.help_buttons()[1],
-            Auto => at(608, 438, 268, 50),
-            Copy => at(614, 379, 262, 39),
-            Refresh => at(450, 379, 150, 39),
+            Update => button(l.help_buttons()[0]),
+            Close => button(l.help_buttons()[1]),
+            Auto => at(587, 438, 289, 50),
+            Copy => at(604, 375, 260, 36),
+            Refresh => at(450, 375, 140, 36),
             Link(0) => at(146, 532, 131, 32),
             Link(4) => at(470, 532, 126, 32),
             Link(i) => at(22, 343 + 36 * (i as i32 - 1), 260, 36),
@@ -114,6 +136,38 @@ impl Panel {
     }
 }
 impl App {
+    pub fn help_damage(&self) {
+        let mut r = self.layout.help().inset(-6);
+        r.h += EXTRA;
+        self.damage(r);
+    }
+    pub fn end_help(&mut self) {
+        unsafe {
+            KillTimer(self.h, ANIMATION);
+        }
+        self.info = None;
+    }
+    pub fn animate_help(&mut self) {
+        let Some(p) = self.info.as_mut() else {
+            unsafe {
+                KillTimer(self.h, ANIMATION);
+            }
+            return;
+        };
+        let Some((start, from)) = p.animation else {
+            return;
+        };
+        let target = if p.expanded { EXTRA } else { 0 };
+        let t = (start.elapsed().as_secs_f32() / 0.175).min(1.);
+        p.height = from + ((target - from) as f32 * t * t * (3. - 2. * t)).round() as i32;
+        if t >= 1. {
+            unsafe {
+                KillTimer(self.h, ANIMATION);
+            }
+            p.animation = None;
+        }
+        self.help_damage();
+    }
     pub fn show_help(&mut self) {
         if self.info.is_none() {
             self.info = Some(Panel {
@@ -127,21 +181,36 @@ impl App {
         self.hover = None;
         self.down = None;
     }
+    pub fn observe_help(&mut self) {
+        if let Some(p) = &mut self.info
+            && p.watch.is_some()
+        {
+            let presence = processes::Presence::detect(&self.cfg.active().target);
+            if p.presence != presence {
+                p.presence = presence;
+                self.help_damage();
+            }
+        }
+    }
     pub fn refresh_help(&mut self) {
         if let Some(p) = &mut self.info {
             p.snapshot = self.worker.stats.snapshot();
             p.copied = None;
-            self.damage(self.layout.help());
+            self.help_damage();
         }
     }
     fn diagnostic_rows(&self, p: &Panel, direct: bool) -> [(&'static str, String); 15] {
         let s = p.snapshot;
         let dpi = unsafe { GetDpiForWindow(self.h) }.max(96);
         let l = |ru: &'static str, en: &'static str| self.l(ru, en);
-        let target = match self.state {
-            1 => l("Доступно", "Available"),
-            2 => l("Ожидание", "Waiting"),
-            _ => l("Не проверяется", "Idle"),
+        let target = if self.cfg.active().target == Binding::Unselected {
+            l("Нет выбора", "No selection")
+        } else {
+            match p.presence {
+                processes::Presence::Missing => l("Не найдено", "Not found"),
+                processes::Presence::Foreground(_) => l("В фокусе", "In foreground"),
+                processes::Presence::Background(_) => l("В фоне", "In background"),
+            }
         };
         [
             (l("Версия", "Version"), format!("{VERSION} · x64")),
@@ -176,7 +245,7 @@ impl App {
             (l("Движок", "Engine"), self.status().into()),
             (
                 l("Целевое окно", "Target window"),
-                if self.everywhere {
+                if self.cfg.active().target == Binding::Everywhere {
                     l("Все приложения", "All applications")
                 } else {
                     target
@@ -196,10 +265,12 @@ impl App {
             (l("Последняя ошибка", "Last error"), s.error(self.cfg.en)),
             (
                 l("Выбор цели", "Target mode"),
-                if self.cfg.active().target.is_empty() {
-                    l("Авто", "Auto")
-                } else {
-                    l("Вручную", "Manual")
+                match self.cfg.active().target {
+                    Binding::Unselected => l("Нет выбора", "No selection"),
+                    Binding::Everywhere => language::setting(0, self.cfg.en),
+                    Binding::Diablo => "Diablo",
+                    Binding::Poe => "Path of Exile",
+                    Binding::Manual(_) => l("Вручную", "Manual"),
                 }
                 .into(),
             ),
@@ -212,13 +283,43 @@ impl App {
         p.copied = None;
         match item {
             Close | Exit => {
-                self.info = None;
+                self.end_help();
                 self.redraw();
                 return;
             }
             Expand => {
                 p.expanded = !p.expanded;
-                p.offset = if p.expanded { 3 } else { 0 };
+                p.offset = 0;
+                p.watch = if p.expanded
+                    && matches!(
+                        self.cfg.active().target,
+                        Binding::Poe | Binding::Diablo | Binding::Manual(_)
+                    ) {
+                    Some(tray::Watch::new(self.h))
+                } else {
+                    None
+                };
+                unsafe {
+                    let mut enabled = 0i32;
+                    KillTimer(self.h, ANIMATION);
+                    if SystemParametersInfoW(
+                        SPI_GETCLIENTAREAANIMATION,
+                        0,
+                        (&mut enabled as *mut i32).cast(),
+                        0,
+                    ) != 0
+                        && enabled != 0
+                        && SetTimer(self.h, ANIMATION, 15, None) != 0
+                    {
+                        p.animation = Some((Instant::now(), p.height));
+                    } else {
+                        p.animation = None;
+                        p.height = if p.expanded { EXTRA } else { 0 };
+                    }
+                }
+                if p.expanded {
+                    p.presence = processes::Presence::detect(&self.cfg.active().target);
+                }
                 p.snapshot = self.worker.stats.snapshot();
                 p.hover = None;
             }
@@ -237,6 +338,7 @@ impl App {
             Update => self.check_or_install(),
             Auto => self.change_auto(),
             Refresh => {
+                p.presence = processes::Presence::detect(&self.cfg.active().target);
                 p.snapshot = self.worker.stats.snapshot();
             }
             Copy => {
@@ -279,7 +381,7 @@ impl App {
                 p.failed_link = (!ok).then_some(i);
             }
         }
-        self.damage(self.layout.help());
+        self.help_damage();
     }
     pub fn help_key(&mut self, k: u16) {
         let Some(p) = &mut self.info else {
@@ -317,14 +419,15 @@ impl App {
             }
             _ => return,
         }
-        self.damage(self.layout.help());
+        self.help_damage();
     }
     pub fn help_scroll(&mut self, amount: i32) {
         if let Some(p) = &mut self.info
             && p.expanded
             && !p.menu
         {
-            let next = (p.offset + amount / 66).clamp(0, 3);
+            let next = (p.offset as i32 + amount.signum())
+                .clamp(0, 4 - p.visible_rows(&self.layout) as i32) as usize;
             if next != p.offset {
                 p.offset = next;
                 p.hover = None;
@@ -332,7 +435,7 @@ impl App {
                 if matches!(p.focus, Copy | Refresh) {
                     p.focus = Expand;
                 }
-                self.damage(self.layout.help());
+                self.help_damage();
             }
         }
     }
@@ -349,7 +452,7 @@ impl App {
         if p.hover != hit || p.keyboard {
             p.keyboard = false;
             p.hover = hit;
-            self.damage(self.layout.help());
+            self.help_damage();
         }
     }
     pub fn help_press(&mut self, x: i32, y: i32) {
@@ -360,7 +463,7 @@ impl App {
         {
             p.menu = false;
             p.focus = Menu;
-            self.damage(self.layout.help());
+            self.help_damage();
             return;
         }
         if let Some(p) = &mut self.info
@@ -371,7 +474,7 @@ impl App {
             unsafe {
                 SetCapture(self.h);
             }
-            self.damage(self.layout.help());
+            self.help_damage();
         }
     }
     pub fn help_release(&mut self, x: i32, y: i32) {
@@ -388,7 +491,7 @@ impl App {
         if let Some(item) = choice {
             self.help_action(item);
         }
-        self.damage(self.layout.help());
+        self.help_damage();
     }
 }
 // Small outline pictograms in logical pixels, scaled by the same canvas as the controls.
@@ -506,18 +609,40 @@ fn hot_name(i: usize, en: bool) -> &'static str {
     }
 }
 impl App {
-    fn advice(&self) -> &'static str {
+    fn advice(&self, p: &Panel) -> &'static str {
         if !self.cfg.active().rows.iter().any(|r| r.on) {
             self.l(
                 "Нет включённых строк. Включите хотя бы одну.",
                 "No actions enabled. Turn on at least one row.",
             )
+        } else if self.cfg.active().target == Binding::Unselected {
+            self.l(
+                "Выберите окно или включите один из трёх режимов.",
+                "Select a window or turn on one of the three modes.",
+            )
+        } else if self.cfg.active().target != Binding::Everywhere
+            && p.presence == processes::Presence::Missing
+        {
+            match self.cfg.active().target {
+                Binding::Poe => self.l(
+                    "Окно Path of Exile не найдено. Запустите игру и вернитесь в её окно.",
+                    "No Path of Exile window found. Start the game and switch to it.",
+                ),
+                Binding::Diablo => self.l(
+                    "Окно Diablo не найдено. Запустите игру и вернитесь в её окно.",
+                    "No Diablo window found. Start the game and switch to it.",
+                ),
+                _ => self.l(
+                    "Окно выбранного процесса не найдено. Откройте его или проверьте выбор EXE.",
+                    "No window for the selected process. Open it or check the selected executable.",
+                ),
+            }
         } else if !self.running {
             self.l(
                 "Кликер остановлен. Нажмите «Старт» или клавишу активации.",
                 "Stopped. Click Start or press your activation key.",
             )
-        } else if !self.everywhere && self.state == 2 {
+        } else if self.cfg.active().target != Binding::Everywhere && self.state == 2 {
             self.l(
                 "Ожидание окна. Закройте справку и вернитесь в выбранное приложение.",
                 "Waiting for a window. Close Help and switch back to the selected application.",
@@ -530,7 +655,9 @@ impl App {
         }
     }
     pub fn draw_help(&self, g: &Canvas, p: &Panel, t: &Theme) {
-        let d = self.layout.help();
+        let mut d = self.layout.help();
+        let growth = p.growth(&self.layout);
+        d.h += growth;
         if !g.visible(d.inset(-6)) {
             return;
         }
@@ -607,7 +734,7 @@ impl App {
             );
         }
         g.fill(at(24, 55, 852, 1), 0, t.edge);
-        let all = self.everywhere;
+        let all = self.cfg.active().target == Binding::Everywhere;
         let binding = format!(
             "{}{}",
             hot_name(self.cfg.active().hot, self.cfg.en),
@@ -616,26 +743,37 @@ impl App {
         let rows = [
             (
                 l("Выбор приложения", "Choose an application"),
-                if all {
-                    l(
-                        "«Работать везде» включено. Нажатия",
-                        "Work everywhere is on. Input goes to",
-                    )
-                } else {
-                    l(
-                        "Выберите окно или «Авто · Diablo».",
-                        "Select a window or Auto · Diablo.",
-                    )
+                match self.cfg.active().target {
+                    Binding::Unselected => l(
+                        "Цель не выбрана. Нажатия заблокированы.",
+                        "No target selected. Input is blocked.",
+                    ),
+                    Binding::Everywhere => l(
+                        "«Работать везде» — любое активное окно.",
+                        "Work everywhere targets the active window.",
+                    ),
+                    Binding::Poe => l(
+                        "Только активное окно Path of Exile 1 или 2.",
+                        "Only Path of Exile 1 or 2 in the foreground.",
+                    ),
+                    Binding::Diablo => l(
+                        "Только активное окно игры серии Diablo.",
+                        "Only a Diablo game in the foreground.",
+                    ),
+                    Binding::Manual(_) => l(
+                        "Вручную — только выбранный процесс.",
+                        "Manual mode targets the selected process only.",
+                    ),
                 },
-                if all {
+                if all || self.cfg.active().target == Binding::Unselected {
                     l(
-                        "получает текущее активное окно.",
-                        "the current foreground window.",
+                        "Выбор процесса выключит все три режима.",
+                        "Selecting a process turns off all three switches.",
                     )
                 } else {
                     l(
-                        "Верните фокус выбранному окну.",
-                        "Switch back to that window to send input.",
+                        "Для нажатий верните фокус цели.",
+                        "Switch back to the target to send input.",
                     )
                 },
             ),
@@ -680,35 +818,35 @@ impl App {
             (
                 l("Профили", "Profiles"),
                 l(
-                    "Изменения сохраняются автоматически.",
-                    "Changes are saved automatically.",
+                    "General и новые профили работают везде.",
+                    "General and new profiles use Work everywhere.",
                 ),
                 l(
-                    "Меню «…» рядом с именем — выбор и импорт.",
-                    "Use … beside the name to manage or import profiles.",
+                    "У каждого профиля свой режим. Импорт в «…».",
+                    "Each remembers its mode. Import using …",
                 ),
             ),
             (
-                l("Работать везде", "Work everywhere"),
+                l("Режимы", "Target modes"),
                 l(
-                    "Нажатия получает любое активное окно.",
-                    "Sends input to whichever window is active.",
+                    "Везде — любое окно. Авто — PoE или Diablo.",
+                    "Everywhere for any app, auto for PoE or Diablo.",
                 ),
                 l(
-                    "После перезапуска режим выключен.",
-                    "This turns off when you restart HecLoop.",
+                    "Вне выбранной игры нажатия на паузе.",
+                    "Auto pauses input outside the chosen game.",
                 ),
             ),
             (
                 l("Системный трей", "System tray"),
                 l(
-                    "Правый клик по значку открывает меню.",
-                    "Right-click the tray icon to open the menu.",
+                    "Правый клик — статус, профиль, цель и запуск.",
+                    "Right-click for status, profile, target and hotkey.",
                 ),
                 if all {
                     l(
-                        "Здесь можно остановить кликер.",
-                        "You can stop the clicker from this menu.",
+                        "«Стоп» прекращает нажатия.",
+                        "Choose Stop to end automation.",
                     )
                 } else {
                     l(
@@ -719,16 +857,19 @@ impl App {
             ),
             (l("Индикаторы строк", "Row indicators"), "", ""),
         ];
-        let shift = p.offset * 72;
+        let shift = p.lift(&self.layout);
+        let count = p.visible_rows(&self.layout);
+        let first = p.offset.min(4 - count);
+        let step = (289 - shift) / count as i32;
         for (col, title) in [l("Управление", "Controls"), l("Возможности", "Features")]
             .into_iter()
             .enumerate()
         {
             let x = 26 + col as i32 * 447;
             g.label(at(x, 62, 390, 26), title, 17, t.fg, true, false);
-            for row in p.offset as usize..4 {
+            for row in first..first + count {
                 let i = 4 * col + row;
-                let y = 94 + row as i32 * 72 - shift;
+                let y = 94 + (row - first) as i32 * step;
                 let (name, a, b) = rows[i];
                 glyph(g, d.x + x, d.y + y + 2, i, t);
                 g.label(at(x + 32, y, 365, 22), name, 15, t.fg, true, false);
@@ -755,52 +896,75 @@ impl App {
             }
         }
         g.fill(at(449, 68, 1, 303 - shift), 0, t.edge);
-        if p.expanded {
-            g.fill(at(886, 69, 3, 350), 1, t.edge);
-            g.fill(at(886, 69 + 50 * p.offset, 3, 200), 1, t.dim);
+        if count < 4 {
+            let h = 282 - shift;
+            g.fill(at(886, 93, 3, h), 2, t.edge);
+            g.fill(at(886, 93 + (h / 4) * first as i32, 3, h * 3 / 4), 2, t.dim);
         }
         let y = 383 - shift;
-        g.fill(at(24, y - 5, 852, 1), 0, t.edge);
-        if p.active(Expand) {
-            g.border(bounds(Expand), 7, t.accent, t.hover);
+        let header = bounds(Expand);
+        let accent = if self.cfg.dark { 0x203049 } else { 0xe9f1ff };
+        let hover = p.active(Expand);
+        let frame = at(22, y, 856, 40 + p.height);
+        g.border(
+            frame,
+            10,
+            if hover || p.height > 0 {
+                t.accent
+            } else {
+                t.outline
+            },
+            if p.height > 0 { accent } else { t.card },
+        );
+        if hover {
+            g.fill(header.inset(2), 8, t.soft);
         }
-        let s = if p.expanded { -1 } else { 1 };
-        for i in [-1, 1] {
-            g.line(
-                (d.x + 36 + 5 * i, d.y + y + 20 - 2 * s),
-                (d.x + 36, d.y + y + 20 + 3 * s),
-                2,
-                t.accent,
-            );
-        }
+        g.border(
+            at(36, y + 10, 20, 20),
+            10,
+            t.accent,
+            if hover {
+                t.soft
+            } else if p.height > 0 {
+                accent
+            } else {
+                t.card
+            },
+        );
+        g.mid(at(36, y + 9, 20, 21), "?", 14, t.accent);
         g.label(
-            at(55, y, 440, 40),
+            at(66, y, 736, 40),
             l("Почему нет нажатий?", "Why aren’t keys working?"),
             15,
             t.accent,
             true,
             false,
         );
-        if p.expanded {
-            g.txt(
-                at(594, y, 273, 40),
-                l("Прокрутка · ↑ ↓", "Scroll · ↑ ↓"),
-                13,
-                t.dim,
-            );
+        let angle = std::f32::consts::PI * p.height as f32 / EXTRA as f32;
+        let (sine, cos) = angle.sin_cos();
+        let rotated = |u: f32, v: f32| {
+            (
+                d.x + 852 + (u * cos - v * sine).round() as i32,
+                d.y + y + 20 + (u * sine + v * cos).round() as i32,
+            )
+        };
+        for dx in [-6., 6.] {
+            g.line(rotated(dx, -3.), rotated(0., 3.), 2, t.accent);
         }
-        if p.offset >= 1 {
+        if p.height >= 28 {
             g.label(
-                at(32, y + 43, 838, 24),
-                self.advice(),
+                at(36, y + 39, 828, 24),
+                self.advice(p),
                 15,
                 t.fg,
                 true,
                 false,
             );
-            g.txt(at(32,y+69,838,24),if all{l("Проверьте активное окно, включённые строки и права Windows.","Check the active window, enabled rows and Windows permissions.")}else{l("Проверьте выбор процесса и права Windows. Пока открыта справка, фокус может быть здесь.","Check the process selection and Windows permissions. Help itself may have focus.")},14,t.dim);
         }
-        if p.offset >= 2 {
+        if p.height >= 49 {
+            g.txt(at(36,y+63,828,21),l("Проверьте процесс и права Windows. Пока открыта справка, фокус может быть здесь.","Check the selected process and Windows permissions. Help itself can have focus."),14,t.dim);
+        }
+        if p.height >= 91 {
             for (j, (title, body)) in [
                 (
                     l("Остановлен", "Stopped"),
@@ -818,46 +982,20 @@ impl App {
             .into_iter()
             .enumerate()
             {
-                let x = 32 + 279 * j as i32;
-                if !p.menu || j != 0 || p.offset == 3 {
-                    icon(j + 2, x, y + 113, 32);
+                let x = 36 + 277 * j as i32;
+                if !p.menu || j != 0 {
+                    icon(j + 2, x, y + 93, 32);
                 }
-                g.label(at(x + 42, y + 103, 223, 24), title, 14, t.fg, true, false);
-                g.txt(at(x + 42, y + 126, 223, 24), body, 14, t.dim);
+                g.label(at(x + 42, y + 87, 225, 22), title, 14, t.fg, true, false);
+                g.txt(at(x + 42, y + 108, 225, 21), body, 14, t.dim);
             }
         }
-        if p.offset == 3 {
-            let s = p.snapshot;
+        if p.height == EXTRA {
             g.txt(
-                at(32, 327, 835, 24),
-                &format!(
-                    "{}  {}     ·     {}  {}     ·     {}  {}",
-                    l("Циклы", "Cycles"),
-                    s.wakes,
-                    l("Нажатия", "Presses"),
-                    s.sent,
-                    l("Ошибки", "Errors"),
-                    s.errors
-                ),
-                14,
-                t.fg,
-            );
-            g.txt(
-                at(32, 351, 835, 24),
-                &format!(
-                    "{}   ·   {}  {}",
-                    s.timer(self.cfg.en),
-                    l("Последняя ошибка", "Last error"),
-                    s.error(self.cfg.en)
-                ),
-                14,
-                t.dim,
-            );
-            g.txt(
-                at(32, 379, 408, 39),
+                at(36, y + 134, 404, 36),
                 l(
-                    "Технические данные доступны при копировании.",
-                    "Copy the report for technical details.",
+                    "Счётчики и ошибки — в копии отчёта.",
+                    "Copy the report for counters and errors.",
                 ),
                 14,
                 t.dim,
@@ -869,6 +1007,9 @@ impl App {
                 false,
             );
         }
+        // The update and attribution bars stay outside the scrollable area.
+        let d = rect(d.x, d.y + growth, d.w, d.h);
+        let at = |x, y, w, h| rect(d.x + x, d.y + y, w, h);
         g.fill(at(14, 430, 872, 85), 10, t.field);
         g.label(
             at(27, 435, 260, 27),
@@ -892,17 +1033,17 @@ impl App {
             g.border(bounds(Auto), 7, t.accent, t.hover);
         }
         g.border(
-            at(620, 444, 19, 19),
+            at(599, 444, 19, 19),
             4,
             if self.updates.auto { 0x3064cc } else { t.dim },
             if self.updates.auto { 0x3064cc } else { t.card },
         );
         if self.updates.auto {
-            g.line((d.x + 624, d.y + 453), (d.x + 628, d.y + 457), 2, 0xffffff);
-            g.line((d.x + 628, d.y + 457), (d.x + 635, d.y + 449), 2, 0xffffff);
+            g.line((d.x + 603, d.y + 453), (d.x + 607, d.y + 457), 2, 0xffffff);
+            g.line((d.x + 607, d.y + 457), (d.x + 614, d.y + 449), 2, 0xffffff);
         }
         g.label(
-            at(649, 439, 225, 26),
+            at(628, 439, 248, 26),
             l("Автообновление", "Automatic updates"),
             14,
             t.fg,
@@ -910,7 +1051,7 @@ impl App {
             false,
         );
         g.txt(
-            at(649, 464, 226, 22),
+            at(628, 464, 248, 22),
             l("Установка при следующем запуске", "Install on next launch"),
             13,
             t.dim,
@@ -938,7 +1079,7 @@ impl App {
             g.fill(at(152, 559, 84, 1), 0, t.accent);
         }
         g.label(at(152, 532, 95, 32), AUTHOR, 14, t.accent, true, false);
-        icon(if self.cfg.dark { 6 } else { 5 }, 249, 539, 18);
+        icon(if self.cfg.dark { 6 } else { 5 }, 249, 539 + growth, 18);
         g.txt(
             at(299, 532, 171, 32),
             &format!("© 2026 {AUTHOR}"),
@@ -1006,12 +1147,13 @@ mod tests {
         for dpi in [96, 120, 144, 168, 192] {
             for (w, h) in [(960, 700), (1920, 1080), (2800, 1900)] {
                 let l = Layout::new(w, h, dpi);
-                for offset in 0..=3 {
+                for offset in 0..=1 {
                     for menu in [false, true] {
                         let p = Panel {
                             menu,
                             offset,
                             expanded: true,
+                            height: EXTRA,
                             failed_link: Some(1),
                             ..Default::default()
                         };
@@ -1034,6 +1176,31 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+    #[test]
+    fn disclosure_keeps_header_and_footer_in_view() {
+        for h in (700..=1200).step_by(4) {
+            let layout = Layout::new(1080, h, 96);
+            let frame = layout.help();
+            for height in (0..=EXTRA).step_by(2) {
+                let panel = Panel {
+                    height,
+                    expanded: true,
+                    ..Default::default()
+                };
+                let header = panel.bounds(&layout, Expand);
+                let bottom = header.y + header.h + height;
+                assert_eq!(panel.bounds(&layout, Exit).y, frame.y + 10);
+                assert!(bottom < panel.bounds(&layout, Update).y);
+                assert!(frame.y + frame.h + panel.growth(&layout) <= h - 10);
+                let spacing = (289 - panel.lift(&layout)) / panel.visible_rows(&layout) as i32;
+                assert!(spacing >= 65);
+                assert_eq!(
+                    panel.hit(&layout, header.x + header.w - 2, header.y + 12),
+                    Some(Expand)
+                );
             }
         }
     }

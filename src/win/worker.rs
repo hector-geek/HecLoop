@@ -32,7 +32,7 @@ unsafe extern "system" fn foreground(
     reason = "Keep the start snapshot inline to avoid another allocation when toggling input"
 )]
 pub enum Command {
-    Start(Profile, bool),
+    Start(Profile),
     Stop,
     Quit,
     PrepareInstall,
@@ -41,7 +41,7 @@ pub struct Worker {
     wake: Arc<Signal>,
     tx: Sender<Command>,
     join: Option<JoinHandle<()>>,
-    hook: HWINEVENTHOOK,
+    hooks: [HWINEVENTHOOK; 2],
     pub stats: Arc<Stats>,
 }
 impl Worker {
@@ -61,16 +61,22 @@ impl Worker {
             let metrics = stats.clone();
             let (tx, rx) = channel();
             let window = hwnd as usize;
-            let hook = SetWinEventHook(
-                EVENT_SYSTEM_FOREGROUND,
-                EVENT_SYSTEM_FOREGROUND,
-                null_mut(),
-                Some(foreground),
-                0,
-                0,
-                WINEVENT_OUTOFCONTEXT,
-            );
-            let fallback = hook.is_null();
+            let hooks = [
+                (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+                (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
+            ]
+            .map(|(first, last)| {
+                SetWinEventHook(
+                    first,
+                    last,
+                    null_mut(),
+                    Some(foreground),
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT,
+                )
+            });
+            let fallback = hooks[0].is_null();
             NOTIFY.with(|v| v.set(wake.raw()));
             let spawned = thread::Builder::new()
                 .name("Click Engine".into())
@@ -99,9 +105,9 @@ impl Worker {
                             engine.enabled = false;
                             pending = None;
                             match c {
-                                Command::Start(p, g) => {
+                                Command::Start(p) => {
                                     last = 0;
-                                    pending = Some((p, g))
+                                    pending = Some(p)
                                 }
                                 Command::Stop => {}
                                 Command::PrepareInstall => preparing = true,
@@ -116,16 +122,16 @@ impl Worker {
                         }
                         if !engine.enabled && engine.release(&mut sink) {
                             sink.reset();
-                            if let Some((p, global)) = pending.take() {
-                                sink.global = global;
-                                sink.name = p.target;
+                            if let Some(p) = pending.take() {
+                                sink.binding = p.target;
                                 engine.start(p.rows, hz, counter());
                                 refresh = true;
                             }
                         }
                         if engine.enabled && refresh {
-                            if sink.focus_changed() && !engine.clean() {
-                                must_release = true;
+                            if sink.focus_changed() {
+                                engine.pause();
+                                must_release |= !engine.clean();
                             }
                             sink.refresh();
                         }
@@ -214,8 +220,10 @@ impl Worker {
                 });
             let Ok(join) = spawned else {
                 NOTIFY.with(|v| v.set(null_mut()));
-                if !hook.is_null() {
-                    UnhookWinEvent(hook);
+                for hook in hooks {
+                    if !hook.is_null() {
+                        UnhookWinEvent(hook);
+                    }
                 }
                 return None;
             };
@@ -223,7 +231,7 @@ impl Worker {
                 wake,
                 tx,
                 join: Some(join),
-                hook,
+                hooks,
                 stats,
             })
         }
@@ -237,8 +245,10 @@ impl Drop for Worker {
         self.send(Command::Quit);
         NOTIFY.with(|v| v.set(null_mut()));
         unsafe {
-            if !self.hook.is_null() {
-                UnhookWinEvent(self.hook);
+            for hook in self.hooks {
+                if !hook.is_null() {
+                    UnhookWinEvent(hook);
+                }
             }
         }
         if let Some(j) = self.join.take() {

@@ -332,8 +332,17 @@ impl Canvas {
         }
     }
     pub fn fill(&self, r: Rect, rad: i32, c: u32) {
+        let mut px = r.scaled(self.scale);
+        if r.w == 1 {
+            px.w = px.w.max(1);
+        }
+        if r.h == 1 {
+            px.h = px.h.max(1);
+        }
+        self.fill_pixels(px, rad, c);
+    }
+    fn fill_pixels(&self, r: Rect, rad: i32, c: u32) {
         unsafe {
-            let r = r.scaled(self.scale);
             if !r.overlaps(self.damage) || r.w < 1 || r.h < 1 {
                 return;
             }
@@ -455,7 +464,12 @@ impl Canvas {
     }
     pub fn border(&self, r: Rect, rad: i32, edge: u32, bg: u32) {
         self.fill(r, rad, edge);
-        self.fill(r.inset(1), rad - 1, bg)
+        // A one-DIP inset may round to zero on one edge of a compact view.
+        if self.scale < 1.0 {
+            self.fill_pixels(r.scaled(self.scale).inset(1), rad - 1, bg)
+        } else {
+            self.fill(r.inset(1), rad - 1, bg)
+        }
     }
 }
 

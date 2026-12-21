@@ -54,6 +54,7 @@ pub struct Layout {
     pub left: Rect,
     pub right: Rect,
     pub step: i32,
+    pub compact: i32,
     pub items: Vec<(Control, Rect)>,
 }
 impl Layout {
@@ -74,6 +75,10 @@ impl Layout {
         let r = right.x;
         let end = r + rw;
         let step = (left.h - 94) / 10;
+        // Recover vertical space from card margins before shrinking a switch.
+        let compact = (768 - ch).clamp(0, 68);
+        let k = compact * 3 / 5;
+        let j = compact / 4;
         let mut items = vec![(
             Profile,
             rect(x + 250, y + 22, (cw - 610).clamp(212, 350), 40),
@@ -98,16 +103,22 @@ impl Layout {
             ]);
         }
         items.extend([
-            (Start, rect(r + 20, y + 148, rw - 40, 48)),
-            (Hot, rect(r + 20, y + 236, rw - 40, 36)),
-            (Process, rect(r + 20, y + 355, rw - 88, 38)),
-            (Refresh, rect(end - 60, y + 355, 40, 38)),
+            (Start, rect(r + 20, y + 148 - k / 4, rw - 40, 48 - k / 4)),
+            (Hot, rect(r + 20, y + 236 - k, rw - 40, 36)),
+            (
+                Process,
+                rect(r + 20, y + 355 - k - j - compact / 13, rw - 88, 38),
+            ),
+            (
+                Refresh,
+                rect(end - 60, y + 355 - k - j - compact / 13, 40, 38),
+            ),
         ]);
-        let gap = (ch - 530) / 5;
-        for i in 0..5 {
+        let gap = (ch - 530 + compact) / 7;
+        for i in 0..7 {
             items.push((
                 Setting(i),
-                rect(r + 16, y + 467 + i as i32 * gap, rw - 32, gap),
+                rect(r + 16, y + 467 - compact + i as i32 * gap, rw - 32, gap),
             ))
         }
         Self {
@@ -117,6 +128,7 @@ impl Layout {
             left,
             right,
             step,
+            compact,
             items,
         }
     }
@@ -132,7 +144,7 @@ impl Layout {
 }
 
 pub const MENU_WIDTH: i32 = 340;
-pub const MENU_HEIGHT: i32 = 508;
+pub const MENU_HEIGHT: i32 = 626;
 /// The anchor and work area are in virtual-screen pixels, including negative origins.
 pub fn place_menu(work: Rect, anchor: (i32, i32), dpi: u32) -> (Rect, f32) {
     let pad = ((dpi as f32 / 16.).round() as i32).min(work.w.min(work.h) / 8);

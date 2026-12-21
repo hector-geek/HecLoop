@@ -95,7 +95,6 @@ pub struct App {
     pub keyboard: bool,
     pub running: bool,
     pub state: usize,
-    pub everywhere: bool,
     pub startup: bool,
     pub processes: Vec<processes::Process>,
     pub popup: Option<Popup>,
@@ -133,29 +132,25 @@ impl App {
         }
     }
     pub fn target_name(&self) -> &str {
-        if self.everywhere {
-            self.l("Все приложения", "All applications")
-        } else if self.cfg.active().target.is_empty() {
-            self.l("Авто · Diablo", "Auto · Diablo")
-        } else {
-            &self.cfg.active().target
+        match &self.cfg.active().target {
+            Binding::Everywhere => language::setting(0, self.cfg.en),
+            Binding::Poe => self.l("Авто · Path of Exile", "Auto · Path of Exile"),
+            Binding::Diablo => self.l("Авто · Diablo", "Auto · Diablo"),
+            Binding::Manual(exe) => exe,
+            Binding::Unselected => self.l("Выберите окно", "Select a window"),
         }
     }
     pub fn option(&self, i: usize) -> bool {
-        [
-            self.everywhere,
-            self.cfg.top,
-            self.cfg.tray,
-            self.startup,
-            self.cfg.single,
-        ][i]
+        if let Some(mode) = Binding::SWITCHES.get(i) {
+            return &self.cfg.active().target == mode;
+        }
+        [self.cfg.top, self.cfg.tray, self.startup, self.cfg.single][i - 3]
     }
     pub fn available(&self, c: Control) -> bool {
         if self.running {
-            return matches!(c, Start | Setting(1) | Info);
+            return matches!(c, Start | Setting(3) | Info);
         }
         match c {
-            Process | Refresh => !self.everywhere,
             Interval(i) => !self.cfg.active().rows[i].hold,
             _ => true,
         }
@@ -182,26 +177,16 @@ impl App {
         self.damage(self.layout.footer())
     }
     pub fn hint(&self) -> &str {
-        if self.info.is_some() {
-            return self.l(
-                "Справка   ·   Tab   переход      ·      Enter   выбор      ·      Esc   закрыть",
-                "Help   ·   Tab   move focus      ·      Enter   select      ·      Esc   close",
-            );
+        if self.info.is_some() || self.popup.is_some() || self.rename.is_some() {
+            return "";
         }
         if !self.notice.is_empty() {
             return &self.notice;
         }
-        if let Some(c) = if self.keyboard {
-            self.focus
-        } else {
-            self.hover
-        } {
-            return language::tip(c, self.cfg.en);
+        if self.keyboard {
+            return "";
         }
-        self.l(
-            "Tab   переход между полями      ·      Enter   выбор      ·      Esc   закрыть",
-            "Tab   move focus      ·      Enter   select      ·      Esc   close",
-        )
+        self.hover.map_or("", |c| language::tip(c, self.cfg.en))
     }
     fn clear_notice(&mut self) {
         if !self.notice.is_empty() {
@@ -221,7 +206,7 @@ impl App {
         }
         if let Some(panel) = &mut self.info {
             panel.hover = None;
-            self.damage(self.layout.help());
+            self.help_damage();
         }
     }
     pub fn damage_control(&self, c: Control) {
@@ -305,7 +290,7 @@ impl App {
             self.commit_interval();
             self.flush();
             self.hidden = true;
-            self.info = None;
+            self.end_help();
             self.rename = None;
             self.canvas = None;
             self.hover = None;
@@ -394,7 +379,7 @@ impl App {
         {
             return;
         }
-        self.info = None;
+        self.end_help();
         self.commit_interval();
         if self.running {
             self.worker.send(worker::Command::Stop);
@@ -416,10 +401,8 @@ impl App {
             }
             self.running = true;
             self.state = 2;
-            self.worker.send(worker::Command::Start(
-                self.cfg.active().clone(),
-                self.everywhere,
-            ));
+            self.worker
+                .send(worker::Command::Start(self.cfg.active().clone()));
         }
         self.focus = Some(Start);
         self.notice.clear();
@@ -429,6 +412,7 @@ impl App {
     pub fn sync_tray(&mut self) {
         if self.hidden {
             self.tray.update(self.h, self.state, self.cfg.en);
+            self.tray.repaint();
         }
     }
     pub fn rebind(&mut self) {
@@ -437,15 +421,15 @@ impl App {
     pub fn option_click(&mut self, i: usize) {
         let v = !self.option(i);
         match i {
-            0 => self.everywhere = v,
-            1 => {
+            0..=2 => self.cfg.edit().target.toggle(i),
+            3 => {
                 if !self.set_top(v) {
                     return;
                 }
                 self.cfg.top = v
             }
-            2 => self.cfg.tray = v,
-            3 => {
+            4 => self.cfg.tray = v,
+            5 => {
                 if registry::set_startup(v).is_err() {
                     self.warning(
                         "Не удалось изменить автозапуск",
@@ -455,10 +439,10 @@ impl App {
                 }
                 self.startup = v
             }
-            4 => self.cfg.single = v,
+            6 => self.cfg.single = v,
             _ => return,
         }
-        if i != 0 && i != 3 {
+        if i != 5 {
             self.changed();
         }
         self.redraw()
@@ -565,8 +549,12 @@ impl App {
             }
             Process | Refresh => {
                 self.processes = processes::list();
-                add(0, self.l("Авто · Diablo", "Auto · Diablo"));
-                let sel = processes::selected(&p.target, &self.processes);
+                add(0, self.l("Снять привязку", "Clear selection"));
+                let sel = if matches!(p.target, Binding::Manual(_) | Binding::Unselected) {
+                    processes::selected(p.target.manual(), &self.processes)
+                } else {
+                    usize::MAX
+                };
                 for (i, proc) in self.processes.iter().enumerate() {
                     add(
                         i + 1,
@@ -724,10 +712,10 @@ impl App {
             List::Manage => self.manage(id),
             List::Processes => {
                 if id == 0 {
-                    self.cfg.edit().target.clear();
+                    self.cfg.edit().target = Binding::Unselected;
                     self.changed()
                 } else if self.processes[id - 1].live() {
-                    self.cfg.edit().target = self.processes[id - 1].exe.clone();
+                    self.cfg.edit().target = Binding::Manual(self.processes[id - 1].exe.clone());
                     self.changed();
                 } else {
                     self.notify(self.l("Обновите список процессов", "Refresh the process list"))

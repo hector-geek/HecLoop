@@ -45,6 +45,9 @@ impl Sink for processes::Target {
         self.accepts(mouse)
     }
     fn send(&mut self, key: usize, kind: Kind) -> u32 {
+        if kind != Kind::Up && !self.accepts(key >= 111) {
+            return 0;
+        }
         let inputs = [event(key, kind == Kind::Up), event(key, true)];
         unsafe {
             let wanted = if kind == Kind::Pair { 2 } else { 1 };

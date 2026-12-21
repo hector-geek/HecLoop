@@ -106,13 +106,9 @@ impl App {
             return;
         }
         g.icon(self.tray.icon(1, 40, l.scale), rect(x, y + 22, 40, 40));
-        g.label(rect(x + 52, y + 13, 192, 36), NAME, 22, t.fg, true, false);
-        g.txt(
-            rect(x + 53, y + 44, 180, 24),
-            concat!("v", env!("CARGO_PKG_VERSION"), "   /   Windows x64"),
-            12,
-            t.dim,
-        );
+        g.label(rect(x + 52, y + 22, 192, 40), NAME, 28, t.fg, true, false);
+        let k = l.compact * 3 / 5;
+        let j = l.compact / 4;
         let card = |d: Rect| {
             g.fill(
                 rect(d.x, d.y + 2, d.w, d.h),
@@ -122,9 +118,9 @@ impl App {
             g.border(d, 14, t.edge, t.card);
         };
         card(a);
-        card(rect(r, b.y, rw, 200));
-        card(rect(r, b.y + 214, rw, 106));
-        card(rect(r, b.y + 334, rw, b.h - 334));
+        card(rect(r, b.y, rw, 200 - k));
+        card(rect(r, b.y + 214 - k - l.compact / 13, rw, 106 - j));
+        card(rect(r, b.y + 334 - l.compact, rw, b.h - 334 + l.compact));
         let title = |x, y, w, label: &str| g.label(rect(x, y, w, 28), label, 17, t.fg, true, false);
         title(
             x + 20,
@@ -168,18 +164,23 @@ impl App {
             true,
         );
         g.txt(
-            rect(r + 20, b.y + 110, rw - 40, 30),
+            rect(r + 20, b.y + 110 - k * 3 / 4, rw - 40, 30),
             self.l("Клавиша активации", "Activation key"),
             14,
             t.dim,
         );
         title(
             r + 20,
-            b.y + 226,
+            b.y + 226 - k - j / 2 - l.compact / 13,
             rw - 40,
             self.l("Окно / процесс", "Window / process"),
         );
-        title(r + 20, b.y + 344, rw - 40, self.l("Настройки", "Settings"));
+        title(
+            r + 20,
+            b.y + 344 - l.compact,
+            rw - 40,
+            self.l("Настройки", "Settings"),
+        );
         for i in 0..10 {
             let row = p.rows[i];
             let d = l.at(On(i));
@@ -333,8 +334,22 @@ impl App {
                     if hover || focus {
                         g.fill(d.inset(1), 6, if focus { t.soft } else { t.hover })
                     }
+                    tray::glyph(
+                        g,
+                        i + tray::FIRST_SETTING,
+                        d.x + 15,
+                        cy,
+                        if hover || focus { t.accent } else { t.dim },
+                        if focus {
+                            t.soft
+                        } else if hover {
+                            t.hover
+                        } else {
+                            t.card
+                        },
+                    );
                     g.txt(
-                        rect(d.x + 5, d.y, d.w - 51, d.h),
+                        rect(d.x + 32, d.y, d.w - 78, d.h),
                         language::setting(i, self.cfg.en),
                         15,
                         fg,

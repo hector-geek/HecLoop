@@ -14,6 +14,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const AUTHOR: &str = env!("CARGO_PKG_AUTHORS");
 mod resources;
 use resources::*;
+mod access;
 mod diagnostics;
 mod files;
 mod help;
@@ -169,12 +170,7 @@ fn start() {
         let hwnd = CreateWindowExW(
             0,
             class.as_ptr(),
-            wide(concat!(
-                env!("CARGO_BIN_NAME"),
-                " ",
-                env!("CARGO_PKG_VERSION")
-            ))
-            .as_ptr(),
+            wide(NAME).as_ptr(),
             WS_OVERLAPPEDWINDOW,
             x,
             y,
@@ -214,7 +210,6 @@ fn start() {
             keyboard: false,
             running: false,
             state: 0,
-            everywhere: false,
             startup: registry::startup(),
             processes: Vec::new(),
             popup: None,
@@ -260,6 +255,7 @@ fn start() {
             MessageBoxW(hwnd,wide("Восстановлены доступные настройки. Повреждённые данные пропущены.\nRecovered available settings. Invalid data was skipped.").as_ptr(),wide(NAME).as_ptr(),MB_ICONWARNING);
         }
         let mut msg = zeroed();
+        let access = access::service();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             if msg.message != WM_KEYDOWN
                 || msg.wParam != VK_SPACE as usize
@@ -273,6 +269,18 @@ fn start() {
             }
             DispatchMessageW(&msg);
             tray::finish_close();
+            if matches!(
+                msg.message,
+                WM_KEYDOWN | WM_LBUTTONUP | WM_SETFOCUS | WM_CHAR
+            ) && let Some(provider) = &access
+                && let Some(focus) = APP.with(|cell| {
+                    cell.borrow()
+                        .as_ref()
+                        .and_then(|a| a.focus_description(msg.hwnd))
+                })
+            {
+                access::announce(provider, msg.hwnd, focus);
+            }
         }
         drop(mutex);
     }
@@ -403,6 +411,7 @@ impl App {
                     }
                 }
                 WM_TIMER => match w {
+                    help::ANIMATION => self.animate_help(),
                     2 => {
                         self.flush();
                     }
@@ -432,7 +441,7 @@ impl App {
                     }
                     if let Some(panel) = &mut self.info {
                         panel.down = None;
-                        self.damage(self.layout.help());
+                        self.help_damage();
                     }
                     if let Some(p) = &mut self.popup {
                         p.drag = None;
@@ -557,6 +566,13 @@ impl App {
                         self.toggle()
                     }
                 }
+                tray::OBSERVE => {
+                    self.observe_menu();
+                    self.observe_help();
+                }
+                WM_SETFOCUS => {
+                    self.observe_help();
+                }
                 STATE => {
                     if w == 3 {
                         self.running = false;
@@ -592,10 +608,8 @@ impl App {
                         }
                         PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND | PBT_APMRESUMECRITICAL => {
                             if self.suspended && self.running {
-                                self.worker.send(worker::Command::Start(
-                                    self.cfg.active().clone(),
-                                    self.everywhere,
-                                ))
+                                self.worker
+                                    .send(worker::Command::Start(self.cfg.active().clone()))
                             }
                             self.suspended = false;
                             self.worker.changed();

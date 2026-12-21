@@ -55,6 +55,7 @@ src/profiles.rs
 src/scheduler.rs
 src/semver.rs
 src/update.rs
+src/win/access.rs
 src/win/diagnostics.rs
 src/win/files.rs
 src/win/help.rs

@@ -303,7 +303,7 @@ impl App {
             }
         }
         if self.info.is_some() {
-            self.damage(self.layout.help());
+            self.help_damage();
         }
     }
     pub fn prepare_update(&mut self) {

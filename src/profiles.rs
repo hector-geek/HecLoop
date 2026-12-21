@@ -1,5 +1,41 @@
 // Disk and registry encodings are explicit little endian, never Rust struct dumps.
 use crate::keys::{HOT, KEYS};
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub enum Binding {
+    #[default]
+    Unselected,
+    Everywhere,
+    Poe,
+    Diablo,
+    Manual(String),
+}
+impl Binding {
+    pub const SWITCHES: [Self; 3] = [Self::Everywhere, Self::Poe, Self::Diablo];
+    pub fn toggle(&mut self, index: usize) {
+        if let Some(next) = Self::SWITCHES.get(index) {
+            *self = if self == next {
+                Self::Unselected
+            } else {
+                next.clone()
+            };
+        }
+    }
+    pub fn manual(&self) -> &str {
+        match self {
+            Self::Manual(name) => name,
+            _ => "",
+        }
+    }
+    fn code(&self) -> u8 {
+        match self {
+            Self::Unselected => 0,
+            Self::Everywhere => 1,
+            Self::Poe => 2,
+            Self::Diablo => 3,
+            Self::Manual(_) => 4,
+        }
+    }
+}
 pub const SLOTS: usize = 24;
 pub const MAX_MS: u32 = 600_000;
 pub const SIZE: usize = 772;
@@ -13,7 +49,7 @@ pub struct Row {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Profile {
     pub name: String,
-    pub target: String,
+    pub target: Binding,
     pub rows: [Row; 10],
     pub hot: usize,
 }
@@ -42,7 +78,7 @@ impl Default for Config {
             maximized: false,
             rect: [i32::MIN, i32::MIN, 1080, 754],
         };
-        p.profiles[0] = Some(Profile::new("Diablo"));
+        p.profiles[0] = Some(Profile::new("General"));
         p
     }
 }
@@ -53,6 +89,7 @@ pub enum Issue {
     Duplicate,
     Wheel,
     Empty,
+    NoTarget,
     Full,
 }
 impl Config {
@@ -92,7 +129,7 @@ impl Config {
         }
     }
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = b"TKC3\x01\0\0\0".to_vec();
+        let mut out = b"TKC3\x02\0\0\0".to_vec();
         out.extend([
             self.current as u8,
             self.dark as u8,
@@ -109,13 +146,22 @@ impl Config {
         for (i, p) in self.profiles.iter().enumerate() {
             if let Some(p) = p {
                 out.push(i as u8);
+                out.push(p.target.code());
                 out.extend(p.legacy());
             }
         }
         seal(out)
     }
     pub fn decode(data: &[u8]) -> Option<Self> {
-        let bytes = verify(data, b"TKC3\x01\0\0\0")?;
+        let v1 = data.get(4) == Some(&1);
+        let bytes = verify(
+            data,
+            if v1 {
+                b"TKC3\x01\0\0\0"
+            } else {
+                b"TKC3\x02\0\0\0"
+            },
+        )?;
         if bytes.len() < 32 || bytes[8] as usize >= SLOTS || bytes[9..16].iter().any(|&n| n > 1) {
             return None;
         }
@@ -133,15 +179,27 @@ impl Config {
         if !(320..=32768).contains(&c.rect[2]) || !(240..=32768).contains(&c.rect[3]) {
             return None;
         }
-        for part in bytes[32..].chunks(SIZE + 1) {
+        for part in bytes[32..].chunks(SIZE + 1 + usize::from(!v1)) {
             let slot = c.profiles.get_mut(part[0] as usize)?;
             if slot.is_some() {
                 return None;
             }
-            *slot = Some(Profile::from_legacy(&part[1..])?);
+            *slot = Some(Profile::record(&part[1..], v1)?);
         }
         c.profiles[0].as_ref()?;
         c.profiles[c.current].as_ref()?;
+        // Only the reserved slot in the old configuration has a built-in name.
+        if v1
+            && !c
+                .profiles
+                .iter()
+                .flatten()
+                .any(|p| p.name.eq_ignore_ascii_case("General"))
+            && let Some(first) = c.profiles[0].as_mut()
+            && first.name == "Diablo"
+        {
+            first.name = "General".into();
+        }
         Some(c)
     }
 }
@@ -178,7 +236,7 @@ impl Profile {
     pub fn new(name: &str) -> Self {
         Self {
             name: name.into(),
-            target: String::new(),
+            target: Binding::Everywhere,
             hot: 106,
             rows: [1, 2, 3, 4, 5, 6, 26, 59, 111, 112].map(|key| Row {
                 key,
@@ -192,9 +250,11 @@ impl Profile {
         !self.name.trim().is_empty()
             && self.name.encode_utf16().count() <= 40
             && !self.name.chars().any(char::is_control)
-            && self.target.encode_utf16().count() < 260
+            && !matches!(&self.target, Binding::Manual(s) if s.trim().is_empty())
+            && self.target.manual().encode_utf16().count() < 260
             && !self
                 .target
+                .manual()
                 .chars()
                 .any(|c| c.is_control() || "/\\:".contains(c))
             && self.hot < HOT.len()
@@ -206,6 +266,9 @@ impl Profile {
     pub fn check(&self) -> Result<(), Issue> {
         if !self.valid() {
             return Err(Issue::Invalid);
+        }
+        if self.target == Binding::Unselected {
+            return Err(Issue::NoTarget);
         }
         if !self.rows.iter().any(|r| r.on) {
             return Err(Issue::Empty);
@@ -234,7 +297,7 @@ impl Profile {
             }
         }
         b.extend((self.hot as u32).to_le_bytes());
-        for (s, n) in [(&self.name, 41), (&self.target, 260)] {
+        for (s, n) in [(self.name.as_str(), 41), (self.target.manual(), 260)] {
             for ch in s.encode_utf16().chain(std::iter::repeat(0)).take(n) {
                 b.extend(ch.to_le_bytes())
             }
@@ -248,7 +311,12 @@ impl Profile {
         }
         let mut profile = Profile::new(&string(&b[168..250])?);
         profile.hot = word(b, 164) as usize;
-        profile.target = string(&b[250..770])?;
+        let exe = string(&b[250..770])?;
+        profile.target = if exe.is_empty() {
+            Binding::Diablo
+        } else {
+            Binding::Manual(exe)
+        };
         for (i, r) in profile.rows.iter_mut().enumerate() {
             let j = i * 4;
             let (on, hold) = (word(b, j + 84), word(b, j + 124));
@@ -265,11 +333,95 @@ impl Profile {
         profile.valid().then_some(profile)
     }
     pub fn export(&self) -> Vec<u8> {
-        let mut b = b"TKP3\x01\0\0\0".to_vec();
+        let mut b = b"TKP3\x02\0\0\0".to_vec();
+        b.push(self.target.code());
         b.extend(self.legacy());
         seal(b)
     }
     pub fn import(b: &[u8]) -> Option<Self> {
-        Self::from_legacy(&verify(b, b"TKP3\x01\0\0\0")?[8..])
+        let v1 = b.get(4) == Some(&1);
+        Self::record(
+            &verify(
+                b,
+                if v1 {
+                    b"TKP3\x01\0\0\0"
+                } else {
+                    b"TKP3\x02\0\0\0"
+                },
+            )?[8..],
+            v1,
+        )
+    }
+    fn record(bytes: &[u8], v1: bool) -> Option<Self> {
+        if v1 {
+            return Self::from_legacy(bytes);
+        }
+        let (&mode, record) = bytes.split_first()?;
+        let mut profile = Self::from_legacy(record)?;
+        profile.target = match (mode, profile.target) {
+            (0, Binding::Diablo) => Binding::Unselected,
+            (1, Binding::Diablo) => Binding::Everywhere,
+            (2, Binding::Diablo) => Binding::Poe,
+            (3, Binding::Diablo) => Binding::Diablo,
+            (4, m @ Binding::Manual(_)) => m,
+            _ => return None,
+        };
+        Some(profile)
+    }
+}
+
+#[cfg(test)]
+mod migration {
+    use super::*;
+    fn v1(names: &[&str]) -> Vec<u8> {
+        let mut b = Config::default().encode()[..32].to_vec();
+        b[4] = 1;
+        for (i, name) in names.iter().enumerate() {
+            let mut profile = Profile::new(name);
+            if i == 1 {
+                profile.target = Binding::Manual("Editor.exe".into())
+            }
+            b.push(i as u8);
+            b.extend(profile.legacy());
+        }
+        seal(b)
+    }
+    #[test]
+    fn preserve_scope_and_custom_names() {
+        for (names, expected) in [
+            (vec!["Diablo", "Other"], "General"),
+            (vec!["Personal", "Diablo"], "Personal"),
+            (vec!["Diablo", "general"], "Diablo"),
+            (vec!["diablo", "Other"], "diablo"),
+        ] {
+            let cfg = Config::decode(&v1(&names)).unwrap();
+            assert_eq!(cfg.active().name, expected);
+            assert_eq!(cfg.active().target, Binding::Diablo);
+            let user = cfg.profiles[1].as_ref().unwrap();
+            assert_eq!(user.name, names[1]);
+            assert_eq!(user.target.manual(), "Editor.exe");
+            assert_eq!(Config::decode(&cfg.encode()).unwrap(), cfg);
+            let mut file = b"TKP3\x01\0\0\0".to_vec();
+            file.extend(user.legacy());
+            assert_eq!(Profile::import(&seal(file)).as_ref(), Some(user));
+        }
+        let mut file = b"TKP3\x01\0\0\0".to_vec();
+        file.extend(Profile::new("Diablo").legacy());
+        let p = Profile::import(&seal(file)).unwrap();
+        assert_eq!(p.name, "Diablo");
+        assert_eq!(p.target, Binding::Diablo);
+    }
+    #[test]
+    fn inconsistent_or_unknown_mode_fails_closed() {
+        for (exe, bad) in [("", 4), ("", 5), ("App.exe", 1), ("App.exe", 3)] {
+            let mut p = Profile::new("User");
+            if !exe.is_empty() {
+                p.target = Binding::Manual(exe.into());
+            }
+            let mut b = p.export();
+            b.truncate(b.len() - 4);
+            b[8] = bad;
+            assert!(Profile::import(&seal(b)).is_none());
+        }
     }
 }

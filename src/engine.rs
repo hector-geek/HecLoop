@@ -29,6 +29,9 @@ impl Engine {
         self.clocks = rows.map(|r| Clock::new(t, hz, r.ms));
         self.enabled = true;
     }
+    pub fn pause(&mut self) {
+        self.paused.fill(true);
+    }
     pub fn clean(&self) -> bool {
         self.pending.is_none() && !self.held.iter().any(|x| *x)
     }
@@ -56,7 +59,7 @@ impl Engine {
             }
         }
         if !s.eligible(false) {
-            self.paused.fill(true);
+            self.pause();
             let ok = self.release(s);
             return (false, (!ok).then(|| s.now() + retry()));
         }
@@ -78,7 +81,7 @@ impl Engine {
             if (mouse || sent) && !s.eligible(mouse) {
                 self.paused[i] = true;
                 if !s.eligible(false) {
-                    self.paused.fill(true);
+                    self.pause();
                     let ok = self.release(s);
                     return (false, (!ok).then(|| s.now() + retry()));
                 }
