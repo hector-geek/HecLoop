@@ -122,6 +122,7 @@ struct Menu {
     hover: Option<usize>,
     down: Option<usize>,
     keyboard: bool,
+    tip: Option<std::time::Instant>,
 }
 
 use std::cell::Cell;
@@ -321,6 +322,7 @@ pub fn menu(a: &mut App) {
             hover: None,
             down: None,
             keyboard: false,
+            tip: None,
         });
         ShowWindow(h, SW_SHOW);
         SetForegroundWindow(h);
@@ -335,7 +337,8 @@ fn row(i: usize) -> Rect {
         0 => (9, 42),
         1 => (166, 42),
         2..=8 => (224 + 36 * (i - 2) as i32, 36),
-        9 | 10 => (492 + 36 * (i - 9) as i32, 36),
+        9 => (492, 36),
+        10 | 12 => (528, 36),
         _ => (581, 34),
     };
     rect(10, y, MENU_WIDTH - 20, height)
@@ -345,7 +348,7 @@ fn control(i: usize) -> Option<Control> {
         1 => Some(Control::Start),
         2..=8 => Some(Control::Setting(i - FIRST_SETTING)),
         9 => Some(Control::Theme),
-        10 => Some(Control::Lang),
+        10 | 12 => Some(Control::Lang(i == 12)),
         _ => None,
     }
 }
@@ -377,18 +380,35 @@ fn perform(a: &mut App, i: usize) {
         }
     }
 }
+fn tip_rect() -> Rect {
+    rect(MENU_WIDTH - 125, 568, 104, 30)
+}
+fn lang_rect() -> Rect {
+    rect(MENU_WIDTH - 116, 530, 96, 32)
+}
 fn hit(m: &Menu, l: LPARAM) -> (bool, Option<usize>) {
     let x = l as i16 as i32;
     let y = (l >> 16) as i16 as i32;
     let inside = rect(0, 0, m.size.w, m.size.h).has(x, y);
     (
         inside,
-        (0..COUNT).find(|&i| row(i).scaled(m.scale).has(x, y)),
+        (0..COUNT)
+            .find(|&i| row(i).scaled(m.scale).has(x, y))
+            .and_then(|i| {
+                if i != 10 {
+                    return Some(i);
+                }
+                let lang = lang_rect().scaled(m.scale);
+                lang.has(x, y)
+                    .then_some(if x < lang.x + lang.w / 2 { 10 } else { 12 })
+            }),
     )
 }
 fn step(a: &App, current: Option<usize>, back: bool) -> usize {
     let delta = if back { COUNT - 1 } else { 1 };
-    let mut i = current.unwrap_or(if back { 0 } else { COUNT - 1 });
+    let mut i = current
+        .map(|i| if i == 12 { 10 } else { i })
+        .unwrap_or(if back { 0 } else { COUNT - 1 });
     for _ in 0..COUNT {
         i = (i + delta) % COUNT;
         if allowed(i, a) {
@@ -487,9 +507,42 @@ unsafe extern "system" fn popup(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRES
                     }
                     EndPaint(h, &ps);
                 }
+                WM_TIMER if w == 10 => {
+                    if let Some(due) = m.tip
+                        && std::time::Instant::now() >= due
+                    {
+                        let ms = due.elapsed().as_millis();
+                        if !animations() || ms >= 125 {
+                            KillTimer(h, 10);
+                            m.tip = Some(
+                                std::time::Instant::now() - std::time::Duration::from_millis(150),
+                            );
+                        } else {
+                            SetTimer(h, 10, 15, None);
+                        }
+                        InvalidateRect(
+                            h,
+                            &renderer::native(tip_rect().inset(-2).scaled(m.scale)),
+                            0,
+                        );
+                    }
+                }
                 WM_MOUSEMOVE => {
                     let (_, hover) = hit(m, l);
                     if m.hover != hover || m.keyboard {
+                        KillTimer(h, 10);
+                        if m.tip.take().is_some() {
+                            InvalidateRect(
+                                h,
+                                &renderer::native(tip_rect().inset(-2).scaled(m.scale)),
+                                0,
+                            );
+                        }
+                        if matches!(hover, Some(10 | 12)) && SetTimer(h, 10, 400, None) != 0 {
+                            m.tip = Some(
+                                std::time::Instant::now() + std::time::Duration::from_millis(400),
+                            );
+                        }
                         m.keyboard = false;
                         for i in [m.hover, hover].into_iter().flatten() {
                             InvalidateRect(
@@ -502,6 +555,8 @@ unsafe extern "system" fn popup(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRES
                     }
                 }
                 WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => {
+                    KillTimer(h, 10);
+                    m.tip = None;
                     let (inside, item) = hit(m, l);
                     if !inside {
                         a.tray.dismiss();
@@ -521,6 +576,14 @@ unsafe extern "system" fn popup(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRES
                     }
                 }
                 WM_KEYDOWN => {
+                    KillTimer(h, 10);
+                    if m.tip.take().is_some() {
+                        InvalidateRect(
+                            h,
+                            &renderer::native(tip_rect().inset(-2).scaled(m.scale)),
+                            0,
+                        );
+                    }
                     let key = w as u16;
                     let current = m.hover;
                     match key {
@@ -529,6 +592,12 @@ unsafe extern "system" fn popup(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRES
                             if let Some(i) = current {
                                 perform(a, i);
                             }
+                        }
+                        VK_LEFT | VK_RIGHT if matches!(current, Some(10 | 12)) => {
+                            let i = if key == VK_LEFT { 10 } else { 12 };
+                            m.hover = Some(i);
+                            m.keyboard = true;
+                            perform(a, i);
                         }
                         VK_UP | VK_DOWN | VK_TAB | VK_HOME | VK_END => {
                             let next = match key {
@@ -542,7 +611,7 @@ unsafe extern "system" fn popup(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRES
                                 ),
                             };
                             if let Some(m) = a.tray.menu.as_mut() {
-                                m.hover = Some(next);
+                                m.hover = Some(if next == 10 && a.cfg.en { 12 } else { next });
                                 m.keyboard = true;
                                 m.down = None;
                                 a.tray.repaint();
@@ -741,7 +810,7 @@ fn draw(a: &App, g: &Canvas) {
         }
         let cy = r.y + r.h / 2;
         let valid = allowed(i, a);
-        let active = valid && m.hover == Some(i);
+        let active = i != 10 && valid && m.hover == Some(i);
         let pressed = active && m.down == Some(i);
         let bg = if pressed || active && m.keyboard {
             t.soft
@@ -830,14 +899,34 @@ fn draw(a: &App, g: &Canvas) {
                     if valid { 0xffffff } else { t.dim },
                 );
             }
-            10 => g.mid(
-                rect(w - 96, r.y, 80, r.h),
-                a.l("English", "Русский"),
-                13,
-                if valid { t.accent } else { t.dim },
+            10 => paint::segments(
+                a,
+                g,
+                lang_rect(),
+                &t,
+                m.hover.filter(|i| matches!(i, 10 | 12)).map(|i| i == 12),
+                m.keyboard,
             ),
             _ => {}
         }
+    }
+    if let Some(due) = m.tip
+        && std::time::Instant::now() >= due
+        && let Some(i @ (10 | 12)) = m.hover
+    {
+        let f = (due.elapsed().as_secs_f32() / 0.125).min(1.);
+        g.border(
+            tip_rect(),
+            7,
+            paint::blend(t.card, t.outline, f),
+            paint::blend(t.card, t.hover, f),
+        );
+        g.mid(
+            tip_rect(),
+            if i == 10 { "Русский" } else { "English" },
+            14,
+            paint::blend(t.card, t.fg, f),
+        );
     }
 }
 

@@ -93,9 +93,14 @@ fn start() {
             return;
         };
         if cfg.single && mutex.is_none() {
-            alert("Ошибка защиты от двойного запуска / Mutex failed");
+            alert(if cfg.en {
+                "Could not protect against multiple instances"
+            } else {
+                "Ошибка защиты от двойного запуска"
+            });
             return;
         }
+        let en = cfg.en;
         let mut update_error = None;
         if !exists && matches!(boot, install::Boot::Normal) {
             match install::startup() {
@@ -123,7 +128,11 @@ fn start() {
             ..zeroed()
         };
         if RegisterClassExW(&wc) == 0 {
-            alert("Ошибка класса окна / Window registration failed");
+            alert(if en {
+                "Window registration failed"
+            } else {
+                "Ошибка класса окна"
+            });
             return;
         }
         let [left, top, w, h] = cfg.rect;
@@ -154,7 +163,7 @@ fn start() {
         }
         let scale = |n: i32| n * dx as i32 / 96;
         bounds = renderer::native(rect(0, 0, scale(w.max(644)), scale(h.max(455))));
-        AdjustWindowRectExForDpi(&mut bounds, WS_OVERLAPPEDWINDOW, 0, 0, dx);
+
         let width = (bounds.right - bounds.left).min(mw);
         let height = (bounds.bottom - bounds.top).min(mh);
         let x = if left == i32::MIN {
@@ -182,11 +191,19 @@ fn start() {
             null(),
         );
         if hwnd.is_null() {
-            alert("Ошибка создания окна / Window creation failed");
+            alert(if en {
+                "Window creation failed"
+            } else {
+                "Ошибка создания окна"
+            });
             return;
         }
         let Some(worker) = worker::Worker::new(hwnd) else {
-            alert("Ошибка запуска таймера / Engine initialization failed");
+            alert(if en {
+                "Engine initialization failed"
+            } else {
+                "Ошибка запуска таймера"
+            });
             DestroyWindow(hwnd);
             return;
         };
@@ -213,7 +230,7 @@ fn start() {
             startup: registry::startup(),
             processes: Vec::new(),
             popup: None,
-            rename: None,
+            profile_dialog: None,
             interval: None,
             notice: String::new(),
             info: None,
@@ -228,7 +245,10 @@ fn start() {
             tray,
             suspended: false,
             high: 0,
+            tip: None,
+            slide: None,
         };
+        processes::OWNER.store(hwnd as usize, std::sync::atomic::Ordering::Relaxed);
         a.update_boot(boot, update_error);
         a.apply_theme();
         a.resize();
@@ -236,6 +256,7 @@ fn start() {
         if a.cfg.top {
             a.set_top(true);
         }
+        a.sync_tray();
         if a.cfg.tray {
             a.hide();
         }
@@ -249,10 +270,30 @@ fn start() {
         }
         boot.ready();
         if startup_warning {
-            MessageBoxW(hwnd,wide("Проверьте автозагрузку Windows. Не удалось перенести запись.\nCheck Windows startup. The entry could not be migrated.").as_ptr(),wide(NAME).as_ptr(),MB_ICONWARNING);
+            MessageBoxW(
+                hwnd,
+                wide(if en {
+                    "Check Windows startup. The entry could not be migrated."
+                } else {
+                    "Проверьте автозагрузку Windows. Не удалось перенести запись."
+                })
+                .as_ptr(),
+                wide(NAME).as_ptr(),
+                MB_ICONWARNING,
+            );
         }
         if warning {
-            MessageBoxW(hwnd,wide("Восстановлены доступные настройки. Повреждённые данные пропущены.\nRecovered available settings. Invalid data was skipped.").as_ptr(),wide(NAME).as_ptr(),MB_ICONWARNING);
+            MessageBoxW(
+                hwnd,
+                wide(if en {
+                    "Recovered available settings. Invalid data was skipped."
+                } else {
+                    "Восстановлены доступные настройки. Повреждённые данные пропущены."
+                })
+                .as_ptr(),
+                wide(NAME).as_ptr(),
+                MB_ICONWARNING,
+            );
         }
         let mut msg = zeroed();
         let access = access::service();
@@ -262,7 +303,7 @@ fn start() {
                 || APP.with(|v| {
                     v.borrow()
                         .as_ref()
-                        .is_some_and(|a| a.rename.is_some() || a.popup.is_some())
+                        .is_some_and(|a| a.profile_dialog.is_some() || a.popup.is_some())
                 })
             {
                 TranslateMessage(&msg);
@@ -290,13 +331,39 @@ unsafe extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESU
         if m == WM_ERASEBKGND {
             return 1;
         }
+        // Keep the resizable overlapped window and native system commands.
+        // Only the non-client geometry and caption pixels belong to HecLoop.
+        if m == WM_NCCALCSIZE && l != 0 {
+            if IsZoomed(h) != 0 {
+                let area = &mut *(l as *mut RECT);
+                let mut mi: MONITORINFO = zeroed();
+                mi.cbSize = size_of::<MONITORINFO>() as u32;
+                if GetMonitorInfoW(MonitorFromRect(area, MONITOR_DEFAULTTONEAREST), &mut mi) != 0 {
+                    *area = mi.rcWork;
+                }
+            }
+            return 0;
+        }
+        if m == WM_NCACTIVATE {
+            return DefWindowProcW(h, m, w, -1);
+        }
+        if m == WM_NCPAINT {
+            return 0;
+        }
         if m == WM_GETMINMAXINFO && l != 0 {
             let dpi = GetDpiForWindow(h).max(96) as i32;
             let r = &mut *(l as *mut MINMAXINFO);
-            r.ptMinTrackSize = POINT {
+            let mut mi: MONITORINFO = zeroed();
+            mi.cbSize = size_of::<MONITORINFO>() as u32;
+            let mut min = POINT {
                 x: 660 * dpi / 96,
                 y: 496 * dpi / 96,
             };
+            if GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi) != 0 {
+                min.x = min.x.min(mi.rcWork.right - mi.rcWork.left);
+                min.y = min.y.min(mi.rcWork.bottom - mi.rcWork.top);
+            }
+            r.ptMinTrackSize = min;
             return 0;
         }
         if m == WM_DESTROY {
@@ -359,15 +426,25 @@ impl App {
                 self.restore();
                 return Some(0);
             }
-            if m == self.taskmsg && m != 0 && self.hidden {
+            if m == self.taskmsg && m != 0 {
                 self.tray.dismiss();
                 self.tray.shown = false;
-                if !self.tray.update(h, self.state, self.cfg.en) {
+                if !self.tray.update(h, self.state, self.cfg.en) && self.hidden {
                     self.restore();
                 }
                 return Some(0);
             }
             match m {
+                processes::RESOLVED => {
+                    self.worker.changed();
+                    self.observe_menu();
+                    self.observe_help();
+                }
+                WM_NCHITTEST => return Some(self.hit_frame(l) as isize),
+                WM_NCLBUTTONDOWN if w == HTMAXBUTTON as usize => {
+                    let r = self.layout.at(Control::Maximize);
+                    self.press(r.x + 1, r.y + 1)
+                }
                 UPDATE => self.update_event(),
                 RELEASED => self.released(),
                 WM_PAINT => {
@@ -411,6 +488,7 @@ impl App {
                     }
                 }
                 WM_TIMER => match w {
+                    10 | 11 => self.tick_header(w),
                     help::ANIMATION => self.animate_help(),
                     2 => {
                         self.flush();
@@ -476,13 +554,26 @@ impl App {
                     }
                     self.motion(x, y)
                 }
+                WM_NCMOUSEMOVE if w == HTMAXBUTTON as usize => {
+                    let mut track = TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE | TME_NONCLIENT,
+                        hwndTrack: h,
+                        dwHoverTime: 0,
+                    };
+                    TrackMouseEvent(&mut track);
+                    let r = self.layout.at(Control::Maximize);
+                    self.motion(r.x + 1, r.y + 1);
+                    return None;
+                }
+                0x02a2 if self.hover == Some(Control::Maximize) => self.leave(),
                 WM_NCMOUSEMOVE => {
                     if self.hover.is_some() {
                         self.leave();
                     }
                     return None;
                 }
-                0x02a3 => self.leave(), // WM_MOUSELEAVE
+                0x02a3 if self.hover != Some(Control::Maximize) => self.leave(), // WM_MOUSELEAVE
                 WM_MOUSEWHEEL => {
                     self.wheel += (w >> 16) as i16 as i32;
                     let n = self.wheel / 120;
@@ -496,6 +587,7 @@ impl App {
                     }
                 }
                 WM_KILLFOCUS => {
+                    self.cancel_tip();
                     self.commit_interval();
                     if self.popup.is_some() {
                         self.close_popup();
@@ -517,8 +609,8 @@ impl App {
                         return Some(0);
                     }
                     if k == b'A' as u16 && GetKeyState(VK_CONTROL as i32) < 0 {
-                        if let Some(n) = &mut self.rename {
-                            n.select = true;
+                        if let Some(n) = &mut self.profile_dialog {
+                            n.select_all();
                             self.redraw()
                         } else if let Some(Control::Interval(i)) = self.focus {
                             self.interval = Some((i, String::new()));
@@ -555,7 +647,7 @@ impl App {
                     if self.hot.raw(l)
                         && !self.reserved()
                         && self.popup.is_none()
-                        && self.rename.is_none()
+                        && self.profile_dialog.is_none()
                     {
                         PostMessageW(h, TOGGLE, 0, 0);
                     }
@@ -619,9 +711,17 @@ impl App {
                     }
                     return Some(1);
                 }
-                TRAY if self.hidden => match l as u32 {
+                TRAY => match l as u32 {
                     WM_LBUTTONDBLCLK => self.restore(),
                     WM_RBUTTONUP => {
+                        if self.profile_dialog.is_some() {
+                            self.restore();
+                            return Some(0);
+                        }
+                        self.end_help();
+                        self.close_popup();
+                        self.commit_interval();
+                        self.leave();
                         tray::menu(self);
                         self.worker.changed();
                     }
@@ -631,6 +731,10 @@ impl App {
                     self.commit_interval();
                     self.flush();
                     return Some(1);
+                }
+                WM_CLOSE if self.profile_dialog.is_some() => {
+                    self.profile_dialog = None;
+                    self.redraw();
                 }
                 WM_CLOSE | WM_ENDSESSION if m == WM_CLOSE || w != 0 => {
                     self.tray.dismiss();
@@ -668,7 +772,7 @@ impl App {
     fn paste(&mut self) {
         unsafe {
             use windows_sys::Win32::System::{DataExchange::*, Memory::*};
-            if self.rename.is_none()
+            if self.profile_dialog.is_none()
                 && self.popup.is_none()
                 && !matches!(self.focus, Some(Control::Interval(_)))
             {
@@ -683,10 +787,10 @@ impl App {
                 if !p.is_null() {
                     let s = text(std::slice::from_raw_parts(p, (GlobalSize(b) / 2).min(256)));
                     GlobalUnlock(b);
-                    if self.popup.is_some()
-                        || self.rename.is_some()
-                        || s.trim().chars().all(|c| c.is_ascii_digit())
-                    {
+                    if let Some(n) = self.profile_dialog.as_mut() {
+                        n.insert(s.trim());
+                        self.damage(self.modal());
+                    } else if self.popup.is_some() || s.trim().chars().all(|c| c.is_ascii_digit()) {
                         for c in s.trim().chars().filter(|c| !c.is_control()) {
                             self.character(c);
                         }

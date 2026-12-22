@@ -97,111 +97,181 @@ pub fn list() -> Vec<Process> {
     items
 }
 
-// Game.exe is also used by unrelated programs. Require product metadata.
-// Do not load a module or resolve a network path on the input thread.
-fn classic_product(path: &str) -> bool {
+use hecloop::games;
+use std::{
+    collections::VecDeque,
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+pub const RESOLVED: u32 = WM_APP + 7;
+pub static OWNER: AtomicUsize = AtomicUsize::new(0);
+type Title = Option<&'static str>;
+fn read_identity(path: &str) -> Title {
     use windows_sys::Win32::Storage::FileSystem::*;
-    if path.starts_with(r"\\") {
-        return false;
-    }
     unsafe {
+        let drive = path.get(..3)?;
+        if !drive.ends_with(":\\") || GetDriveTypeW(wide(drive).as_ptr()) != 3 {
+            return None;
+        }
         let name = wide(path);
         let size = GetFileVersionInfoSizeW(name.as_ptr(), null_mut());
         if !(1..=1024 * 1024).contains(&size) {
-            return false;
+            return None;
         }
         let mut buf = vec![0u32; (size as usize).div_ceil(4)];
         let data = buf.as_mut_ptr().cast();
         if GetFileVersionInfoW(name.as_ptr(), 0, size, data) == 0 {
-            return false;
+            return None;
         }
-        let mut value = null_mut();
-        let mut len = 0;
-        if VerQueryValueW(
-            data,
-            wide(r"\VarFileInfo\Translation").as_ptr(),
-            &mut value,
-            &mut len,
-        ) == 0
-            || len < 4
-            || value.is_null()
-        {
-            return false;
-        }
-        let key = value.cast::<u16>();
-        let sub = wide(&format!(
-            r"\StringFileInfo\{:04x}{:04x}\ProductName",
-            key.read_unaligned(),
-            key.add(1).read_unaligned()
-        ));
-        if VerQueryValueW(data, sub.as_ptr(), &mut value, &mut len) == 0
-            || value.is_null()
-            || len == 0
-            || len > 128
-        {
-            return false;
-        }
-        let product = text(std::slice::from_raw_parts(value.cast(), len as usize));
-        matches!(
-            product.replace(['®', '™'], "").trim(),
-            "Diablo II" | "Diablo II: Lord of Destruction"
-        )
-    }
-}
-fn game(binding: &Binding, path: &str) -> Option<&'static str> {
-    let file = exe(path);
-    let known = |variants: &[&str]| variants.iter().any(|v| file.eq_ignore_ascii_case(v));
-    match binding {
-        Binding::Poe => {
-            if known(&[
-                "PathOfExile2.exe",
-                "PathOfExile2Steam.exe",
-                "PathOfExile2_x64.exe",
-                "PathOfExile2_x64Steam.exe",
-            ]) {
-                return Some("Path of Exile 2");
-            }
-            if !known(&[
-                "PathOfExile.exe",
-                "PathOfExileSteam.exe",
-                "PathOfExile_x64.exe",
-                "PathOfExile_x64Steam.exe",
-                "PathOfExileSteam_x64.exe",
-            ]) {
+        let query = |key: &str| {
+            let mut v = null_mut();
+            let mut len = 0;
+            if VerQueryValueW(data, wide(key).as_ptr(), &mut v, &mut len) == 0
+                || v.is_null()
+                || len == 0
+            {
                 return None;
             }
-            // Both Steam titles ship PathOfExileSteam.exe. Use an exact install
-            // folder for display only, never to grant input to an unknown image.
-            let second = path.split(['\\', '/']).any(|c| {
-                c.eq_ignore_ascii_case("Path of Exile 2") || c.eq_ignore_ascii_case("PathOfExile2")
-            });
-            Some(if second {
-                "Path of Exile 2"
+            // Translations use bytes. String lengths include the UTF-16 terminator.
+            let bytes = if key.starts_with(r"\VarFileInfo") {
+                len as usize
             } else {
-                "Path of Exile"
-            })
+                (len as usize).checked_mul(2)?
+            };
+            let offset = (v as usize).checked_sub(data as usize)?;
+            if offset.checked_add(bytes)? > size as usize || !v.cast::<u16>().is_aligned() {
+                return None;
+            }
+            Some((v.cast::<u16>(), len as usize))
+        };
+        let (pairs, bytes) = query(r"\VarFileInfo\Translation")?;
+        for i in 0..(bytes / 4).min(16) {
+            let pair = pairs.add(i * 2);
+            let prefix = format!(
+                r"\StringFileInfo\{:04x}{:04x}",
+                pair.read_unaligned(),
+                pair.add(1).read_unaligned()
+            );
+            let field = |key: &str| {
+                query(&format!(r"{prefix}\{key}"))
+                    .filter(|(_, n)| *n <= 256)
+                    .map(|(v, n)| text(std::slice::from_raw_parts(v, n)))
+                    .unwrap_or_default()
+            };
+            if let Some(name) = games::metadata(
+                &field("ProductName"),
+                &field("OriginalFilename"),
+                &field("FileDescription"),
+                &field("CompanyName"),
+            ) {
+                return Some(name);
+            }
         }
-        Binding::Diablo if known(&["Diablo.exe"]) => Some("Diablo"),
-        Binding::Diablo if known(&["Hellfire.exe"]) => Some("Hellfire"),
-        Binding::Diablo
-            if known(&["Diablo II.exe"]) || known(&["Game.exe"]) && classic_product(path) =>
-        {
-            Some("Diablo II")
-        }
-        Binding::Diablo if known(&["D2R.exe"]) => Some("Diablo II: Resurrected"),
-        Binding::Diablo if known(&["Diablo III.exe", "Diablo III64.exe"]) => Some("Diablo III"),
-        Binding::Diablo if known(&["Diablo IV.exe", "DiabloIV.exe"]) => Some("Diablo IV"),
-        Binding::Diablo if known(&["DiabloImmortal.exe", "Diablo Immortal.exe"]) => {
-            Some("Diablo Immortal")
-        }
-        _ => None,
+        None
     }
 }
-fn matching(binding: &Binding, path: &str) -> Option<&'static str> {
-    match binding {
-        Binding::Manual(name) => same(name, exe(path)).then_some(""),
-        _ => game(binding, path),
+
+// Cache by process lifetime, not PID alone. A single short-lived reader handles
+// misses. Neither file I/O nor a wait for a result runs on the input thread.
+#[derive(Clone, Copy, PartialEq)]
+struct Instance(u32, u32, u32);
+struct Reader {
+    pending: VecDeque<(Instance, String)>,
+    cache: VecDeque<(Instance, Title)>,
+    active: Option<Instance>,
+}
+static READER: Mutex<Reader> = Mutex::new(Reader {
+    pending: VecDeque::new(),
+    cache: VecDeque::new(),
+    active: None,
+});
+fn resolve() {
+    loop {
+        let (instance, path) = {
+            let Ok(mut r) = READER.lock() else { return };
+            let Some(job) = r.pending.pop_front() else {
+                r.active = None;
+                return;
+            };
+            r.active = Some(job.0);
+            job
+        };
+        let title = read_identity(&path);
+        let Ok(mut r) = READER.lock() else { return };
+        if r.cache.len() >= 128 {
+            r.cache.pop_front();
+        }
+        r.cache.push_back((instance, title));
+        drop(r);
+        let h = OWNER.load(Ordering::Relaxed) as HWND;
+        if !h.is_null() {
+            unsafe {
+                PostMessageW(h, RESOLVED, 0, 0);
+            }
+        }
     }
+}
+fn game(binding: &Binding, path: &str) -> Title {
+    games::known(path).filter(|s| games::accepts(binding, s))
+}
+fn matching(
+    binding: &Binding,
+    path: &str,
+    pid: u32,
+    handle: &Handle,
+    foreground: bool,
+) -> (Title, bool) {
+    if let Binding::Manual(name) = binding {
+        return (same(name, exe(path)).then_some(""), false);
+    }
+    if !matches!(binding, Binding::Poe | Binding::Diablo)
+        || games::known(path).is_some()
+        || games::excluded(exe(path))
+    {
+        return (game(binding, path), false);
+    }
+    let instance = unsafe {
+        let (mut born, mut exit, mut kernel, mut user) = (zeroed(), zeroed(), zeroed(), zeroed());
+        if GetProcessTimes(handle.0, &mut born, &mut exit, &mut kernel, &mut user) == 0 {
+            return (None, false);
+        }
+        Instance(pid, born.dwHighDateTime, born.dwLowDateTime)
+    };
+    let Ok(mut r) = READER.lock() else {
+        return (None, false);
+    };
+    if let Some((_, title)) = r.cache.iter().find(|(i, _)| *i == instance) {
+        return (title.filter(|s| games::accepts(binding, s)), false);
+    }
+    if r.active == Some(instance) || r.pending.iter().any(|(i, _)| *i == instance) {
+        return (None, true);
+    }
+    if foreground {
+        if r.pending.len() >= 64 {
+            r.pending.pop_back();
+        }
+        r.pending.push_front((instance, path.into()));
+    } else if r.pending.len() < 64 && r.cache.len() < 128 {
+        r.pending.push_back((instance, path.into()))
+    } else {
+        return (None, false);
+    }
+    if r.active.is_none() {
+        r.active = Some(instance);
+        if std::thread::Builder::new()
+            .name("Image metadata".into())
+            .spawn(resolve)
+            .is_err()
+        {
+            r.active = None;
+            r.pending.clear();
+            return (None, false);
+        }
+    }
+    (None, true)
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -230,8 +300,8 @@ impl Presence {
                 if !foreground && search.result != Presence::Missing {
                     return 1;
                 }
-                if let Some((_, path)) = inspect(id(h))
-                    && let Some(name) = matching(search.mode, &path)
+                if let Some((handle, path)) = inspect(id(h))
+                    && let Some(name) = matching(search.mode, &path, id(h), &handle, foreground).0
                 {
                     if foreground {
                         search.result = Presence::Foreground(name);
@@ -261,6 +331,7 @@ pub struct Target {
     pid: u32,
     handle: Option<Handle>,
     ok: bool,
+    pending: bool,
 }
 impl Target {
     pub fn reset(&mut self) {
@@ -274,7 +345,8 @@ impl Target {
             let h = GetForegroundWindow();
             let pid = id(h);
             self.hwnd = h as usize;
-            if self.pid == pid
+            if !self.pending
+                && self.pid == pid
                 && self
                     .handle
                     .as_ref()
@@ -284,6 +356,7 @@ impl Target {
             }
             self.handle = None;
             self.ok = false;
+            self.pending = false;
             self.pid = pid;
             if pid == 0 || pid == GetCurrentProcessId() {
                 return;
@@ -291,7 +364,9 @@ impl Target {
             if self.binding == Binding::Everywhere {
                 self.ok = true;
             } else if let Some((handle, path)) = inspect(pid) {
-                self.ok = matching(&self.binding, &path).is_some();
+                let (title, pending) = matching(&self.binding, &path, pid, &handle, true);
+                self.ok = title.is_some();
+                self.pending = pending;
                 self.handle = Some(handle);
             }
         }

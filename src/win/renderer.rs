@@ -176,6 +176,7 @@ pub struct Canvas {
     pub width: i32,
     pub height: i32,
     damage: Rect,
+    pub dim: std::cell::Cell<f32>,
 }
 impl Drop for Canvas {
     fn drop(&mut self) {
@@ -227,6 +228,7 @@ impl Canvas {
                 scale,
                 width: w,
                 height: h,
+                dim: Default::default(),
                 damage: rect(0, 0, w, h),
             })
         }
@@ -341,11 +343,19 @@ impl Canvas {
         }
         self.fill_pixels(px, rad, c);
     }
+    fn tint(&self, ink: u32) -> u32 {
+        if self.dim.get() == 0. {
+            ink
+        } else {
+            paint::blend(ink, 0x050910, self.dim.get())
+        }
+    }
     fn fill_pixels(&self, r: Rect, rad: i32, c: u32) {
         unsafe {
             if !r.overlaps(self.damage) || r.w < 1 || r.h < 1 {
                 return;
             }
+            let c = self.tint(c);
             let k = (rad as f32 * self.scale).min(r.w.min(r.h) as f32 / 2.);
             if let Some(d) = &self.d {
                 if rad == 0 {
@@ -384,6 +394,7 @@ impl Canvas {
     }
     pub fn line(&self, p: (i32, i32), q: (i32, i32), w: i32, c: u32) {
         unsafe {
+            let c = self.tint(c);
             let s = self.scale;
             let x = |a: i32| a as f32 * s;
             if let Some(d) = &self.d {
@@ -399,30 +410,11 @@ impl Canvas {
             DeleteObject(pen);
         }
     }
-    pub fn label(&self, r: Rect, t: &str, size: i32, c: u32, bold: bool, center: bool) {
+    fn font(&self, style: Style) -> HFONT {
+        let (px, bold, _) = style;
         unsafe {
-            let r = r.scaled(self.scale);
-            if !r.overlaps(self.damage) || t.is_empty() {
-                return;
-            }
-            let px = (size as f32 * self.scale).round() as i32;
-            let style = (px, bold, center);
-            let b: Vec<u16> = t.encode_utf16().collect();
-            if let Some(d) = &self.d {
-                if let Ok(f) = d.format(style) {
-                    d.target.DrawText(
-                        &b,
-                        &f,
-                        &bounds(r),
-                        d.ink(c),
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
-                }
-                return;
-            }
             let mut fonts = self.fonts.borrow_mut();
-            let font = *fonts.entry(style).or_insert_with(|| {
+            *fonts.entry(style).or_insert_with(|| {
                 CreateFontW(
                     -px,
                     0,
@@ -439,7 +431,56 @@ impl Canvas {
                     0,
                     wide("Segoe UI").as_ptr(),
                 )
-            });
+            })
+        }
+    }
+    pub fn width(&self, value: &str, size: i32) -> i32 {
+        if value.is_empty() {
+            return 0;
+        }
+        let style = ((size as f32 * self.scale).round() as i32, false, false);
+        let b: Vec<_> = value.encode_utf16().collect();
+        unsafe {
+            if let Some(d) = &self.d
+                && let Ok(f) = d.format(style)
+                && let Ok(layout) = d.write.CreateTextLayout(&b, &f, 4096., 128.)
+            {
+                let mut m = DWRITE_TEXT_METRICS::default();
+                if layout.GetMetrics(&mut m).is_ok() {
+                    return (m.widthIncludingTrailingWhitespace / self.scale).round() as i32;
+                }
+            }
+            let old = SelectObject(self.dc, self.font(style));
+            let mut extent = zeroed();
+            GetTextExtentPoint32W(self.dc, b.as_ptr(), b.len() as i32, &mut extent);
+            SelectObject(self.dc, old);
+            (extent.cx as f32 / self.scale).round() as i32
+        }
+    }
+    pub fn label(&self, r: Rect, t: &str, size: i32, c: u32, bold: bool, center: bool) {
+        unsafe {
+            let r = r.scaled(self.scale);
+            if !r.overlaps(self.damage) || t.is_empty() {
+                return;
+            }
+            let c = self.tint(c);
+            let px = (size as f32 * self.scale).round() as i32;
+            let style = (px, bold, center);
+            let b: Vec<u16> = t.encode_utf16().collect();
+            if let Some(d) = &self.d {
+                if let Ok(f) = d.format(style) {
+                    d.target.DrawText(
+                        &b,
+                        &f,
+                        &bounds(r),
+                        d.ink(c),
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
+                }
+                return;
+            }
+            let font = self.font(style);
             let old = SelectObject(self.dc, font);
             SetTextColor(self.dc, bgr(c));
             DrawTextW(

@@ -181,7 +181,12 @@ fn dpi_layout() {
         for w in (644..=1744).step_by(50) {
             for h in (455..=1055).step_by(50) {
                 let l = Layout::new(w * dpi / 96, h * dpi / 96, dpi as u32);
-                assert_eq!(l.items.len(), 56);
+                assert_eq!(l.items.len(), 60);
+                let ru = l.at(Control::Lang(false));
+                let en = l.at(Control::Lang(true));
+                assert_eq!(ru.x + ru.w, en.x);
+                assert_eq!(ru.w, en.w);
+                assert!(l.at(Control::Manage).x + 130 < l.at(Control::Theme).x);
                 for i in 0..7 {
                     assert!(l.at(Control::Setting(i)).h >= 34);
                 }
@@ -441,4 +446,24 @@ fn direct_switch_between_two_eligible_windows() {
     e.tick(&mut sink, 1000);
     assert_eq!(sink.sent.len(), 5);
     assert_eq!(sink.sent[4], (2, Kind::Up));
+}
+#[test]
+fn deleting_slot_zero_keeps_the_remaining_profiles_and_modes() {
+    let mut c = Config::default();
+    assert!(!c.can_delete());
+    c.delete();
+    assert_eq!(c, Config::default());
+    let mut first = Profile::new("Два");
+    first.target = Binding::Poe;
+    first.rows[0].ms = 317;
+    c.put(first.clone(), false).unwrap();
+    c.put(Profile::new("Third"), false).unwrap();
+    c.current = 0;
+    c.delete();
+    assert_eq!(c.active(), &first);
+    assert_eq!(Config::decode(&c.encode()), Some(c.clone()));
+    c.delete();
+    assert_eq!(c.active().name, "Third");
+    assert!(!c.can_delete());
+    assert_eq!(Config::decode(&c.encode()), Some(c));
 }

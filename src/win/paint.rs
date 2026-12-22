@@ -83,30 +83,53 @@ impl App {
     }
     fn draw(&self, g: &Canvas) {
         let t = Theme::new(self.cfg.dark);
+        if self.profile_dialog.is_some() {
+            g.dim.set(if self.cfg.dark { 0.44 } else { 0.28 });
+        }
         let l = &self.layout;
         let a = l.left;
         let b = l.right;
         let x = a.x;
-        let y = a.y - 92;
         let r = b.x;
         let rw = b.w;
         let p = self.cfg.active();
         g.fill(rect(0, 0, l.w + 4, l.h + 4), 0, t.bg);
-        if g.visible(l.footer()) {
+        let foot = l.footer();
+        if g.visible(foot) && !self.hint().is_empty() {
+            g.border(
+                foot,
+                10,
+                blend(t.edge, t.accent, 0.24),
+                blend(t.card, t.soft, 0.46),
+            );
+            let (cx, cy) = (foot.x + 23, foot.y + foot.h / 2);
+            let blue = if self.cfg.dark { 0x7faeff } else { 0x2562cb };
+            g.border(rect(cx - 10, cy - 10, 20, 20), 10, blue, t.soft);
+            g.fill(rect(cx - 1, cy - 5, 3, 3), 2, blue);
+            g.fill(rect(cx - 1, cy, 3, 6), 1, blue);
             g.txt(
-                l.footer(),
+                rect(cx + 20, foot.y, foot.w - 55, foot.h),
                 self.hint(),
-                13,
-                if self.notice.is_empty() { t.dim } else { t.red },
+                15,
+                if self.notice.is_empty() { t.fg } else { t.red },
             );
         }
-        // A lower dropdown can cover part of the footer on a short window.
-        if !g.visible(rect(x - 6, y, b.x + b.w - x + 12, a.y + a.h + 4 - y)) && self.popup.is_none()
-        {
-            return;
+        if g.visible(rect(0, 0, l.w, 72)) {
+            g.icon(self.tray.icon(1, 42, l.scale), rect(22, 15, 42, 42));
+            g.label(rect(74, 14, 134, 44), NAME, 27, t.fg, true, false);
+            g.fill(rect(l.w - 169, 20, 1, 32), 0, t.outline);
+            let mut lang = l.at(Lang(false));
+            lang.w *= 2;
+            let mark = match if self.keyboard {
+                self.focus
+            } else {
+                self.hover
+            } {
+                Some(Lang(en)) => Some(en),
+                _ => None,
+            };
+            segments(self, g, lang, &t, mark, self.keyboard);
         }
-        g.icon(self.tray.icon(1, 40, l.scale), rect(x, y + 22, 40, 40));
-        g.label(rect(x + 52, y + 22, 192, 40), NAME, 28, t.fg, true, false);
         let k = l.compact * 3 / 5;
         let j = l.compact / 4;
         let card = |d: Rect| {
@@ -279,7 +302,30 @@ impl App {
                     );
                     chevron(g, d.x + d.w - 17, cy, t.dim);
                 }
-                Manage | Theme | Lang | Refresh | Info => {
+                Lang(_) => {}
+                Minimize | Maximize | Close => {
+                    let hot = hover || focus || self.down == Some(c);
+                    let ink = if hot && c == Close { 0xffffff } else { fg };
+                    let face = if hot {
+                        if c == Close { 0xc93647 } else { t.hover }
+                    } else {
+                        t.bg
+                    };
+                    g.border(d, 8, if focus { t.accent } else { face }, face);
+                    match c {
+                        Minimize => g.line((cx - 7, cy), (cx + 7, cy), 2, ink),
+                        Close => {
+                            g.line((cx - 6, cy - 6), (cx + 6, cy + 6), 2, ink);
+                            g.line((cx + 6, cy - 6), (cx - 6, cy + 6), 2, ink)
+                        }
+                        _ if unsafe { IsZoomed(self.h) } != 0 => {
+                            g.border(rect(cx - 4, cy - 8, 12, 12), 2, ink, face);
+                            g.border(rect(cx - 8, cy - 4, 12, 12), 2, ink, face);
+                        }
+                        _ => g.border(rect(cx - 7, cy - 7, 14, 14), 2, ink, face),
+                    }
+                }
+                Manage | Theme | Refresh | Info => {
                     let pressed = self.down == Some(c)
                         || c == Refresh
                             && self.focus == Some(Refresh)
@@ -301,7 +347,7 @@ impl App {
                                 g.fill(rect(cx - 2 + 7 * m, cy - 2, 4, 4), 2, fg);
                             }
                         }
-                        Lang => g.mid(d, self.l("EN", "RU"), 14, fg),
+
                         Info => g.mid(d, "?", 19, fg),
                         Refresh => refresh(
                             g,
@@ -382,6 +428,43 @@ impl App {
                 if self.cfg.dark { 0x090b10 } else { 0xc8ced8 },
             );
             g.border(d, 11, t.outline, t.card);
+            if p.list == List::Manage {
+                for (i, action) in p.all.iter().enumerate() {
+                    let r = p.action(i);
+                    if matches!(i, 3 | 5) {
+                        g.fill(rect(r.x + 8, r.y - 5, r.w - 16, 1), 0, t.edge)
+                    }
+                    let disabled = i == 5 && p.disable_delete;
+                    let active = i == p.cursor && !disabled;
+                    let face = if !active {
+                        t.card
+                    } else if i == 5 {
+                        blend(t.card, t.red, 0.13)
+                    } else {
+                        t.hover
+                    };
+                    let color = if disabled {
+                        blend(t.dim, t.card, 0.4)
+                    } else if i == 5 {
+                        t.red
+                    } else {
+                        t.fg
+                    };
+                    if active {
+                        g.fill(r, 7, face)
+                    }
+                    action_icon(
+                        g,
+                        i,
+                        r.x + 22,
+                        r.y + 19,
+                        if i == 5 { color } else { t.accent },
+                        face,
+                    );
+                    g.txt(rect(r.x + 44, r.y, r.w - 48, r.h), &action.name, 15, color);
+                }
+                return;
+            }
             let s = if !p.search.is_empty() {
                 &p.search
             } else if p.list == List::Processes && p.selected == usize::MAX {
@@ -389,8 +472,6 @@ impl App {
                     "Процесс не найден. Привязка сохранена. Введите для поиска…",
                     "Process not found. Binding kept. Type to search…",
                 )
-            } else if p.list == List::Manage {
-                self.l("Управление профилями", "Manage profiles")
             } else {
                 self.l("Введите для поиска…", "Type to search…")
             };
@@ -417,13 +498,7 @@ impl App {
                     }
                     x += 26;
                 }
-                let col = if row.id == p.selected {
-                    t.accent
-                } else if p.list == List::Manage && row.id == 5 {
-                    t.red
-                } else {
-                    t.fg
-                };
+                let col = if row.id == p.selected { t.accent } else { t.fg };
                 g.txt(rect(x, y, d.x + d.w - x - 40, 32), &row.name, 14, col);
                 if row.id == p.selected {
                     check(g, d.x + d.w - 29, y + 16, t.accent)
@@ -435,46 +510,290 @@ impl App {
         }
         if let Some(panel) = &self.info {
             self.draw_help(g, panel, &t);
-        } else if self.rename.is_some() {
-            let d = self.modal();
-            let x = d.x + 22;
-            let y = d.y;
-            g.fill(
-                d.inset(-6),
-                16,
-                if self.cfg.dark { 0x0c0d13 } else { 0xc8ced8 },
+        } else if let Some(n) = &self.profile_dialog {
+            g.dim.set(0.);
+            self.draw_dialog(g, n, &t);
+        } else if let Some((d, label, Some(start))) = self.tip
+            && self.popup.is_none()
+            && g.visible(d)
+        {
+            let f = (start.elapsed().as_secs_f32() / 0.125).min(1.);
+            let base = if self.hover == Some(Refresh) {
+                t.card
+            } else {
+                t.bg
+            };
+            let width = (g.width(label, 14) + 24).min(d.w);
+            let mut tip = rect(d.x + (d.w - width) / 2, d.y, width, d.h);
+            tip.x = tip.x.clamp(2, l.w - width - 2);
+            g.border(tip, 7, blend(base, t.outline, f), blend(base, t.hover, f));
+            g.label(tip, label, 14, blend(base, t.fg, f), false, true)
+        }
+    }
+    fn draw_dialog(&self, g: &Canvas, n: &ProfileDialog, t: &Theme) {
+        let d = self.modal();
+        let [field, cancel, ok, close] = n.parts(d);
+        let x = d.x + 24;
+        let y = d.y;
+        let heading = match n.action {
+            0 => self.l("Создать профиль", "New profile"),
+            1 => self.l("Дублировать профиль", "Duplicate profile"),
+            2 => self.l("Переименовать профиль", "Rename profile"),
+            3 => self.l("Импортировать профиль", "Import profile"),
+            _ => self.l("Удалить профиль?", "Delete profile?"),
+        };
+        g.fill(
+            rect(d.x - 3, d.y - 2, d.w + 6, d.h + 7),
+            16,
+            if self.cfg.dark { 0x0b0d12 } else { 0x969ca6 },
+        );
+        g.border(d, 14, t.outline, t.card);
+        let offset = if n.deleting() { 36 } else { 0 };
+        g.label(
+            rect(x + offset, y + 14, 334, 38),
+            heading,
+            20,
+            t.fg,
+            true,
+            false,
+        );
+        if n.hover == Some(3) {
+            g.fill(close, 7, t.hover)
+        }
+        for sign in [-1, 1] {
+            g.line(
+                (close.x + 13, close.y + 18 - sign * 5),
+                (close.x + 23, close.y + 18 + sign * 5),
+                2,
+                t.dim,
             );
-            g.border(d, 14, t.outline, t.card);
-            if let Some(n) = &self.rename {
-                title(x, y + 20, 400, self.l("Название профиля", "Profile name"));
-                g.txt(
-                    rect(x, y + 50, 410, 30),
-                    self.l("До 40 символов", "Up to 40 characters"),
-                    14,
-                    t.dim,
-                );
-                g.border(
-                    rect(x, y + 88, 416, 42),
-                    8,
-                    t.accent,
-                    if n.select { t.soft } else { t.field },
-                );
-                g.txt(
-                    rect(x + 10, y + 88, 396, 42),
-                    &format!("{}│", n.p.name),
-                    16,
-                    t.fg,
-                );
-                g.mid(
-                    rect(x + 140, y + 150, 136, 42),
-                    self.l("Отмена", "Cancel"),
-                    15,
-                    t.dim,
-                );
-                let ok = rect(x + 278, y + 150, 138, 42);
-                g.fill(ok, 8, 0x416bdc);
-                g.mid(ok, self.l("Сохранить", "Save"), 15, 0xffffff);
+        }
+        let error = n.error(&self.cfg);
+        if n.deleting() {
+            action_icon(g, 5, x + 11, y + 33, t.red, t.card);
+            let mut cut = n.p.name.len();
+            while g.width(&n.p.name[..cut], 16) > 456 {
+                cut = n.p.name[..cut]
+                    .char_indices()
+                    .next_back()
+                    .map_or(0, |(i, _)| i)
             }
+            g.txt(rect(x, y + 60, 460, 26), &n.p.name[..cut], 16, t.fg);
+            g.txt(rect(x, y + 84, 460, 26), &n.p.name[cut..], 16, t.fg);
+            g.txt(
+                rect(x, y + 115, 460, 30),
+                self.l(
+                    "Профиль и его настройки будут удалены безвозвратно.",
+                    "This permanently deletes the profile and its settings.",
+                ),
+                15,
+                t.dim,
+            );
+        } else {
+            g.border(
+                field,
+                8,
+                if n.focus == 0 { t.accent } else { t.outline },
+                t.field,
+            );
+            let label = rect(field.x + 12, field.y, field.w - 24, field.h);
+            let value = &n.p.name;
+            let mut points = n.positions.borrow_mut();
+            points.clear();
+            for index in value.char_indices().map(|(i, _)| i).chain([value.len()]) {
+                points.push((index, g.width(&value[..index], 16)));
+            }
+            let caret = points.iter().position(|&(i, _)| i == n.cursor).unwrap_or(0);
+            let begin = points
+                .iter()
+                .position(|&(_, px)| points[caret].1 - px <= label.w - 3)
+                .unwrap_or(0);
+            let shift = label.x - points[begin].1;
+            for (_, px) in points.iter_mut() {
+                *px += shift
+            }
+            let end = points
+                .iter()
+                .rposition(|&(_, px)| px <= label.x + label.w - 2)
+                .unwrap_or(begin);
+            let cx = points[caret].1;
+            if n.focus == 0 && n.cursor != n.anchor {
+                let ax = points
+                    .iter()
+                    .find(|&&(i, _)| i == n.anchor)
+                    .map_or(cx, |&(_, px)| px.clamp(label.x, label.x + label.w));
+                g.fill(
+                    rect(ax.min(cx), label.y + 10, (ax - cx).abs(), label.h - 20),
+                    2,
+                    t.soft,
+                );
+            }
+            if value.is_empty() {
+                g.txt(
+                    label,
+                    self.l("Введите название профиля…", "Enter a profile name…"),
+                    16,
+                    t.dim,
+                );
+            } else {
+                g.txt(label, &value[points[begin].0..points[end].0], 16, t.fg)
+            }
+            if n.focus == 0 {
+                g.fill(rect(cx, field.y + 10, 1, 24), 0, t.fg)
+            }
+            g.mid(
+                rect(x + 338, y + 17, 80, 30),
+                &format!("{} / 40", value.encode_utf16().count()),
+                14,
+                t.dim,
+            );
+            if let Some(issue) = &error
+                && (n.edited || !value.is_empty())
+            {
+                let hint = match issue {
+                    _ if n.overflow => self.l(
+                        "Название слишком длинное. Максимум — 40.",
+                        "The name is too long. The limit is 40.",
+                    ),
+                    Issue::Duplicate => self.l(
+                        "Профиль с таким названием уже есть.",
+                        "A profile with this name already exists.",
+                    ),
+                    Issue::Full => language::issue(Issue::Full, self.cfg.en),
+                    _ if value.trim().is_empty() => self.l(
+                        "Название не может быть пустым или из пробелов.",
+                        "Enter a name that is not blank.",
+                    ),
+                    _ => self.l(
+                        "Проверьте символы в названии.",
+                        "Check the characters in the name.",
+                    ),
+                };
+                g.txt(rect(x, y + 115, 460, 30), hint, 14, t.red);
+            }
+        }
+        for (i, r) in [(1, cancel), (2, ok)] {
+            let hover = n.hover == Some(i);
+            let disabled = i == 2 && error.is_some();
+            let face = if disabled {
+                t.hover
+            } else if i == 1 {
+                if hover { t.hover } else { t.field }
+            } else if n.deleting() {
+                action_color(true, hover)
+            } else if hover {
+                0x4374df
+            } else {
+                0x325fcd
+            };
+            let label = if i == 1 {
+                self.l("Отмена", "Cancel")
+            } else if n.deleting() {
+                self.l("Удалить", "Delete")
+            } else {
+                self.l("Сохранить", "Save")
+            };
+            if n.focus == i {
+                g.border(r.inset(-3), 10, t.accent, t.card)
+            }
+            g.border(r, 8, if i == 1 { t.outline } else { face }, face);
+            g.mid(
+                r,
+                label,
+                15,
+                if disabled {
+                    t.dim
+                } else if i == 1 {
+                    t.fg
+                } else {
+                    0xffffff
+                },
+            );
+        }
+    }
+}
+
+pub(super) fn blend(from: u32, to: u32, f: f32) -> u32 {
+    let channel = |n: u32| {
+        let x = ((from >> n) & 255) as f32;
+        let y = ((to >> n) & 255) as f32;
+        ((x + (y - x) * f).round() as u32) << n
+    };
+    channel(0) | channel(8) | channel(16)
+}
+pub(super) fn segments(
+    a: &App,
+    g: &Canvas,
+    d: Rect,
+    t: &Theme,
+    mark: Option<bool>,
+    keyboard: bool,
+) {
+    let width = d.w / 2;
+    g.border(d, 9, t.outline, t.field);
+    let pos = a.lang_position();
+    let part = |en: bool| rect(d.x + width * en as i32, d.y, width, d.h);
+    if let Some(en) = mark {
+        g.fill(part(en).inset(3), 7, t.hover)
+    }
+    g.fill(
+        rect(d.x + (pos * width as f32).round() as i32, d.y, width, d.h).inset(3),
+        7,
+        0x3568d6,
+    );
+    for (en, label) in [(false, "RU"), (true, "EN")] {
+        let r = part(en);
+        let active = if en { pos >= 0.5 } else { pos < 0.5 };
+        let ink = if active {
+            0xffffff
+        } else if mark == Some(en) {
+            t.fg
+        } else {
+            t.dim
+        };
+        g.label(r, label, 14, ink, active, true);
+        if keyboard && mark == Some(en) {
+            g.fill(rect(r.x + 14, r.y + r.h - 7, width - 28, 2), 1, ink)
+        }
+    }
+}
+fn action_icon(g: &Canvas, i: usize, x: i32, y: i32, ink: u32, face: u32) {
+    let line = |a, b, c, d| g.line((x + a, y + b), (x + c, y + d), 2, ink);
+    let frame = |a, b, w, h| g.border(rect(x + a, y + b, w, h), 3, ink, face);
+    match i {
+        0 => {
+            frame(-9, -9, 19, 19);
+            line(-5, 0, 5, 0);
+            line(0, -5, 0, 5)
+        }
+        1 => {
+            frame(-9, -9, 14, 14);
+            frame(-4, -4, 14, 14)
+        }
+        2 => {
+            line(-8, 8, -6, 2);
+            line(-6, 2, 5, -9);
+            line(5, -9, 9, -5);
+            line(9, -5, -2, 6);
+            line(-2, 6, -8, 8);
+            line(2, -6, 6, -2)
+        }
+        3 | 4 => {
+            let k = if i == 3 { 1 } else { -1 };
+            line(0, -9, 0, 4);
+            let end = if i == 3 { 4 } else { -9 };
+            line(-5, end - k * 5, 0, end);
+            line(0, end, 5, end - k * 5);
+            line(-9, 3, -9, 9);
+            line(-9, 9, 9, 9);
+            line(9, 9, 9, 3)
+        }
+        _ => {
+            frame(-7, -5, 15, 15);
+            line(-10, -6, 10, -6);
+            line(-3, -9, 3, -9);
+            line(-2, -2, -2, 6);
+            line(3, -2, 3, 6)
         }
     }
 }

@@ -1,4 +1,5 @@
 pub mod engine;
+pub mod games;
 pub mod keys;
 pub mod layout;
 pub mod profiles;

@@ -42,6 +42,7 @@ docs/UPDATES.md
 docs/UPDATES.ru.md
 docs/releases/3.0.1.md
 docs/releases/3.1.0.md
+docs/releases/3.2.0.md
 docs/screenshots/help-dark-ru.png
 docs/screenshots/help-light-en.png
 docs/screenshots/main-dark-ru.png
@@ -49,6 +50,7 @@ docs/screenshots/main-light-en.png
 examples/meter.rs
 rust-toolchain.toml
 src/engine.rs
+src/games.rs
 src/keys.rs
 src/layout.rs
 src/lib.rs

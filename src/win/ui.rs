@@ -24,6 +24,7 @@ pub struct Popup {
     pub search: String,
     pub visible: usize,
     pub drag: Option<i32>,
+    pub disable_delete: bool,
 }
 impl Popup {
     pub fn rebuild(&mut self) {
@@ -35,7 +36,11 @@ impl Popup {
             .filter_map(|(i, c)| c.name.to_lowercase().contains(&s).then_some(i))
             .collect();
         self.visible = self.filtered.len().clamp(1, 8);
-        self.box_.h = 52 + self.visible as i32 * 32;
+        self.box_.h = if self.list == List::Manage {
+            264
+        } else {
+            52 + self.visible as i32 * 32
+        };
         self.cursor = self
             .filtered
             .iter()
@@ -59,7 +64,19 @@ impl Popup {
             size as i32,
         )
     }
+    pub fn action(&self, i: usize) -> Rect {
+        let d = self.box_;
+        rect(
+            d.x + 7,
+            d.y + 8 + 38 * i as i32 + 10 * (i >= 3) as i32 + 10 * (i >= 5) as i32,
+            d.w - 14,
+            38,
+        )
+    }
     pub fn index(&self, x: i32, y: i32) -> Option<usize> {
+        if self.list == List::Manage {
+            return (0..6).find(|&i| (i != 5 || !self.disable_delete) && self.action(i).has(x, y));
+        }
         if !self.box_.has(x, y) || y < self.box_.y + 44 {
             return None;
         }
@@ -69,16 +86,122 @@ impl Popup {
     pub fn step(&mut self, delta: i32) {
         self.cursor = (self.cursor as i32 + delta)
             .clamp(0, self.filtered.len().saturating_sub(1) as i32) as usize;
+        if self.list == List::Manage && self.disable_delete {
+            self.cursor = self.cursor.min(4)
+        }
         self.top = self
             .top
             .min(self.cursor)
             .max((self.cursor + 1).saturating_sub(self.visible));
     }
 }
-pub struct Rename {
+pub struct ProfileDialog {
     pub p: super::Profile,
-    pub replace: bool,
-    pub select: bool,
+    pub action: usize,
+    pub focus: usize,
+    pub cursor: usize,
+    pub anchor: usize,
+    pub hover: Option<usize>,
+    pub edited: bool,
+    pub overflow: bool,
+    pub positions: std::cell::RefCell<Vec<(usize, i32)>>,
+}
+impl ProfileDialog {
+    fn new(p: super::Profile, action: usize) -> Self {
+        let cursor = p.name.len();
+        Self {
+            p,
+            action,
+            focus: (action == 5) as usize,
+            cursor,
+            anchor: 0,
+            hover: None,
+            edited: false,
+            overflow: false,
+            positions: Default::default(),
+        }
+    }
+    pub fn deleting(&self) -> bool {
+        self.action == 5
+    }
+    pub fn select_all(&mut self) {
+        if self.focus == 0 {
+            self.anchor = 0;
+            self.cursor = self.p.name.len();
+        }
+    }
+    fn move_to(&mut self, end: usize, shift: bool) {
+        self.cursor = end;
+        if !shift {
+            self.anchor = end
+        }
+    }
+    fn previous(&self) -> usize {
+        self.p.name[..self.cursor]
+            .char_indices()
+            .next_back()
+            .map_or(0, |(i, _)| i)
+    }
+    fn next(&self) -> usize {
+        self.p.name[self.cursor..]
+            .chars()
+            .next()
+            .map_or(self.cursor, |c| self.cursor + c.len_utf8())
+    }
+    pub fn insert(&mut self, value: &str) {
+        if self.focus != 0 {
+            return;
+        }
+        self.edited = true;
+        let a = self.anchor.min(self.cursor);
+        let b = self.anchor.max(self.cursor);
+        if self.p.name[..a].encode_utf16().count()
+            + value.encode_utf16().count()
+            + self.p.name[b..].encode_utf16().count()
+            > 40
+        {
+            self.overflow = true;
+            return;
+        }
+        self.overflow = false;
+        self.p.name.replace_range(a..b, value);
+        self.move_to(a + value.len(), false);
+        self.positions.borrow_mut().clear();
+    }
+    pub fn error(&self, cfg: &Config) -> Option<Issue> {
+        if self.deleting() {
+            return None;
+        }
+        if self.overflow || self.p.name.chars().any(char::is_control) {
+            return Some(Issue::Invalid);
+        }
+        let mut p = self.p.clone();
+        p.name = p.name.trim().to_string();
+        cfg.validate(&p, self.action == 2).err()
+    }
+    pub fn parts(&self, d: Rect) -> [Rect; 4] {
+        [
+            if self.deleting() {
+                Rect::default()
+            } else {
+                rect(d.x + 24, d.y + 68, d.w - 48, 44)
+            },
+            rect(d.x + d.w - 296, d.y + d.h - 64, 128, 40),
+            rect(d.x + d.w - 158, d.y + d.h - 64, 134, 40),
+            rect(d.x + d.w - 52, d.y + 12, 36, 36),
+        ]
+    }
+    fn field_hit(&mut self, x: i32, shift: bool) {
+        let pos = self
+            .positions
+            .borrow()
+            .iter()
+            .min_by_key(|(_, px)| (px - x).abs())
+            .map(|(i, _)| *i);
+        if let Some(i) = pos {
+            self.move_to(i, shift)
+        }
+    }
 }
 pub struct App {
     pub h: HWND,
@@ -98,7 +221,7 @@ pub struct App {
     pub startup: bool,
     pub processes: Vec<processes::Process>,
     pub popup: Option<Popup>,
-    pub rename: Option<Rename>,
+    pub profile_dialog: Option<ProfileDialog>,
     pub interval: Option<(usize, String)>,
     pub notice: String,
     pub info: Option<help::Panel>,
@@ -112,6 +235,8 @@ pub struct App {
     pub restoremsg: u32,
     pub suspended: bool,
     pub high: u16,
+    pub tip: Option<(Rect, &'static str, Option<std::time::Instant>)>,
+    pub slide: Option<(std::time::Instant, f32)>,
 }
 impl App {
     pub fn l<'a>(&self, ru: &'a str, en: &'a str) -> &'a str {
@@ -148,7 +273,10 @@ impl App {
     }
     pub fn available(&self, c: Control) -> bool {
         if self.running {
-            return matches!(c, Start | Setting(3) | Info);
+            return matches!(
+                c,
+                Start | Setting(3) | Info | Minimize | Maximize | Close | Theme | Lang(_)
+            );
         }
         match c {
             Interval(i) => !self.cfg.active().rows[i].hold,
@@ -177,7 +305,7 @@ impl App {
         self.damage(self.layout.footer())
     }
     pub fn hint(&self) -> &str {
-        if self.info.is_some() || self.popup.is_some() || self.rename.is_some() {
+        if self.info.is_some() || self.popup.is_some() || self.profile_dialog.is_some() {
             return "";
         }
         if !self.notice.is_empty() {
@@ -197,7 +325,13 @@ impl App {
         }
     }
     pub fn leave(&mut self) {
+        self.cancel_tip();
         self.track_leave = false;
+        if let Some(dialog) = &mut self.profile_dialog
+            && dialog.hover.take().is_some()
+        {
+            self.damage(self.modal())
+        }
         if let Some(c) = self.hover.take() {
             self.damage_control(c);
             if !self.keyboard {
@@ -263,6 +397,13 @@ impl App {
     }
     pub fn apply_theme(&self) {
         unsafe {
+            let margins = windows_sys::Win32::UI::Controls::MARGINS {
+                cxLeftWidth: 1,
+                cxRightWidth: 1,
+                cyTopHeight: 1,
+                cyBottomHeight: 1,
+            };
+            DwmExtendFrameIntoClientArea(self.h, &margins);
             let flag = self.cfg.dark as i32;
             if DwmSetWindowAttribute(self.h, 20, (&flag as *const i32).cast(), 4) < 0 {
                 DwmSetWindowAttribute(self.h, 19, (&flag as *const i32).cast(), 4);
@@ -285,13 +426,14 @@ impl App {
         }
     }
     pub fn hide(&mut self) {
+        self.cancel_tip();
         if self.tray.update(self.h, self.state, self.cfg.en) {
             self.close_popup();
             self.commit_interval();
             self.flush();
             self.hidden = true;
             self.end_help();
-            self.rename = None;
+            self.profile_dialog = None;
             self.canvas = None;
             self.hover = None;
             self.down = None;
@@ -303,7 +445,7 @@ impl App {
     }
     pub fn restore(&mut self) {
         self.hidden = false;
-        self.tray.remove(self.h);
+        self.tray.dismiss();
         unsafe {
             ShowWindow(
                 self.h,
@@ -319,6 +461,7 @@ impl App {
         self.redraw();
     }
     pub fn resize(&mut self) {
+        self.cancel_tip();
         unsafe {
             let mut r = zeroed();
             if GetClientRect(self.h, &mut r) == 0 || r.right < 1 || r.bottom < 1 {
@@ -373,7 +516,7 @@ impl App {
             return;
         }
         if self.suspended
-            || self.rename.is_some()
+            || self.profile_dialog.is_some()
             || self.popup.is_some()
             || self.info.is_some() && !self.running
         {
@@ -410,10 +553,7 @@ impl App {
         self.sync_tray();
     }
     pub fn sync_tray(&mut self) {
-        if self.hidden {
-            self.tray.update(self.h, self.state, self.cfg.en);
-            self.tray.repaint();
-        }
+        self.tray.update(self.h, self.state, self.cfg.en);
     }
     pub fn rebind(&mut self) {
         self.hot.set(self.h, self.cfg.active().hot);
@@ -448,6 +588,7 @@ impl App {
         self.redraw()
     }
     pub fn click(&mut self, c: Control) {
+        self.cancel_tip();
         if !self.available(c) {
             return;
         }
@@ -474,12 +615,27 @@ impl App {
             }
             Start => self.toggle(),
             Setting(i) => self.option_click(i),
-            Theme | Lang => {
+            Minimize | Maximize | Close => unsafe {
+                let cmd = match c {
+                    Minimize => SC_MINIMIZE,
+                    Close => SC_CLOSE,
+                    _ if IsZoomed(self.h) != 0 => SC_RESTORE,
+                    _ => SC_MAXIMIZE,
+                };
+                PostMessageW(self.h, WM_SYSCOMMAND, cmd as usize, 0);
+            },
+            Theme | Lang(_) => {
                 if c == Theme {
                     self.cfg.dark = !self.cfg.dark;
                     self.apply_theme();
-                } else {
-                    self.cfg.en = !self.cfg.en;
+                } else if let Lang(en) = c {
+                    if self.cfg.en == en {
+                        return;
+                    }
+                    let from = self.lang_position();
+                    self.cfg.en = en;
+                    self.slide = (animations() && unsafe { SetTimer(self.h, 11, 15, None) != 0 })
+                        .then(|| (std::time::Instant::now(), from));
                     self.notice.clear();
                 }
                 self.changed();
@@ -532,20 +688,18 @@ impl App {
             Manage => {
                 for (i, n) in [
                     self.l("Создать профиль", "New profile"),
-                    self.l("Дублировать", "Duplicate"),
+                    self.l("Дублировать профиль", "Duplicate profile"),
                     self.l("Переименовать", "Rename"),
-                    self.l("Импортировать…", "Import…"),
-                    self.l("Экспортировать…", "Export…"),
+                    self.l("Импортировать из файла…", "Import from file…"),
+                    self.l("Экспортировать в файл…", "Export to file…"),
                     self.l("Удалить профиль", "Delete profile"),
                 ]
                 .iter()
                 .enumerate()
                 {
-                    if i != 5 || self.cfg.current != 0 {
-                        add(i, n)
-                    }
+                    add(i, n)
                 }
-                (List::Manage, usize::MAX, 240)
+                (List::Manage, usize::MAX, 278)
             }
             Process | Refresh => {
                 self.processes = processes::list();
@@ -588,6 +742,7 @@ impl App {
             search: String::new(),
             visible,
             drag: None,
+            disable_delete: !self.cfg.can_delete(),
         };
         popup.rebuild();
         self.popup = Some(popup);
@@ -623,20 +778,12 @@ impl App {
                     }
                     p.name += self.l(" копия", " copy");
                 }
-                self.rename = Some(Rename {
-                    p,
-                    replace: n == 2,
-                    select: true,
-                })
+                self.profile_dialog = Some(ProfileDialog::new(p, n))
             }
             3 => {
                 if let Some(path) = files::choose(self.h, false) {
                     if let Some(p) = files::import(path) {
-                        self.rename = Some(Rename {
-                            p,
-                            replace: false,
-                            select: true,
-                        });
+                        self.profile_dialog = Some(ProfileDialog::new(p, n));
                     } else {
                         self.warning(
                             "Повреждённый или неизвестный файл",
@@ -652,25 +799,7 @@ impl App {
                     self.warning("Ошибка экспорта", "Export failed")
                 }
             }
-            5 if self.cfg.current != 0 => unsafe {
-                let q = format!(
-                    "{} «{}»?",
-                    self.l("Удалить профиль", "Delete profile"),
-                    p.name
-                );
-                if MessageBoxW(
-                    self.h,
-                    wide(&q).as_ptr(),
-                    wide("HecLoop").as_ptr(),
-                    MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
-                ) == IDYES
-                {
-                    self.transaction(|c| {
-                        c.delete();
-                        Ok(())
-                    });
-                }
-            },
+            5 if self.cfg.can_delete() => self.profile_dialog = Some(ProfileDialog::new(p, n)),
             _ => {}
         }
     }
@@ -683,6 +812,11 @@ impl App {
             return;
         };
         let id = menu.all[index].id;
+        if menu.list == List::Manage && id == 5 && menu.disable_delete {
+            self.popup = Some(menu);
+            return;
+        }
+        self.hover = None;
         match menu.list {
             List::Actions(row) => {
                 self.cfg.edit().rows[row].key = id;
@@ -728,20 +862,86 @@ impl App {
 impl App {
     pub fn modal(&self) -> Rect {
         rect(
-            (self.layout.w - 460) / 2,
-            (self.layout.h - 220) / 2,
-            460,
-            220,
+            (self.layout.w - 508) / 2,
+            (self.layout.h - 232) / 2,
+            508,
+            232,
         )
     }
-    pub fn save_name(&mut self) {
-        if let Some(mut rename) = self.rename.take() {
-            rename.p.name = rename.p.name.trim().to_string();
-            if !self.transaction(|c| c.put(rename.p.clone(), rename.replace)) {
-                self.rename = Some(rename);
+    fn dialog_action(&mut self, button: usize) {
+        if button == 1 || button == 3 {
+            self.profile_dialog = None;
+        } else if button == 2 {
+            let Some(mut dialog) = self.profile_dialog.take() else {
+                return;
+            };
+            if dialog.deleting() {
+                if !self.transaction(|c| {
+                    c.delete();
+                    Ok(())
+                }) {
+                    self.profile_dialog = Some(dialog)
+                }
+            } else if dialog.error(&self.cfg).is_some() {
+                dialog.edited = true;
+                dialog.focus = 0;
+                self.profile_dialog = Some(dialog);
+            } else {
+                dialog.p.name = dialog.p.name.trim().to_string();
+                if !self.transaction(|c| c.put(dialog.p.clone(), dialog.action == 2)) {
+                    dialog.move_to(dialog.p.name.len(), false);
+                    dialog.positions.borrow_mut().clear();
+                    self.profile_dialog = Some(dialog)
+                }
             }
-            self.redraw();
         }
+        self.redraw()
+    }
+    fn dialog_key(&mut self, key: u16) {
+        let Some(n) = &mut self.profile_dialog else {
+            return;
+        };
+        let shift = unsafe { GetKeyState(VK_SHIFT as i32) < 0 };
+        let first = usize::from(n.deleting());
+        match key {
+            VK_ESCAPE => return self.dialog_action(1),
+            VK_RETURN | VK_SPACE if n.focus != 0 || key == VK_RETURN => {
+                let id = if n.focus == 0 { 2 } else { n.focus };
+                return self.dialog_action(id);
+            }
+            VK_TAB => {
+                let len = 3 - first;
+                n.focus = first + (n.focus - first + if shift { len - 1 } else { 1 }) % len;
+            }
+            VK_LEFT | VK_RIGHT if n.focus != 0 => n.focus = 3 - n.focus,
+            _ if n.focus != 0 => return,
+            VK_HOME => n.move_to(0, shift),
+            VK_END => n.move_to(n.p.name.len(), shift),
+            VK_LEFT => n.move_to(
+                if !shift && n.cursor != n.anchor {
+                    n.cursor.min(n.anchor)
+                } else {
+                    n.previous()
+                },
+                shift,
+            ),
+            VK_RIGHT => n.move_to(
+                if !shift && n.cursor != n.anchor {
+                    n.cursor.max(n.anchor)
+                } else {
+                    n.next()
+                },
+                shift,
+            ),
+            VK_DELETE => {
+                if n.cursor == n.anchor {
+                    n.anchor = n.next()
+                }
+                n.insert("")
+            }
+            _ => return,
+        }
+        self.damage(self.modal())
     }
     pub fn point(&self, l: LPARAM) -> (i32, i32) {
         let s = self.layout.scale;
@@ -755,7 +955,17 @@ impl App {
             self.help_motion(x, y);
             return;
         }
-        if self.rename.is_some() {
+        let d = self.modal();
+        if let Some(n) = &mut self.profile_dialog {
+            let hover = n.parts(d).iter().position(|r| r.has(x, y));
+            let old = n.cursor;
+            if n.focus == 0 && unsafe { GetCapture() } == self.h {
+                n.field_hit(x, true);
+            }
+            if hover != n.hover || old != n.cursor {
+                n.hover = hover;
+                self.damage(d)
+            }
             return;
         }
         if let Some(p) = self.popup.as_mut() {
@@ -787,6 +997,7 @@ impl App {
                 self.damage_control(c)
             }
             self.hover = hover;
+            self.schedule_tip(hover);
             self.keyboard = false;
             self.clear_notice();
             if let Some(c) = hover {
@@ -796,6 +1007,7 @@ impl App {
         }
     }
     pub fn press(&mut self, x: i32, y: i32) {
+        self.cancel_tip();
         if self.info.is_some() {
             self.help_press(x, y);
             return;
@@ -803,14 +1015,18 @@ impl App {
         self.keyboard = false;
         self.clear_notice();
         self.foot();
-        if self.rename.is_some() {
-            let d = self.modal();
-            if y > d.y + 144 && d.has(x, y) {
-                if x > d.x + 300 {
-                    self.save_name()
-                } else if x > d.x + 165 {
-                    self.rename = None;
-                    self.redraw()
+        let d = self.modal();
+        if let Some(n) = &mut self.profile_dialog {
+            if let Some(i) = n.parts(d).iter().position(|r| r.has(x, y)) {
+                if i == 0 {
+                    n.focus = 0;
+                    unsafe {
+                        SetCapture(self.h);
+                    }
+                    n.field_hit(x, unsafe { GetKeyState(VK_SHIFT as i32) < 0 });
+                    self.damage(d)
+                } else {
+                    self.dialog_action(i)
                 }
             }
             return;
@@ -837,6 +1053,7 @@ impl App {
         }
         self.commit_interval();
         self.motion(x, y);
+        self.cancel_tip();
         let c = self.layout.hit(x, y).filter(|c| self.available(*c));
         if let Some(old) = self.focus {
             self.damage_control(old)
@@ -883,20 +1100,25 @@ impl App {
         if ch.is_control() && ch != '\x08' {
             return;
         }
-        if let Some(n) = self.rename.as_mut() {
-            if n.select {
-                n.p.name.clear();
-                n.select = false
+        if let Some(n) = self.profile_dialog.as_mut() {
+            if n.focus != 0 {
+                return;
             }
             if ch == '\x08' {
-                n.p.name.pop();
-            } else if n.p.name.encode_utf16().count() + ch.len_utf16() <= 40 {
-                n.p.name.push(ch)
+                if n.anchor == n.cursor {
+                    n.anchor = n.previous()
+                }
+                n.insert("");
+            } else {
+                n.insert(ch.encode_utf8(&mut [0; 4]))
             }
             self.damage(self.modal());
             return;
         }
         if let Some(p) = self.popup.as_mut() {
+            if p.list == List::Manage {
+                return;
+            }
             if ch == '\x08' {
                 p.search.pop();
             } else if p.search.len() < 64 {
@@ -929,6 +1151,7 @@ impl App {
         }
     }
     pub fn key(&mut self, key: u16) {
+        self.cancel_tip();
         if self.info.is_some() {
             self.help_key(key);
             return;
@@ -943,20 +1166,8 @@ impl App {
             }
             self.foot();
         }
-        if self.rename.is_some() {
-            match key {
-                VK_RETURN => self.save_name(),
-                VK_ESCAPE => {
-                    self.rename = None;
-                    self.redraw()
-                }
-                VK_DELETE => {
-                    self.rename.as_mut().unwrap().p.name.clear();
-                    self.redraw()
-                }
-                _ => {}
-            }
-            return;
+        if self.profile_dialog.is_some() {
+            return self.dialog_key(key);
         }
         if let Some(p) = self.popup.as_mut() {
             match key {
@@ -1035,7 +1246,9 @@ impl App {
         if let Some(c) = self.focus
             && self.available(c)
         {
-            if let Interval(i) = c {
+            if matches!(c, Lang(_)) && matches!(key, VK_LEFT | VK_RIGHT) {
+                self.click(Lang(key == VK_RIGHT));
+            } else if let Interval(i) = c {
                 match key {
                     VK_UP | VK_DOWN => {
                         self.commit_interval();
@@ -1059,4 +1272,224 @@ impl App {
             }
         }
     }
+}
+
+pub(super) fn animations() -> bool {
+    let mut enabled = 0i32;
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            (&mut enabled as *mut i32).cast(),
+            0,
+        ) != 0
+            && enabled != 0
+    }
+}
+impl App {
+    pub fn hit_frame(&self, l: LPARAM) -> u32 {
+        let mut p = POINT {
+            x: l as i16 as i32,
+            y: (l >> 16) as i16 as i32,
+        };
+        unsafe {
+            if ScreenToClient(self.h, &mut p) == 0 {
+                return HTCLIENT;
+            }
+            let s = self.layout.scale;
+            let (x, y) = (
+                (p.x as f32 / s).floor() as i32,
+                (p.y as f32 / s).floor() as i32,
+            );
+            if IsZoomed(self.h) == 0 {
+                let (right, bottom) = (self.layout.w - x - 1, self.layout.h - y - 1);
+                if x.min(y).min(right).min(bottom) < 6 {
+                    return match (x < 14, right < 14, y < 14, bottom < 14) {
+                        (true, _, true, _) => HTTOPLEFT,
+                        (_, true, true, _) => HTTOPRIGHT,
+                        (true, _, _, true) => HTBOTTOMLEFT,
+                        (_, true, _, true) => HTBOTTOMRIGHT,
+                        (true, _, _, _) => HTLEFT,
+                        (_, true, _, _) => HTRIGHT,
+                        (_, _, true, _) => HTTOP,
+                        _ => HTBOTTOM,
+                    };
+                }
+            }
+            if self.info.is_some() || self.profile_dialog.is_some() || self.popup.is_some() {
+                return HTCLIENT;
+            }
+            match self.layout.hit(x, y) {
+                Some(Maximize) => HTMAXBUTTON,
+                None if y < 72 => HTCAPTION,
+                _ => HTCLIENT,
+            }
+        }
+    }
+    pub fn lang_position(&self) -> f32 {
+        let end = self.cfg.en as u8 as f32;
+        let Some((time, from)) = self.slide else {
+            return end;
+        };
+        let progress = (time.elapsed().as_secs_f32() / 0.15).min(1.);
+        from + (end - from) * progress * progress * (3. - 2. * progress)
+    }
+    pub fn cancel_tip(&mut self) {
+        if let Some((area, _, started)) = self.tip.take() {
+            unsafe {
+                KillTimer(self.h, 10);
+            }
+            if started.is_some() {
+                self.damage(area)
+            }
+        }
+    }
+    fn schedule_tip(&mut self, hover: Option<Control>) {
+        self.cancel_tip();
+        let Some(c) = hover else { return };
+        if self.down.is_some() || self.tray.open() || !self.available(c) {
+            return;
+        }
+        let label = match c {
+            Profile => self.l("Выбрать профиль", "Select profile"),
+            Manage => self.l("Управление профилями", "Manage profiles"),
+            Theme => self.l("Сменить тему", "Switch theme"),
+            Lang(false) => "Русский",
+            Lang(true) => "English",
+            Info => self.l("Справка · F1", "Help · F1"),
+            Refresh => self.l("Обновить список окон", "Refresh window list"),
+            _ => return,
+        };
+        let r = self.layout.at(c);
+        let width = label.chars().count() as i32 * 8 + 26;
+        let mut area = rect(r.x + (r.w - width) / 2, r.y + r.h + 8, width, 30);
+        unsafe {
+            let mut origin = POINT { x: 0, y: 0 };
+            let mut cursor = origin;
+            let mut mi: MONITORINFO = zeroed();
+            mi.cbSize = size_of::<MONITORINFO>() as u32;
+            let s = self.layout.scale;
+            let mut low = 6;
+            let mut high = self.layout.w - width - 6;
+            if ClientToScreen(self.h, &mut origin) != 0
+                && GetCursorPos(&mut cursor) != 0
+                && GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), &mut mi) != 0
+            {
+                let units = |v: i32| (v as f32 / s) as i32;
+                low = low.max(units(mi.rcWork.left - origin.x) + 6);
+                high = high.min(units(mi.rcWork.right - origin.x) - width - 6);
+                if area.y + area.h > units(mi.rcWork.bottom - origin.y) - 4 {
+                    area.y = r.y - area.h - 8
+                }
+                if area.y < units(mi.rcWork.top - origin.y) || area.y < 0 {
+                    return;
+                }
+            }
+            if low > high {
+                return;
+            }
+            area.x = area.x.clamp(low, high);
+            if SetTimer(self.h, 10, 400, None) != 0 {
+                self.tip = Some((area, label, None))
+            }
+        }
+    }
+    pub fn tick_header(&mut self, id: usize) {
+        unsafe {
+            if id == 11 {
+                if self
+                    .slide
+                    .is_none_or(|(t, _)| t.elapsed().as_millis() >= 150)
+                {
+                    KillTimer(self.h, id);
+                    self.slide = None;
+                }
+                self.damage_control(Lang(false));
+                self.damage_control(Lang(true));
+                self.tray.repaint();
+            } else if let Some((r, _, start)) = &mut self.tip {
+                if start.is_none() {
+                    KillTimer(self.h, id);
+                    *start = Some(std::time::Instant::now());
+                    if !animations() || SetTimer(self.h, id, 15, None) == 0 {
+                        *start =
+                            Some(std::time::Instant::now() - std::time::Duration::from_millis(150));
+                    }
+                }
+                if start.is_some_and(|t| t.elapsed().as_millis() >= 125) {
+                    KillTimer(self.h, id);
+                }
+                let area = *r;
+                self.damage(area)
+            }
+        }
+    }
+}
+
+#[test]
+fn profile_editor_tracks_unicode_selection_and_validation() {
+    let cfg = Config::default();
+    let mut edit = ProfileDialog::new(super::Profile::new(""), 0);
+    assert_eq!(edit.error(&cfg), Some(Issue::Invalid));
+    edit.insert("  ");
+    assert_eq!(edit.error(&cfg), Some(Issue::Invalid));
+    edit.select_all();
+    edit.insert(" general ");
+    assert_eq!(edit.error(&cfg), Some(Issue::Duplicate));
+    edit.select_all();
+    edit.insert("Ж🎯A");
+    edit.move_to(edit.previous(), false);
+    edit.move_to(edit.previous(), true);
+    edit.insert("Z");
+    assert_eq!(edit.p.name, "ЖZA");
+    assert_eq!(edit.error(&cfg), None);
+    edit.select_all();
+    edit.insert(&"🎯".repeat(20));
+    assert_eq!(edit.error(&cfg), None);
+    edit.insert("x");
+    assert!(edit.overflow);
+    assert_eq!(edit.error(&cfg), Some(Issue::Invalid));
+    edit.select_all();
+    edit.insert("Valid");
+    assert_eq!(edit.error(&cfg), None);
+    assert_eq!(
+        ProfileDialog::new(cfg.active().clone(), 2).error(&cfg),
+        None
+    );
+    let delete = ProfileDialog::new(cfg.active().clone(), 5);
+    assert_eq!(delete.focus, 1);
+    assert!(delete.deleting());
+}
+#[test]
+fn management_separators_and_disabled_delete_are_not_targets() {
+    let mut menu = Popup {
+        list: List::Manage,
+        box_: rect(0, 0, 278, 0),
+        all: (0..6)
+            .map(|id| Choice {
+                id,
+                name: String::new(),
+            })
+            .collect(),
+        filtered: Vec::new(),
+        cursor: 0,
+        selected: usize::MAX,
+        search: String::new(),
+        top: 0,
+        visible: 0,
+        drag: None,
+        disable_delete: true,
+    };
+    menu.rebuild();
+    menu.step(100);
+    assert_eq!(menu.cursor, 4);
+    for index in [3, 5] {
+        assert!(menu.index(30, menu.action(index).y - 4).is_none())
+    }
+    let point = menu.action(5).y + 4;
+    assert!(menu.index(30, point).is_none());
+    menu.disable_delete = false;
+    menu.step(1);
+    assert_eq!(menu.cursor, 5);
+    assert_eq!(menu.index(30, point), Some(5))
 }

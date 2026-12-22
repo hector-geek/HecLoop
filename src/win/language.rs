@@ -80,9 +80,25 @@ pub fn tip(c: Control, en: bool) -> &'static str {
             "Меняет светлое и тёмное оформление окна и меню трея.",
             "Switches the window and tray menu between light and dark themes.",
         ],
-        Lang => [
-            "Переключает интерфейс на английский язык.",
+        Lang(false) => [
+            "Устанавливает русский язык интерфейса.",
             "Switches the interface to Russian.",
+        ],
+        Lang(true) => [
+            "Устанавливает английский язык интерфейса.",
+            "Switches the interface to English.",
+        ],
+        Minimize => [
+            "Скрывает окно в системном трее.",
+            "Hides the window in the system tray.",
+        ],
+        Maximize => [
+            "Разворачивает окно или возвращает прежний размер.",
+            "Maximizes or restores the window.",
+        ],
+        Close => [
+            "Останавливает нажатия и закрывает HecLoop.",
+            "Stops input and exits HecLoop.",
         ],
         Info => [
             "Объясняет настройки и позволяет скопировать диагностику сеанса.",

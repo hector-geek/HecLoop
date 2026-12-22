@@ -33,7 +33,10 @@ pub enum Control {
     Profile,
     Manage,
     Theme,
-    Lang,
+    Lang(bool),
+    Minimize,
+    Maximize,
+    Close,
     On(usize),
     Key(usize),
     Interval(usize),
@@ -79,19 +82,18 @@ impl Layout {
         let compact = (768 - ch).clamp(0, 68);
         let k = compact * 3 / 5;
         let j = compact / 4;
-        let mut items = vec![(
-            Profile,
-            rect(x + 250, y + 22, (cw - 610).clamp(212, 350), 40),
-        )];
-        items.push((
-            Manage,
-            rect(items[0].1.x + items[0].1.w + 8, y + 22, 40, 40),
-        ));
-        items.extend([
-            (Theme, rect(end - 148, y + 22, 44, 40)),
-            (Lang, rect(end - 96, y + 22, 52, 40)),
-            (Info, rect(end - 36, y + 22, 36, 40)),
-        ]);
+        let profile = rect(205, 16, (w - 729).clamp(216, 350), 40);
+        let mut items = vec![
+            (Profile, profile),
+            (Manage, rect(profile.x + profile.w + 8, 16, 40, 40)),
+            (Theme, rect(w - 384, 16, 42, 40)),
+            (Lang(false), rect(w - 334, 16, 50, 40)),
+            (Lang(true), rect(w - 284, 16, 50, 40)),
+            (Info, rect(w - 226, 16, 42, 40)),
+            (Minimize, rect(w - 154, 15, 48, 42)),
+            (Maximize, rect(w - 106, 15, 48, 42)),
+            (Close, rect(w - 58, 15, 48, 42)),
+        ];
         for i in 0..10 {
             let a = left.y + 86 + i as i32 * step + (step - 34) / 2;
             let d = x + left.w;
@@ -169,9 +171,9 @@ impl Layout {
     pub fn footer(&self) -> Rect {
         rect(
             self.left.x,
-            self.left.y + self.left.h + 10,
+            self.left.y + self.left.h + 8,
             self.right.x + self.right.w - self.left.x,
-            32,
+            38,
         )
     }
     pub fn help(&self) -> Rect {

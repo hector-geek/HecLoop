@@ -99,7 +99,7 @@ impl Config {
     pub fn edit(&mut self) -> &mut Profile {
         self.profiles[self.current].as_mut().unwrap()
     }
-    pub fn put(&mut self, profile: Profile, rename: bool) -> Result<(), Issue> {
+    pub fn validate(&self, profile: &Profile, rename: bool) -> Result<usize, Issue> {
         if !profile.valid() {
             return Err(Issue::Invalid);
         }
@@ -118,15 +118,30 @@ impl Config {
                 .position(Option::is_none)
                 .ok_or(Issue::Full)?
         };
+        Ok(i)
+    }
+    pub fn put(&mut self, profile: Profile, rename: bool) -> Result<(), Issue> {
+        let i = self.validate(&profile, rename)?;
         self.profiles[i] = Some(profile);
         self.current = i;
         Ok(())
     }
+    pub fn can_delete(&self) -> bool {
+        self.profiles.iter().flatten().nth(1).is_some()
+    }
     pub fn delete(&mut self) {
-        if self.current != 0 {
-            self.profiles[self.current] = None;
-            self.current = 0;
+        if !self.can_delete() {
+            return;
         }
+        if self.current == 0 {
+            // Slot zero is mandatory in the existing registry encoding.
+            if let Some(i) = (1..SLOTS).find(|&i| self.profiles[i].is_some()) {
+                self.profiles[0] = self.profiles[i].take();
+            }
+        } else {
+            self.profiles[self.current] = None;
+        }
+        self.current = 0;
     }
     pub fn encode(&self) -> Vec<u8> {
         let mut out = b"TKC3\x02\0\0\0".to_vec();

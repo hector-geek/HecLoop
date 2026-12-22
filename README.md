@@ -1,6 +1,6 @@
 <img src="assets/HecLoop.png" width="84" alt="HecLoop">
 
-# HecLoop 3.1.0
+# HecLoop 3.2.0
 
 [English](README.md) | [Русский](README.ru.md)
 
@@ -35,6 +35,12 @@ On a clean install, **General** and new blank profiles start with **Work everywh
 The row indicator shows its behavior: gray means disabled, green means repeat, and blue means hold. A held key is released when clicking stops or the target is lost. The mouse wheel cannot be held.
 
 ## Profiles and user data
+
+Open **•••** beside the profile to create, duplicate, rename, import, export or delete a profile. Names must be unique and fit the 40-unit UTF-16 limit. Deletion requires confirmation. Esc cancels it. At least one profile must remain.
+
+Drag the empty part of the title bar to move the window. Minimize hides it in the tray. The icon stays registered even when the window is open. Windows may put it in the overflow menu. Use **RU | EN** in either location. Hover over a control for details.
+
+Game detection includes DevilutionX and checks shared Steam, Epic and regional Path of Exile executable names. Ambiguous files need additional version information. If a game stays undetected, pick its window manually. See [limitations](docs/LIMITATIONS.md).
 
 Profiles are stored under the current user's Windows registry settings. Profile import and export use `.tkc` files. Keep an exported copy of important profiles before moving or reinstalling the application.
 

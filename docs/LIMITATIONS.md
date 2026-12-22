@@ -2,7 +2,7 @@
 
 [English](LIMITATIONS.md) | [Русский](LIMITATIONS.ru.md)
 
-- Game detection relies on process names. Renamed clients may be missed, and an unrelated program with the same executable name may match. Check the foreground window before starting. The two Path of Exile titles can share one executable name.
+- Detection uses executable names and file details. These hints cannot authenticate a program. An unrelated program with the same name may match. Renamed clients without accessible local metadata may be missed. Check the foreground window. Both Path of Exile titles can share one executable name.
 - Timing depends on Windows scheduling and system load. An interval of 1 ms can be configured, but the application cannot guarantee an input event every millisecond.
 - A manual target stores the executable name. When multiple instances use the same name, the active matching window may be selected. Focus can change between target validation and input delivery.
 - Windows may reject `SendInput`, including when the target application runs with higher privileges. The clicker attempts to release held inputs on stop or target loss, but cannot guarantee release after a crash or a system-wide input block.

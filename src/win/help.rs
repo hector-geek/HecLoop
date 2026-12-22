@@ -840,8 +840,8 @@ impl App {
             (
                 l("Системный трей", "System tray"),
                 l(
-                    "Правый клик — статус, профиль, цель и запуск.",
-                    "Right-click for status, profile, target and hotkey.",
+                    "Значок всегда в трее. Правый клик — меню.",
+                    "The icon stays in the tray. Right-click for controls.",
                 ),
                 if all {
                     l(

@@ -4,6 +4,13 @@
 
 ## English
 
+### 3.2.0
+
+- Kept the tray icon registered across window states and added synchronized RU and EN switches.
+- Combined the title bar and toolbar, added delayed tooltips and redesigned the hover hint.
+- Grouped profile actions, added name validation and a themed deletion dialog, and protected the last profile.
+- Expanded Diablo and Path of Exile image matching and moved version resource checks off the input thread.
+
 ### 3.1.0
 
 - Renamed TenKeyClicker to HecLoop and updated Windows resources and tray status icons.
@@ -31,6 +38,13 @@
 - Rebuilt the interface with Win32, Direct2D, and DirectWrite.
 
 ## Русский
+
+### 3.2.0
+
+- Значок трея сохраняется при любом состоянии окна. Переключатели RU и EN синхронизированы.
+- Заголовок и шапка объединены. Добавлены всплывающие подсказки с задержкой и обновлена нижняя подсказка.
+- Действия с профилями сгруппированы. Добавлены проверка имени и подтверждение удаления в теме приложения. Последний профиль защищён от удаления.
+- Расширено распознавание Diablo и Path of Exile. Проверка сведений о версии перенесена из потока ввода.
 
 ### 3.1.0
 

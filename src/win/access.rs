@@ -111,7 +111,17 @@ impl App {
                 STATE_SYSTEM_SELECTED,
             ));
         }
-        if self.rename.is_some() {
+        if let Some(dialog) = &self.profile_dialog {
+            if dialog.focus == 1 {
+                return Some(Focus::button(l("Отмена", "Cancel")));
+            }
+            if dialog.focus == 2 {
+                return Some(Focus::button(if dialog.deleting() {
+                    l("Удалить", "Delete")
+                } else {
+                    l("Сохранить", "Save")
+                }));
+            }
             return Some(Focus(
                 l("Имя профиля", "Profile name").into(),
                 ROLE_SYSTEM_TEXT,
