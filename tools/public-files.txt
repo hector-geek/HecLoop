@@ -9,6 +9,8 @@ Cargo.toml
 LICENSE
 README.md
 README.ru.md
+SECURITY.md
+SECURITY.ru.md
 app.manifest
 app.rc
 assets/HecLoop.ico

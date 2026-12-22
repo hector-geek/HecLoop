@@ -68,7 +68,7 @@ __pycache__/
 *.py[cod]
 .venv/
 
-# Private development context and original task material
+# Local configuration, reports and temporary files
 /AGENTS.md
 /CONTEXT.md
 /requirements/

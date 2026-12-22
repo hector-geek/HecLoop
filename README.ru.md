@@ -73,6 +73,7 @@ Get-FileHash .\dist\HecLoop.exe -Algorithm SHA256
 - [Стабильные выпуски](docs/RELEASES.ru.md) · [Stable releases](docs/RELEASES.md)
 - [Выпуски и обновления](docs/UPDATES.ru.md) · [Release and update policy](docs/UPDATES.md)
 - [Указатель документации](docs/INDEX.ru.md) · [Documentation index](docs/INDEX.md)
+- [Безопасность](SECURITY.ru.md) · [Security](SECURITY.md)
 - [Лицензия MIT](LICENSE)
 
 Для стабильного выпуска нужны проверки Windows и подтверждение владельцем версии, коммита и хеша EXE. HecLoop проверяет подпись Ed25519 манифеста обновления и сверяет с ним загруженный файл. Для ручной проверки выберите **F1 → Проверить обновления**. Автообновление при следующем запуске по умолчанию выключено.

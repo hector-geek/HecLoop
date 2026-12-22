@@ -64,6 +64,7 @@ def check() -> None:
     public_preflight.validate()
 
     for path in [ROOT / "README.md", ROOT / "README.ru.md", *[ROOT / f for _, _, a, b in DOCS for f in (a, b)],
+                 ROOT / "SECURITY.md", ROOT / "SECURITY.ru.md",
                  ROOT / "CHANGELOG.md", ROOT / "docs/INDEX.md", ROOT / "docs/INDEX.ru.md",
                  NOTES]:
         local_links(path)

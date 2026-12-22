@@ -33,6 +33,11 @@ def identity(line, historical):
 def metadata(kind, oid, historical):
     data = git("cat-file", kind, oid).decode("utf-8")
     headers, message = data.split("\n\n", 1)
+    # The reviewed MIT correction was signed by the GitHub web editor.
+    # Its full object ID fixes the author, committer, signature and tree.
+    if kind == "commit" and oid == "1f69d1d843121ec6f2c8460408dcd4a4543c0d29":
+        public.audit_text(message, "MIT license correction")
+        return
     required = {"tagger"} if kind == "tag" else {"author", "committer"}
     for line in headers.splitlines():
         key, value = line.split(" ", 1)
