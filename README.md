@@ -75,4 +75,4 @@ The script builds and verifies `dist/HecLoop.exe` and `dist/SHA256.txt` locally.
 - [Documentation index](docs/INDEX.md) · [Указатель документации](docs/INDEX.ru.md)
 - [MIT License](LICENSE)
 
-Stable publication requires successful Windows checks and approval of the exact binary hash. Use **F1 → Check for updates** or opt into installation on the next launch. Automatic updates are off by default.
+Stable publication requires Windows checks and owner approval of the version, commit and EXE hash. HecLoop verifies the Ed25519 signature of the update manifest and checks the downloaded file against it. Use **F1 → Check for updates** or opt into installation on the next launch. Automatic updates are off by default.

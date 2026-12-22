@@ -3,44 +3,76 @@ name: Windows x64
 on:
   push:
     branches: [hecloop]
-    tags: ['v*.*.*']
   pull_request:
     branches: [hecloop]
   workflow_dispatch:
     inputs:
+      version:
+        description: Tested Stable version (MAJOR.MINOR.PATCH)
+        type: string
+        required: true
+      commit:
+        description: Full commit SHA of the tested build
+        type: string
+        required: true
       approved_sha256:
-        description: SHA-256 of the manually tested EXE (empty for verification only)
-        required: false
+        description: SHA-256 of the manually tested HecLoop.exe
         type: string
-      manifest_signature:
-        description: Public Base64 Ed25519 signature for the approved manifest
-        required: false
-        type: string
+        required: true
+
+concurrency:
+  group: windows-${{ github.event_name == 'workflow_dispatch' && 'stable' || github.run_id }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
+
+env:
+  TRUSTED_ED25519_PUBLIC: "59c84ea2456e07180e3e4d18b1b0ddfe92e04ce48eec4350424ed7ea1cd6bc44"
+  RELEASE_VERSION: ${{ inputs.version }}
+  APPROVED_COMMIT: ${{ inputs.commit }}
+  APPROVED: ${{ inputs.approved_sha256 }}
 
 jobs:
   privacy:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      notes: ${{ steps.intent.outputs.notes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Check source, Git identity, documentation and release metadata
+      - name: Validate owner, release intent and existing Stable tag
+        id: intent
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          TRIGGER: ${{ github.triggering_actor }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == hector-geek/HecLoop && "$GITHUB_REPOSITORY_ID" == 1502955877 ]]
+          [[ "$GITHUB_ACTOR" == hector-geek && "$GITHUB_ACTOR_ID" == 370945328 && "$TRIGGER" == hector-geek ]]
+          [[ "$GITHUB_REF" == refs/heads/hecloop && "$DEFAULT_BRANCH" == hecloop && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$APPROVED_COMMIT" =~ ^[0-9a-f]{40}$ && "$APPROVED_COMMIT" == "$GITHUB_SHA" ]]
+          [[ "$APPROVED" =~ ^[0-9a-fA-F]{64}$ ]]
+          [[ "$RELEASE_VERSION" =~ ^(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){2}$ ]]
+          test "$(git rev-parse HEAD)" = "$APPROVED_COMMIT"
+          test "$(git rev-parse refs/remotes/origin/hecloop)" = "$APPROVED_COMMIT"
+          test "$(git rev-parse "refs/tags/v$RELEASE_VERSION^{commit}")" = "$APPROVED_COMMIT"
+          test "$(git tag --sort=-version:refname | head -n1)" = "v$RELEASE_VERSION"
+          echo "notes=$(sha256sum "docs/releases/$RELEASE_VERSION.md" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Check source, identity, documentation and release policy
         run: |
           set -euo pipefail
           python3 tools/author_preflight.py
           python3 tools/public_preflight.py
           python3 tools/test_release.py
+          python3 tools/test_signing.py
           python3 tools/handbook.py check
           python3 tools/release_preflight.py
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            git merge-base --is-ancestor HEAD origin/hecloop
-          fi
       - name: Scan locally with a verified Gitleaks binary
         run: |
           set -euo pipefail
@@ -54,6 +86,10 @@ jobs:
     needs: privacy
     runs-on: windows-2025
     timeout-minutes: 25
+    outputs:
+      size: ${{ steps.prepare.outputs.size }}
+      manifest: ${{ steps.prepare.outputs.manifest }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -65,82 +101,213 @@ jobs:
         run: |
           ./tools/build_windows.ps1
           Get-Content dist/SHA256.txt >> $env:GITHUB_STEP_SUMMARY
-      - name: Check manual approval before staging files
-        if: github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && inputs.approved_sha256 != ''
+      - name: Match the approved file and prepare the exact manifest
+        id: prepare
+        if: github.event_name == 'workflow_dispatch'
         shell: pwsh
-        env:
-          APPROVED: ${{ inputs.approved_sha256 }}
-          UPDATE_SIGNATURE: ${{ inputs.manifest_signature }}
         run: |
-          if ($env:APPROVED -notmatch '^[a-fA-F0-9]{64}$' -or
-              (Get-FileHash dist/HecLoop.exe).Hash -ne $env:APPROVED) {
-            throw 'This binary requires a new manual test'
+          if ($env:GITHUB_SHA -cne $env:APPROVED_COMMIT -or
+              (Get-FileHash dist/HecLoop.exe -Algorithm SHA256).Hash -ne $env:APPROVED) {
+            "retest=yes" >> $env:GITHUB_OUTPUT
+            throw 'The Windows build requires new manual testing and approval'
           }
-          python tools/update_sign.py --assemble
-          if ($LASTEXITCODE -ne 0) { throw 'Missing or invalid update signature' }
-      - name: Stage the four verified release assets
-        if: github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && inputs.approved_sha256 != ''
+          $manifest = python tools/update_sign.py --prepare
+          if ($LASTEXITCODE -ne 0 -or !$manifest) { throw 'Manifest preparation failed' }
+          "size=$((Get-Item dist/HecLoop.exe).Length)" >> $env:GITHUB_OUTPUT
+          "manifest=$manifest" >> $env:GITHUB_OUTPUT
+          "Review v$env:RELEASE_VERSION at $env:APPROVED_COMMIT before authorizing production." >> $env:GITHUB_STEP_SUMMARY
+      - name: Provide the Windows build for owner testing
+        if: failure() && github.event_name == 'workflow_dispatch' && steps.prepare.outputs.retest == 'yes'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: HecLoop-Windows-x64
+          name: HecLoop-retest-${{ github.sha }}
+          path: |
+            dist/HecLoop.exe
+            dist/SHA256.txt
+          if-no-files-found: error
+          retention-days: 3
+      - name: Stage only the approved binary, checksum and manifest
+        id: upload
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: HecLoop-approved-${{ github.run_id }}
           path: |
             dist/HecLoop.exe
             dist/SHA256.txt
             dist/update.json
-            dist/update.json.sig
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
-  release:
-    name: Publish verified Stable release
-    needs: windows
+  sign:
+    name: Sign v${{ inputs.version }} after owner review
+    needs: [privacy, windows]
     if: >-
-      github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' &&
-      inputs.approved_sha256 != '' && github.repository == 'hector-geek/HecLoop' &&
-      github.repository_id == '1502955877'
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/hecloop' &&
+      github.repository == 'hector-geek/HecLoop' && github.repository_id == '1502955877' &&
+      github.actor_id == '370945328' && github.actor == 'hector-geek' && github.run_attempt == 1 &&
+      inputs.commit == github.sha
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      signature: ${{ steps.sign.outputs.signature }}
+    steps:
+      - &gate
+        name: Require an explicit owner review and unchanged refs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "${RUNNER_DEBUG:-0}" != 1 ]]
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$GITHUB_REF" == refs/heads/hecloop && "$APPROVED_COMMIT" == "$GITHUB_SHA" ]]
+          [[ "$GITHUB_REPOSITORY_ID" == 1502955877 && "$GITHUB_REPOSITORY" == hector-geek/HecLoop ]]
+          [[ "$GITHUB_ACTOR_ID" == 370945328 && "$GITHUB_ACTOR" == hector-geek ]]
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/actions/runs/$GITHUB_RUN_ID/approvals" | jq -e '
+            any(.[]; .state == "approved" and .user.id == 370945328 and .user.login == "hector-geek"
+              and any(.environments[]; .name == "production"))' >/dev/null
+          for ref in heads/hecloop "tags/v$RELEASE_VERSION"; do
+            entry=$(gh api "$repo/git/ref/$ref" --jq .object)
+            if [[ "$(jq -r .type <<< "$entry")" == tag ]]; then
+              entry=$(gh api "$repo/git/tags/$(jq -r .sha <<< "$entry")" --jq .object)
+            fi
+            jq -e --arg sha "$GITHUB_SHA" '.type == "commit" and .sha == $sha' <<< "$entry" >/dev/null
+          done
+          gh api --paginate "$repo/releases?per_page=100" --slurp | jq -e --arg tag "v$RELEASE_VERSION" '
+            ($tag | ltrimstr("v") | split(".") | map(tonumber)) as $next |
+            all(.[][]; .tag_name != $tag and
+              (.draft or .prerelease or
+               ((.tag_name | ltrimstr("v") | split(".") | map(tonumber)) < $next)))' >/dev/null
+      - name: Sign the canonical manifest in memory
+        id: sign
+        if: runner.debug != '1'
+        shell: node {0}
+        env:
+          APPROVED_SIZE: ${{ needs.windows.outputs.size }}
+          MANIFEST_B64: ${{ needs.windows.outputs.manifest }}
+          HECLOOP_ED25519_PRIVATE_KEY: ${{ secrets.HECLOOP_ED25519_PRIVATE_KEY }}
+        run: |
+          const crypto = require('node:crypto');
+          const fs = require('node:fs');
+          const env = process.env;
+          const check = ok => { if (!ok) throw Error(); };
+          let der;
+          try {
+            const raw = Buffer.from(env.MANIFEST_B64, 'base64');
+            check(raw.length <= 4096 && raw.toString('base64') === env.MANIFEST_B64);
+            const {size} = JSON.parse(raw);
+            const version = env.RELEASE_VERSION;
+            const sha256 = env.APPROVED.toLowerCase();
+            check(/^(0|[1-9]\d{0,4})(\.(0|[1-9]\d{0,4})){2}$/.test(version));
+            check(version.split('.').every(n => Number(n) <= 65535));
+            check(/^[a-f0-9]{64}$/.test(sha256) && Number.isSafeInteger(size) && size >= 512 && size <= 33554432);
+            check(String(size) === env.APPROVED_SIZE);
+            const fields = {file:'HecLoop.exe', platform:'windows-x64', product:'HecLoop', sha256, size, version};
+            check(raw.equals(Buffer.from(JSON.stringify(fields) + '\n')));
+            der = Buffer.from(env.HECLOOP_ED25519_PRIVATE_KEY, 'base64');
+            check(der.length === 48 && der.toString('base64') === env.HECLOOP_ED25519_PRIVATE_KEY);
+            delete env.HECLOOP_ED25519_PRIVATE_KEY;
+            const key = crypto.createPrivateKey({key:der, type:'pkcs8', format:'der'});
+            check(key.asymmetricKeyType === 'ed25519');
+            const pub = crypto.createPublicKey(key);
+            const spki = pub.export({type:'spki', format:'der'});
+            check(spki.toString('hex') === '302a300506032b6570032100' + env.TRUSTED_ED25519_PUBLIC);
+            const sig = crypto.sign(null, raw, key);
+            check(sig.length === 64 && crypto.verify(null, raw, pub, sig));
+            fs.appendFileSync(env.GITHUB_OUTPUT, 'signature=' + sig.toString('base64') + '\n');
+          } catch {
+            console.error('Signing refused. Check the approved manifest and production key.');
+            process.exitCode = 1;
+          } finally {
+            if (der) der.fill(0);
+          }
+
+  publish:
+    name: Publish the verified Stable assets
+    needs: [privacy, windows, sign]
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/hecloop' &&
+      github.repository == 'hector-geek/HecLoop' && github.repository_id == '1502955877' &&
+      github.actor_id == '370945328' && github.actor == 'hector-geek' &&
+      inputs.commit == github.sha && needs.sign.outputs.signature != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
+      actions: read
       contents: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: HecLoop-Windows-x64
+          artifact-ids: ${{ needs.windows.outputs.artifact }}
           path: dist
+          merge-multiple: true
           digest-mismatch: error
-      - name: Recheck tag, notes, attachments and approved digest
+      - *gate
+      - name: Verify the exact manifest, public signature and downloaded EXE
+        shell: node {0}
         env:
-          APPROVED: ${{ inputs.approved_sha256 }}
+          SIGNATURE_B64: ${{ needs.sign.outputs.signature }}
         run: |
-          set -euo pipefail
-          python3 tools/release_preflight.py
-          git merge-base --is-ancestor HEAD origin/hecloop
-          test "$(git rev-parse "$GITHUB_REF^{commit}")" = "$(git rev-parse HEAD)"
-          test "$(find dist -mindepth 1 | wc -l)" -eq 4
-          python3 tools/update_sign.py --verify
-          python3 tools/package_windows.py dist/HecLoop.exe --tag "$GITHUB_REF_NAME" --out "$RUNNER_TEMP/check"
-          cmp "$RUNNER_TEMP/check/SHA256.txt" dist/SHA256.txt
-          test "$(cut -d ' ' -f1 dist/SHA256.txt)" = "${APPROVED,,}"
-      - name: Create a new Stable release without modifying prior releases
+          const fs = require('node:fs');
+          const crypto = require('node:crypto');
+          const env = process.env;
+          const check = ok => { if (!ok) throw Error('Release asset mismatch'); };
+          const names = ['HecLoop.exe', 'SHA256.txt', 'update.json'];
+          check(JSON.stringify(fs.readdirSync('dist').sort()) === JSON.stringify(names));
+          for (const name of names) check(fs.lstatSync('dist/' + name).isFile());
+          const [exe, checksum, raw] = names.map(n => fs.readFileSync('dist/' + n));
+          const sha256 = crypto.createHash('sha256').update(exe).digest('hex');
+          check(sha256 === env.APPROVED.toLowerCase() && checksum.equals(Buffer.from(sha256 + '  HecLoop.exe\n')));
+          const size = exe.length, version = env.RELEASE_VERSION;
+          check(size >= 512 && size <= 33554432 && exe.readUInt16LE(0) === 0x5a4d);
+          const pe = exe.readUInt32LE(60);
+          check(exe.readUInt32LE(pe) === 0x4550 && exe.readUInt16LE(pe + 4) === 0x8664);
+          check(exe.readUInt16LE(pe + 24) === 523 && exe.readUInt16LE(pe + 92) === 2);
+          check(exe.includes(env.TRUSTED_ED25519_PUBLIC) && exe.includes(Buffer.from('HecLoop.exe\0', 'utf16le')));
+          check(exe.includes('version="' + version + '.0" processorArchitecture="amd64" name="HecLoop"'));
+          const fields = {file:'HecLoop.exe', platform:'windows-x64', product:'HecLoop', sha256, size, version};
+          check(raw.equals(Buffer.from(JSON.stringify(fields) + '\n')));
+          const key = Buffer.from('302a300506032b6570032100' + env.TRUSTED_ED25519_PUBLIC, 'hex');
+          const sig = Buffer.from(env.SIGNATURE_B64, 'base64');
+          check(sig.length === 64 && sig.toString('base64') === env.SIGNATURE_B64);
+          check(crypto.verify(null, raw, {key, type:'spki', format:'der'}, sig));
+          fs.writeFileSync('dist/update.json.sig', sig, {flag:'wx'});
+      - name: Publish only the four checked files and the approved bilingual notes
         env:
           GH_TOKEN: ${{ github.token }}
+          NOTES_SHA: ${{ needs.privacy.outputs.notes }}
         run: |
           set -euo pipefail
-          tag="$GITHUB_REF_NAME"
+          tag="v$RELEASE_VERSION"
           title="HecLoop $tag"
           if [[ "$tag" == v3.1.0 ]]; then title="$title — New Identity & Help Center"; fi
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "$title" --notes-file "docs/releases/${tag#v}.md" \
+          repo="repos/$GITHUB_REPOSITORY"
+          notes="$RUNNER_TEMP/notes.md"
+          gh api -H 'Accept: application/vnd.github.raw+json' \
+            "$repo/contents/docs/releases/$RELEASE_VERSION.md?ref=$APPROVED_COMMIT" > "$notes"
+          test "$(sha256sum "$notes" | cut -d' ' -f1)" = "$NOTES_SHA"
+          (cd dist && sha256sum --check --status SHA256.txt)
+          test "$(sha256sum dist/HecLoop.exe | cut -d' ' -f1)" = "${APPROVED,,}"
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
+            --title "$title" --notes-file "$notes" \
             dist/HecLoop.exe dist/SHA256.txt dist/update.json dist/update.json.sig
-          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/published.md"
-          python3 - "$RUNNER_TEMP/published.md" "docs/releases/${tag#v}.md" <<'PY'
+          gh api "$repo/releases/tags/$tag" > "$RUNNER_TEMP/release.json"
+          python3 -I - "$RUNNER_TEMP/release.json" "$notes" "$tag" <<'PY'
+          import hashlib, json, sys
           from pathlib import Path
-          import sys
-          actual, expected = [Path(p).read_text(encoding="utf-8").rstrip() for p in sys.argv[1:]]
-          if actual != expected:
-              raise SystemExit("Published notes differ from the reviewed Markdown")
+          release = json.loads(Path(sys.argv[1]).read_bytes())
+          expected = Path(sys.argv[2]).read_text(encoding="utf8").rstrip()
+          if (release["body"].replace("\r\n", "\n").rstrip() != expected
+                  or release["draft"] or release["prerelease"] or release["tag_name"] != sys.argv[3]):
+              raise SystemExit("Published release metadata differs from approval")
+          assets = release["assets"]
+          local = {p.name: "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest() for p in Path("dist").iterdir()}
+          if len(assets) != 4 or {a["name"]: a["digest"] for a in assets if a["state"] == "uploaded"} != local:
+              raise SystemExit("Check published asset digests")
           PY

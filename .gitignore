@@ -107,3 +107,6 @@ tools/codex-setup.sh
 *.der
 *.sig
 /update.json
+*.pk8
+*.pkcs8
+*.b64

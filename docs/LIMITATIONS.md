@@ -9,6 +9,6 @@
 - The interface supports keyboard navigation, but a custom UI Automation provider is not implemented. Screen reader and high-contrast compatibility have not been verified.
 - Mouse actions tied to a target require the pointer to be over that target window. Input to HecLoop itself is restricted.
 - Importing legacy settings requires the registry data created by the earlier application. The current version does not read legacy INI or machine-wide settings by itself.
-- The executable is not digitally signed.
+- The EXE has no Windows Authenticode signature. Ed25519 authenticates the update manifest.
 
 See the [build guide](BUILD.md) and [architecture](ARCHITECTURE.md) for supported targets and implementation details.

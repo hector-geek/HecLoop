@@ -43,6 +43,9 @@ def main() -> None:
             parser.error(f"Expected tag v{version}")
     data = args.binary.read_bytes()
     validate(data)
+    key = (ROOT / "assets/update-public.txt").read_bytes().strip()
+    if not re.fullmatch(b"[0-9a-f]{64}", key) or data.count(key) != 1:
+        raise ValueError("Missing or ambiguous embedded Stable key")
     # Check ASCII and UTF-16 strings before the binary can enter dist.
     import public_preflight
     for encoding, offset in [("latin1", 0), ("utf-16le", 0), ("utf-16le", 1)]:

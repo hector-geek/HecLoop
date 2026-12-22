@@ -173,10 +173,9 @@ impl Updates {
                     }
                     v
                 };
-                let key = public_key(KEY)?;
                 let raw = http::get(&url(v, MANIFEST), MAX_JSON, check)?;
                 let sig = http::get(&url(v, SIGNATURE), 64, check)?;
-                let verified = Manifest::verify(&raw, &sig, Some(v), &key)?;
+                let verified = Manifest::verify(&raw, &sig, Some(v))?;
                 let mut progress = None;
                 let bytes = http::get(&url(v, EXE), verified.size, |n| {
                     check(n)?;

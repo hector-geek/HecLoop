@@ -12,6 +12,7 @@
 - Added shared settings icons, a tray summary and hover-only footer hints.
 - Reworked F1 Help into two columns with contextual troubleshooting and a privacy-filtered report.
 - Added signed Stable updates, optional background downloads and rollback on a failed launch.
+- Pinned the Ed25519 update key and added an isolated signing job with owner approval.
 - Restarted the repeat interval after focus returns to avoid replaying missed input.
 
 ### 3.0.1
@@ -39,6 +40,7 @@
 - Обновлены значки настроек, сводка в трее и подсказки при наведении.
 - В справке по F1 появились две колонки, подсказки по текущей ситуации и отчёт без данных профиля.
 - Добавлены подписанные стабильные обновления, фоновая загрузка по выбору и откат при ошибке запуска.
+- Встроен открытый ключ Ed25519. Для подписания обновлений выделено отдельное задание с подтверждением владельца.
 - После возврата фокуса интервал отсчитывается заново, пропущенные нажатия не воспроизводятся.
 
 ### 3.0.1

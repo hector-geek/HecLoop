@@ -86,4 +86,5 @@ tools/public_preflight.py
 tools/release_preflight.py
 tools/setup-linux.sh
 tools/test_release.py
+tools/test_signing.py
 tools/update_sign.py

@@ -1,4 +1,5 @@
 """Check stable version metadata and bilingual public release documents."""
+import hashlib
 import os
 import re
 import sys
@@ -125,9 +126,17 @@ def main() -> None:
         fail(f"missing bilingual release notes: {notes.relative_to(ROOT)}")
     tag = os.environ.get("GITHUB_REF_NAME") if os.environ.get("GITHUB_REF_TYPE") == "tag" else "v" + version
     check_notes(notes, version, tag)
-    if os.environ.get("GITHUB_REF_TYPE") == "tag":
-        import update_sign
-        update_sign.key_bytes()
+    import update_sign
+    key = update_sign.key_bytes()
+    if hashlib.sha256(key).hexdigest() != "f6fee5e1367a9936e9ebc8ada973f7049eff5d8c0314830f8084d7f7f919b0a6":
+        fail("unapproved Stable public key fingerprint")
+    public_key = key.hex()
+    workflow = (ROOT / ".github/workflows/windows.yml").read_text(encoding="utf-8")
+    if workflow.count(f'  TRUSTED_ED25519_PUBLIC: "{public_key}"') != 1:
+        fail("signing policy and embedded public key differ")
+    if os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
+        if os.environ.get("RELEASE_VERSION") != version:
+            fail("approved version differs from Cargo.toml")
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     if f"### {version}" not in changelog or "## English" not in changelog or "## Русский" not in changelog:
         fail("CHANGELOG.md must have bilingual entries for the current version")

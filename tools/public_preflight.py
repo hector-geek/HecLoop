@@ -15,11 +15,12 @@ DENIED_NAMES = {
     "handbook-files.txt", "handbook.html.in", "codex-setup.sh",
 }
 DENIED_TOP_LEVEL = {"requirements", "history", "releases", "private", "backup", "backups"}
-DENIED_SUFFIXES = {".zip", ".7z", ".rar", ".log", ".tkc", ".reg", ".dmp", ".etl", ".csv", ".bundle", ".pem", ".pfx", ".p12", ".key"}
+DENIED_SUFFIXES = {".zip", ".7z", ".rar", ".log", ".tkc", ".reg", ".dmp", ".etl", ".csv", ".bundle", ".pem", ".pfx", ".p12", ".key", ".der", ".pk8", ".pkcs8", ".b64"}
 SECRET_PATTERNS = [
     re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}\b"),
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{40,}\b"),
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"(?<![A-Za-z0-9+/])MC4CAQAwBQYDK2VwBCIEI[A-P][A-Za-z0-9+/]{42}"),
     re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |ENCRYPTED )?PRIVATE KEY-----"),
 ]
 EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")

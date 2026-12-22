@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
-pub const KEY: &str = include_str!("../assets/update-public.txt");
+const KEY: &str = include_str!("../assets/update-public.txt");
 pub const LATEST: &str = "https://api.github.com/repos/hector-geek/HecLoop/releases/latest";
 pub const MAX_EXE: usize = 32 * 1024 * 1024;
 pub const MAX_JSON: usize = 4096;
@@ -118,9 +118,9 @@ pub fn destination(address: &str, redirect: bool) -> Result<(&str, &str)> {
 pub fn digest(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
-pub fn public_key(s: &str) -> Result<VerifyingKey> {
-    let s = s.trim();
-    if s.len() != 64 || !s.is_ascii() {
+fn trusted_key() -> Result<VerifyingKey> {
+    let s = KEY.trim_end_matches(['\r', '\n']);
+    if s.len() != 64 || !s.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err(Error::Untrusted);
     }
     let mut raw = [0; 32];
@@ -139,7 +139,10 @@ pub struct Manifest {
     hash: String,
 }
 impl Manifest {
-    pub fn verify(
+    pub fn verify(raw: &[u8], sig: &[u8], expected: Option<Version>) -> Result<Self> {
+        Self::verify_with(raw, sig, expected, &trusted_key()?)
+    }
+    fn verify_with(
         raw: &[u8],
         sig: &[u8],
         expected: Option<Version>,
@@ -227,7 +230,14 @@ mod tests {
             assert!(read(&a).is_err());
             a[key] = false.into();
         }
-        for tag in ["10.2.3", "v01.1.2", "v4.0.0-rc", "v3.1.1+dev", "v65536.0.0"] {
+        for tag in [
+            "10.2.3",
+            "v01.1.2",
+            "v4.0.0-rc",
+            "v4.0.0-beta.1",
+            "v3.1.1+dev",
+            "v65536.0.0",
+        ] {
             a["tag_name"] = tag.into();
             assert!(read(&a).is_err());
         }
@@ -260,22 +270,33 @@ mod tests {
     fn signed_metadata() {
         let sk = SigningKey::from_bytes(&[17; 32]);
         let key = sk.verifying_key();
-        assert_ne!(public_key(KEY).ok(), Some(key));
+        assert_ne!(trusted_key().unwrap(), key);
         let payload = vec![0u8; 1024];
         let mut doc = json!({"product":"HecLoop","platform":"windows-x64","file":EXE,"version":"10.2.3","size":1024,"sha256":digest(&payload)});
         let raw = format!("{doc}\n").into_bytes();
         let signature = sk.sign(&raw).to_bytes();
-        let m = Manifest::verify(&raw, &signature, None, &key).unwrap();
+        assert!(matches!(
+            Manifest::verify(&raw, &signature, None),
+            Err(Error::Signature)
+        ));
+        let mut altered = raw.clone();
+        altered[1] ^= 1;
+        assert!(matches!(
+            Manifest::verify_with(&altered, &signature, None, &key),
+            Err(Error::Signature)
+        ));
+        let m = Manifest::verify_with(&raw, &signature, None, &key).unwrap();
         assert_eq!(m.check_exe(&payload), Err(Error::Integrity));
         assert!(
-            Manifest::verify(&raw, &signature, Some(version("10.2.4").unwrap()), &key).is_err()
+            Manifest::verify_with(&raw, &signature, Some(version("10.2.4").unwrap()), &key)
+                .is_err()
         );
-        assert!(Manifest::verify(&raw, &[0; 64], None, &key).is_err());
+        assert!(Manifest::verify_with(&raw, &[0; 64], None, &key).is_err());
         for field in ["file", "platform", "version", "product", "sha256", "size"] {
             let saved = doc[field].clone();
             doc[field] = "0.1.1".into();
             let raw = format!("{doc}\n").into_bytes();
-            assert!(Manifest::verify(&raw, &sk.sign(&raw).to_bytes(), None, &key).is_err());
+            assert!(Manifest::verify_with(&raw, &sk.sign(&raw).to_bytes(), None, &key).is_err());
             doc[field] = saved;
         }
     }

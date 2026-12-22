@@ -67,7 +67,7 @@ fn unpack(bytes: &[u8]) -> Result<&[u8]> {
         .ok_or(Error::Integrity)?
         + 1;
     let exe = bytes.get(n + 64..).ok_or(Error::Integrity)?;
-    Manifest::verify(&bytes[..n], &bytes[n..n + 64], None, &public_key(KEY)?)?.check_exe(exe)?;
+    Manifest::verify(&bytes[..n], &bytes[n..n + 64], None)?.check_exe(exe)?;
     Ok(exe)
 }
 pub struct Staged(PathBuf);
