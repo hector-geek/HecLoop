@@ -171,7 +171,8 @@ pub struct Canvas {
     old: HGDIOBJ,
     d: Option<Direct>,
     fonts: RefCell<HashMap<Style, HFONT>>,
-    icons: RefCell<Vec<(HICON, Rect)>>,
+    icons: RefCell<Vec<(HICON, Rect, Rect)>>,
+    lost: Option<std::time::Instant>,
     pub scale: f32,
     pub width: i32,
     pub height: i32,
@@ -204,6 +205,14 @@ impl Canvas {
                 return None;
             }
             let old = SelectObject(dc, bitmap);
+            if old.is_null() {
+                DeleteObject(bitmap);
+                DeleteDC(dc);
+                return None;
+            }
+            // Private memory DC. Stock objects are borrowed for its lifetime.
+            SelectObject(dc, GetStockObject(DC_BRUSH));
+            SelectObject(dc, GetStockObject(NULL_PEN));
             SetBkMode(dc, TRANSPARENT as i32);
             let d = segoe(dc).then(|| Direct::new().ok()).flatten().filter(|d| {
                 d.target
@@ -225,6 +234,7 @@ impl Canvas {
                 d,
                 fonts: RefCell::default(),
                 icons: RefCell::default(),
+                lost: None,
                 scale,
                 width: w,
                 height: h,
@@ -266,10 +276,28 @@ impl Canvas {
                     )
                     .is_err()
             {
-                self.d = None
+                self.device_lost();
             }
             true
         }
+    }
+    fn device_lost(&mut self) {
+        self.d = None;
+        self.lost = Some(std::time::Instant::now());
+    }
+    // Retry only on actual paints and never loop on a failing device. A backend
+    // change must redraw the whole client to keep text metrics consistent.
+    pub fn recover(&mut self, screen: HDC) -> bool {
+        if self.lost.is_some_and(|at| at.elapsed().as_secs() >= 2) {
+            self.lost = Some(std::time::Instant::now());
+            if let Some(next) = Self::new(screen, self.width, self.height, self.scale)
+                && next.direct()
+            {
+                *self = next;
+                return true;
+            }
+        }
+        false
     }
     pub fn direct(&self) -> bool {
         self.d.is_some()
@@ -302,13 +330,17 @@ impl Canvas {
                 if let Some(d) = &self.d
                     && d.target.EndDraw(None, None).is_err()
                 {
-                    self.d = None;
+                    self.device_lost();
                     continue;
                 }
                 break;
             }
-            for &(icon, r) in self.icons.borrow().iter() {
+            // GDI icon compositing happens after EndDraw. Preserve the source
+            // clip as a single translucent icon can intersect several regions.
+            for &(icon, r, clip) in self.icons.borrow().iter() {
+                IntersectClipRect(self.dc, clip.x, clip.y, clip.x + clip.w, clip.y + clip.h);
                 DrawIconEx(self.dc, r.x, r.y, icon, r.w, r.h, 0, null_mut(), DI_NORMAL);
+                SelectClipRgn(self.dc, null_mut());
             }
             for r in regions {
                 BitBlt(
@@ -325,12 +357,28 @@ impl Canvas {
             }
         }
     }
+    pub fn inside(&self, r: Rect) -> bool {
+        let r = r.scaled(self.scale);
+        let d = self.damage;
+        d.x >= r.x && d.y >= r.y && d.x + d.w <= r.x + r.w && d.y + d.h <= r.y + r.h
+    }
     pub fn visible(&self, r: Rect) -> bool {
-        r.scaled(self.scale).overlaps(self.damage)
+        self.intersects(r.scaled(self.scale), true)
+    }
+    fn intersects(&self, mut r: Rect, rounded: bool) -> bool {
+        // The GDI RoundRect call includes the last row and column, even
+        // when only one of them intersects the dirty region.
+        if rounded && self.d.is_none() {
+            r.w += 1;
+            r.h += 1;
+        }
+        r.overlaps(self.damage)
     }
     pub fn icon(&self, h: HICON, r: Rect) {
         if self.visible(r) {
-            self.icons.borrow_mut().push((h, r.scaled(self.scale)))
+            self.icons
+                .borrow_mut()
+                .push((h, r.scaled(self.scale), self.damage))
         }
     }
     pub fn fill(&self, r: Rect, rad: i32, c: u32) {
@@ -352,7 +400,7 @@ impl Canvas {
     }
     fn fill_pixels(&self, r: Rect, rad: i32, c: u32) {
         unsafe {
-            if !r.overlaps(self.damage) || r.w < 1 || r.h < 1 {
+            if !self.intersects(r, rad > 0) || r.w < 1 || r.h < 1 {
                 return;
             }
             let c = self.tint(c);
@@ -372,11 +420,29 @@ impl Canvas {
                 }
                 return;
             }
-            let prev = SelectObject(self.dc, GetStockObject(DC_BRUSH));
-            let pen = SelectObject(self.dc, GetStockObject(NULL_PEN));
             SetDCBrushColor(self.dc, bgr(c));
-            if rad == 0 {
-                PatBlt(self.dc, r.x, r.y, r.w, r.h, PATCOPY);
+            // Avoid rasterizing the corners of a whole card for a small interior repaint.
+            let clip = self.damage;
+            let pad = k.ceil() as i32 + 1;
+            // RoundRect draws through the final pixel (right/bottom + 1).
+            // Never substitute a rectangular fill on a clip crossing an edge.
+            let inside = clip.x >= r.x
+                && clip.y >= r.y
+                && clip.x + clip.w <= r.x + r.w
+                && clip.y + clip.h <= r.y + r.h;
+            let middle = (clip.x >= r.x + pad && clip.x + clip.w <= r.x + r.w - pad)
+                || (clip.y >= r.y + pad && clip.y + clip.h <= r.y + r.h - pad);
+            if rad == 0 || (inside && middle) {
+                let x = r.x.max(clip.x);
+                let y = r.y.max(clip.y);
+                PatBlt(
+                    self.dc,
+                    x,
+                    y,
+                    (r.x + r.w).min(clip.x + clip.w) - x,
+                    (r.y + r.h).min(clip.y + clip.h) - y,
+                    PATCOPY,
+                );
             } else {
                 RoundRect(
                     self.dc,
@@ -388,8 +454,6 @@ impl Canvas {
                     (2. * k) as i32,
                 );
             }
-            SelectObject(self.dc, prev);
-            SelectObject(self.dc, pen);
         }
     }
     pub fn line(&self, p: (i32, i32), q: (i32, i32), w: i32, c: u32) {
@@ -466,11 +530,23 @@ impl Canvas {
             let c = self.tint(c);
             let px = (size as f32 * self.scale).round() as i32;
             let style = (px, bold, center);
-            let b: Vec<u16> = t.encode_utf16().collect();
+            let mut short = [0u16; 128];
+            let long;
+            let b = if t.len() <= short.len() {
+                let mut n = 0;
+                for ch in t.encode_utf16() {
+                    short[n] = ch;
+                    n += 1;
+                }
+                &short[..n]
+            } else {
+                long = t.encode_utf16().collect::<Vec<_>>();
+                long.as_slice()
+            };
             if let Some(d) = &self.d {
                 if let Ok(f) = d.format(style) {
                     d.target.DrawText(
-                        &b,
+                        b,
                         &f,
                         &bounds(r),
                         d.ink(c),
@@ -538,6 +614,33 @@ fn buffers_and_fonts() {
             assert!((0..80).any(|y| (0..150).any(|x| GetPixel(dst, x, y) != bgr(0x151729))));
             if i == 0 {
                 println!("D2D before/after {} / {}", before, g.direct());
+                // Exercise device-loss fallback independently of driver support.
+                g.device_lost();
+                assert!(!g.recover(dc));
+                g.frame(dst, rect(0, 0, 100, 90), |c| {
+                    c.fill(rect(0, 0, 200, 90), 0, 0x305172);
+                });
+                assert_eq!(GetPixel(dst, 99, 80), bgr(0x305172));
+                assert_eq!(GetPixel(dst, 100, 80), bgr(0x151729));
+                // Moving over a link at the bottom of Help must leave the same
+                // border pixels as a full paint, even with a narrow dirty clip.
+                let panel = |c: &Canvas| {
+                    c.fill(rect(0, 0, 200, 90), 0, 0x101217);
+                    c.border(rect(10, 10, 180, 66), 14, 0x353b47, 0x191c23);
+                };
+                g.frame(dst, rect(0, 0, 200, 90), panel);
+                let sample = || (72..80).map(|y| GetPixel(dst, 80, y)).collect::<Vec<_>>();
+                let full = sample();
+                g.frame(dst, rect(36, 46, 120, 40), panel);
+                assert_eq!(full, sample());
+                g.frame(dst, rect(36, 75, 120, 1), panel);
+                assert_eq!(full, sample());
+                g.lost = Some(std::time::Instant::now() - std::time::Duration::from_secs(3));
+                let restored = g.recover(dc);
+                assert_eq!(restored, g.direct());
+                if before {
+                    assert!(restored)
+                }
             }
             SelectObject(dst, old);
             DeleteObject(b);

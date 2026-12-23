@@ -4,6 +4,22 @@
 
 ## English
 
+### 3.2.3
+
+- Reorganized Help around setup and target modes. Troubleshooting now suggests an action for the current profile, shortcut and window state.
+- Removed the diagnostic report, its buttons and the input counters behind it. Kept input checks and key release retries.
+- Combined animation timers for the main controls and Help, limited redraws and reused GDI objects.
+- Skipped redundant writes for unchanged window geometry and update schedules.
+
+### 3.2.2
+
+- Open Help with **?**. F1 can now be assigned to a row or used for activation.
+- Kept one custom title bar, updated resize hit testing and clipped icon painting to damaged regions.
+- Added smooth hover transitions and a 180 ms delay before hiding hints.
+- Bound manual input to one selected instance and moved window listing and profile file transfers off the UI thread.
+- Added 30-minute background checks with conditional requests, retry delays and reuse of verified downloads.
+- Added installation status in Help, explicit stop confirmation and a process-based wait for all target clients to exit.
+
 ### 3.2.0
 
 - Kept the tray icon registered across window states and added synchronized RU and EN switches.
@@ -17,7 +33,7 @@
 - Added first-run settings and startup migration with support for existing `.tkc` profiles.
 - Added persistent per-profile targeting, automatic detection for Path of Exile and Diablo, and a safe unselected state.
 - Added shared settings icons, a tray summary and hover-only footer hints.
-- Reworked F1 Help into two columns with contextual troubleshooting and a privacy-filtered report.
+- Reworked Help into two columns with contextual troubleshooting and a privacy-filtered report.
 - Added signed Stable updates, optional background downloads and rollback on a failed launch.
 - Pinned the Ed25519 update key and added an isolated signing job with owner approval.
 - Restarted the repeat interval after focus returns to avoid replaying missed input.
@@ -39,6 +55,22 @@
 
 ## Русский
 
+### 3.2.3
+
+- Справка объясняет настройку и режимы работы. Подсказка учитывает профиль, клавишу активации и состояние окна.
+- Удалены диагностический отчёт, его кнопки и счётчики ввода. Сохранены проверка ввода и повторные попытки отпустить клавиши.
+- Переходы элементов главного окна и справки используют общий таймер. Ограничены области перерисовки, повторно используются объекты GDI.
+- Убраны лишние записи при неизменных размерах и положении окна или расписании обновлений.
+
+### 3.2.2
+
+- Справка открывается через «?». Теперь F1 можно назначить действием строки или клавишей активации.
+- Оставили один собственный заголовок, уточнили области изменения размера и ограничили отрисовку значков обновляемыми участками.
+- Добавили плавную подсветку и задержку 180 мс перед скрытием подсказок.
+- Закрепили ручную привязку за выбранным экземпляром. Список окон и операции с файлами профилей обрабатываются в фоне.
+- Добавлены фоновые проверки каждые 30 минут с условными запросами, паузами между повторами и повторным использованием проверенных загрузок.
+- В справке виден статус установки. Остановка требует подтверждения, а установка ждёт завершения всех целевых процессов.
+
 ### 3.2.0
 
 - Значок трея сохраняется при любом состоянии окна. Переключатели RU и EN синхронизированы.
@@ -52,7 +84,7 @@
 - Добавлен перенос настроек и автозагрузки при первом запуске. Сохранена поддержка профилей `.tkc`.
 - Режим сохраняется в профиле. Добавлены автоопределение Path of Exile и Diablo и блокировка ввода без цели.
 - Обновлены значки настроек, сводка в трее и подсказки при наведении.
-- В справке по F1 появились две колонки, подсказки по текущей ситуации и отчёт без данных профиля.
+- В справке появились две колонки, подсказки по текущей ситуации и отчёт без данных профиля.
 - Добавлены подписанные стабильные обновления, фоновая загрузка по выбору и откат при ошибке запуска.
 - Встроен открытый ключ Ed25519. Для подписания обновлений выделено отдельное задание с подтверждением владельца.
 - После возврата фокуса интервал отсчитывается заново, пропущенные нажатия не воспроизводятся.

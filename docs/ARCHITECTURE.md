@@ -45,7 +45,9 @@ The library tests cover scheduler and version behavior. [`tests/regression.rs`](
 
 ## Help, icons and privacy
 
-[Help](../src/win/help.rs) uses the main window's canvas and input events. F1, the arrow keys, Tab, Enter and Escape operate one overlay. Diagnostics use a snapshot and copy a fixed set of fields. No profile names, window titles or local paths are copied. Only explicit actions can open HTTPS links through the shell.
+[Help](../src/win/help.rs) uses the main window's canvas and input events. The **?** button opens the overlay. Use the arrow keys, Tab, Enter and Escape to navigate it. The expandable troubleshooting section uses the active profile and automation state. For a restricted target, a window event subscription exists only while this section is expanded. A background window, a minimized window and a confirmed process exit are distinct states. No input statistics are accumulated. Only explicit actions can open HTTPS links through the shell.
+
+[Transitions](../src/motion.rs) use monotonic time. A reversal starts at the current value. The main window shares a timer across control fades, the hint bar, theme changes, dialogs and Help. The tray popup owns its own short-lived transitions. Each timer stops when its queue is empty. GDI reuses stock brush and pen objects on the private memory DC. The renderer clips updates to damaged areas, including the final icon pass.
 
 [Tray](../src/win/tray.rs) caches icon handles by role and size. State, language, DPI or a shell restart can refresh the icon. The window class, restore message and named locks retain their old identifiers to coordinate with 3.0.1. See [migration](UPDATES.md).
 
@@ -53,9 +55,15 @@ The library tests cover scheduler and version behavior. [`tests/regression.rs`](
 
 [Policy](../src/update.rs) parses the release, restricts redirects and verifies Ed25519 signatures, SHA-256, version and PE identity. A [WinHTTP](../src/win/http.rs) thread sends progress to the [UI](../src/win/updates.rs) through window messages. Only the UI can commit a pending package. The [installer](../src/win/install.rs) rechecks it, waits for the old process, replaces the binary in its original directory and requires a readiness signal. Registry profiles are independent of staged files. See [updates](UPDATES.md) and [release signing](RELEASES.md).
 
+The [schedule](../src/update_policy.rs) stores the last successful check, validated ETag, available version and retry state in the current user’s `UpdateSchedule` value. `Settings.AutoUpdates` enables a rearmed window timer. Power and clock events recalculate the deadline. A named mutex serializes low-priority downloads. A 304 reuses release metadata only. The package still needs signature and file verification.
+
+The [installation guard](../src/win/guard.rs) waits on process handles, rescans for other clients and observes window creation during a 30-second grace period. The input worker acknowledges idle state and key release before handoff. The helper checks the saved binding, process snapshot and file again before replacement. No game, window or profile data goes into the update request.
+
+The window keeps the native resizing and system commands without a Windows caption. [Transitions](../src/motion.rs) use elapsed time, a 180 ms grace period for hint gaps and a timer only while work is pending. After device loss the renderer retries on a later paint. Shell enumeration and profile file transfers use short-lived workers.
+
 ## Profile binding
 
-A single Binding describes the current scope. Columns represent user actions. Manual selection confirms an executable name. Cancelling the list, losing the target or pressing Stop keeps the binding. Changes are locked while automation is enabled.
+A single Binding describes the current scope. Columns represent user actions. Manual selection saves the executable name. Each profile keeps an in-memory process handle, PID and creation time for the chosen client. A background snapshot checks for a unique candidate before reconnecting. A client that overlapped the former selection cannot take over. Cancelling the list, losing the target or pressing Stop keeps the binding. Changes are locked while automation is enabled.
 
 | Current target | Toggle everywhere | Toggle PoE | Toggle Diablo | Select EXE | Clear selection |
 |---|---|---|---|---|---|

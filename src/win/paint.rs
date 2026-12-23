@@ -2,9 +2,10 @@ use super::*;
 use Control::*;
 use renderer::Canvas;
 use theme::Theme;
-fn chevron(g: &Canvas, x: i32, y: i32, c: u32) {
-    g.line((x - 4, y - 2), (x, y + 2), 2, c);
-    g.line((x, y + 2), (x + 4, y - 2), 2, c);
+fn chevron(g: &Canvas, x: i32, y: i32, c: u32, open: f32) {
+    let dy = (2. - 4. * open).round() as i32;
+    g.line((x - 4, y - dy), (x, y + dy), 2, c);
+    g.line((x, y + dy), (x + 4, y - dy), 2, c);
 }
 fn check(g: &Canvas, x: i32, y: i32, c: u32) {
     g.line((x - 5, y), (x - 1, y + 4), 2, c);
@@ -77,14 +78,28 @@ impl App {
             } else {
                 regions
             };
+            let recovered = g.recover(dc);
+            let was_direct = g.direct();
             g.paint_regions(dc, regions, |g| self.draw(g));
+            if recovered || was_direct != g.direct() {
+                self.redraw()
+            }
             self.canvas = Some(g);
         }
     }
     fn draw(&self, g: &Canvas) {
-        let t = Theme::new(self.cfg.dark);
+        let now = std::time::Instant::now();
+        let level = |key, on| self.motion.value(key, on, now);
+        let t = Theme::transition(level(Part::Palette, self.cfg.dark));
+        if let Some(panel) = &self.info
+            && g.inside(self.layout.help().inset(15))
+        {
+            self.draw_help(g, panel, &t);
+            return;
+        }
         if self.profile_dialog.is_some() {
-            g.dim.set(if self.cfg.dark { 0.44 } else { 0.28 });
+            g.dim
+                .set(level(Part::Dialog, true) * if self.cfg.dark { 0.44 } else { 0.28 });
         }
         let l = &self.layout;
         let a = l.left;
@@ -96,22 +111,30 @@ impl App {
         g.fill(rect(0, 0, l.w + 4, l.h + 4), 0, t.bg);
         let foot = l.footer();
         if g.visible(foot) && !self.hint().is_empty() {
+            let fade = |color| {
+                if self.notice.is_empty() {
+                    blend(t.bg, color, level(Part::Footer, true))
+                } else {
+                    color
+                }
+            };
             g.border(
                 foot,
                 10,
-                blend(t.edge, t.accent, 0.24),
-                blend(t.card, t.soft, 0.46),
+                fade(blend(t.edge, t.accent, 0.24)),
+                fade(blend(t.card, t.soft, 0.46)),
             );
             let (cx, cy) = (foot.x + 23, foot.y + foot.h / 2);
             let blue = if self.cfg.dark { 0x7faeff } else { 0x2562cb };
-            g.border(rect(cx - 10, cy - 10, 20, 20), 10, blue, t.soft);
+            let blue = fade(blue);
+            g.border(rect(cx - 10, cy - 10, 20, 20), 10, blue, fade(t.soft));
             g.fill(rect(cx - 1, cy - 5, 3, 3), 2, blue);
             g.fill(rect(cx - 1, cy, 3, 6), 1, blue);
             g.txt(
                 rect(cx + 20, foot.y, foot.w - 55, foot.h),
                 self.hint(),
                 15,
-                if self.notice.is_empty() { t.fg } else { t.red },
+                fade(if self.notice.is_empty() { t.fg } else { t.red }),
             );
         }
         if g.visible(rect(0, 0, l.w, 72)) {
@@ -133,6 +156,10 @@ impl App {
         let k = l.compact * 3 / 5;
         let j = l.compact / 4;
         let card = |d: Rect| {
+            if g.inside(d.inset(16)) {
+                g.fill(d, 0, t.card);
+                return;
+            }
             g.fill(
                 rect(d.x, d.y + 2, d.w, d.h),
                 14,
@@ -151,13 +178,11 @@ impl App {
             230,
             self.l("Клавиши и интервалы", "Keys and intervals"),
         );
-        let count = p.rows.iter().filter(|r| r.on).count();
-        g.mid(
-            rect(x + a.w - 87, a.y + 13, 68, 28),
-            &format!("{count} / 10"),
-            14,
-            t.dim,
-        );
+        let total = rect(x + a.w - 87, a.y + 13, 68, 28);
+        if g.visible(total) {
+            let count = p.rows.iter().filter(|r| r.on).count();
+            g.mid(total, &format!("{count} / 10"), 14, t.dim);
+        }
         for (c, name) in [
             (On(0), self.l("Вкл.", "On")),
             (Key(0), self.l("Клавиша", "Key")),
@@ -176,7 +201,8 @@ impl App {
         }
         g.fill(rect(x + 16, a.y + 78, a.w - 32, 1), 0, t.edge);
         title(r + 20, b.y + 14, 145, self.l("Управление", "Controls"));
-        let sc = t.status(self.state);
+        let run = level(Part::Run, self.running);
+        let sc = blend(t.dim, t.status(self.state), run);
         g.fill(rect(r + rw - 170, b.y + 25, 8, 8), 4, sc);
         g.label(
             rect(r + rw - 156, b.y + 14, 148, 29),
@@ -208,11 +234,16 @@ impl App {
             let row = p.rows[i];
             let d = l.at(On(i));
             let cy = d.y + 17;
-            if self
-                .hover
-                .is_some_and(|c| matches!(c,On(k)|Key(k)|Interval(k)|Hold(k) if k==i))
-            {
-                g.fill(rect(x + 9, d.y - 3, a.w - 18, 40), 8, t.hover);
+            let line = rect(x + 9, d.y - 3, a.w - 18, 40);
+            if !g.visible(line) {
+                continue;
+            }
+            let hot = level(
+                Part::Row(i),
+                self.hover.and_then(hecloop::motion::row) == Some(i),
+            );
+            if hot > 0. {
+                g.fill(line, 8, blend(t.card, t.hover, hot));
             }
             let color = if !row.on {
                 if self.cfg.dark { 0x596477 } else { 0xa6aebc }
@@ -222,7 +253,12 @@ impl App {
                 0x26b680
             };
             g.fill(rect(x + 18, cy - 4, 8, 8), 4, color);
-            g.mid(rect(x + 28, d.y, 26, 34), &(i + 1).to_string(), 14, t.dim);
+            g.mid(
+                rect(x + 28, d.y, 26, 34),
+                ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"][i],
+                14,
+                t.dim,
+            );
         }
         for &(c, d) in &l.items {
             if !g.visible(d.inset(-3)) {
@@ -232,20 +268,29 @@ impl App {
             let hover = self.hover == Some(c) && enabled;
             let focus = self.focus == Some(c) && (self.keyboard || matches!(c, Interval(_)));
             let fg = if enabled { t.fg } else { t.dim };
-            let bg = if self.down == Some(c) {
-                t.soft
-            } else if hover {
-                t.hover
+            let heat = if enabled {
+                level(Part::Hover(c), hover)
             } else {
-                t.field
+                0.
             };
-            let edge = if focus || hover { t.accent } else { t.outline };
+            let pressure = level(Part::Press(c), self.down == Some(c));
+            let bg = blend(blend(t.field, t.hover, heat), t.soft, pressure);
+            let edge = if focus {
+                t.accent
+            } else {
+                blend(t.outline, t.accent, heat)
+            };
             let cx = d.x + d.w / 2;
             let cy = d.y + d.h / 2;
+            let arrow = if self.popup.is_some() && self.focus == Some(c) {
+                level(Part::Menu, true)
+            } else {
+                0.
+            };
             let box_ = |s: &str| {
                 g.border(d, 8, edge, bg);
                 g.txt(rect(d.x + 13, d.y, d.w - 42, d.h), s, 15, fg);
-                chevron(g, d.x + d.w - 17, cy, t.dim);
+                chevron(g, d.x + d.w - 17, cy, t.dim, arrow);
             };
             match c {
                 On(i) | Hold(i) => {
@@ -256,14 +301,11 @@ impl App {
                     };
                     let x = if c == On(i) { a.x + 68 } else { cx };
                     let sq = rect(x - 10, cy - 10, 20, 20);
-                    g.border(
-                        sq,
-                        5,
-                        if on { 0x4374df } else { edge },
-                        if on { 0x4374df } else { bg },
-                    );
-                    if on {
-                        check(g, x, cy, 0xffffff)
+                    let mark = level(Part::Toggle(c), on);
+                    let face = blend(bg, 0x4374df, mark);
+                    g.border(sq, 5, blend(edge, 0x4374df, mark), face);
+                    if mark > 0. {
+                        check(g, x, cy, blend(face, 0xffffff, mark))
                     }
                     if focus {
                         g.fill(rect(x - 10, cy + 13, 20, 2), 1, t.accent)
@@ -300,17 +342,21 @@ impl App {
                         true,
                         false,
                     );
-                    chevron(g, d.x + d.w - 17, cy, t.dim);
+                    chevron(g, d.x + d.w - 17, cy, t.dim, arrow);
                 }
                 Lang(_) => {}
                 Minimize | Maximize | Close => {
-                    let hot = hover || focus || self.down == Some(c);
-                    let ink = if hot && c == Close { 0xffffff } else { fg };
-                    let face = if hot {
-                        if c == Close { 0xc93647 } else { t.hover }
+                    let hot = if focus || self.down == Some(c) {
+                        1.
                     } else {
-                        t.bg
+                        heat
                     };
+                    let ink = if c == Close {
+                        blend(fg, 0xffffff, hot)
+                    } else {
+                        fg
+                    };
+                    let face = blend(t.bg, if c == Close { 0xc93647 } else { t.hover }, hot);
                     g.border(d, 8, if focus { t.accent } else { face }, face);
                     match c {
                         Minimize => g.line((cx - 7, cy), (cx + 7, cy), 2, ink),
@@ -333,13 +379,15 @@ impl App {
                                 .popup
                                 .as_ref()
                                 .is_some_and(|p| p.list == List::Processes);
-                    let face = if pressed {
-                        t.soft
-                    } else if hover {
-                        t.hover
-                    } else {
-                        t.card
-                    };
+                    let face = blend(
+                        blend(t.card, t.hover, heat),
+                        t.soft,
+                        if pressed && self.down != Some(c) {
+                            1.
+                        } else {
+                            pressure
+                        },
+                    );
                     g.border(d, 9, edge, face);
                     match c {
                         Manage => {
@@ -348,7 +396,12 @@ impl App {
                             }
                         }
 
-                        Info => g.mid(d, "?", 19, fg),
+                        Info => {
+                            g.mid(d, "?", 19, fg);
+                            if self.updates.ready.is_some() {
+                                g.fill(rect(d.x + d.w - 12, d.y + 5, 7, 7), 4, t.green);
+                            }
+                        }
                         Refresh => refresh(
                             g,
                             cx,
@@ -360,7 +413,12 @@ impl App {
                     }
                 }
                 Start => {
-                    let col = action_color(self.running, hover);
+                    let face = |on| blend(action_color(on, false), action_color(on, true), heat);
+                    let col = blend(
+                        blend(face(false), face(true), run),
+                        0x000000,
+                        0.14 * pressure,
+                    );
                     if focus {
                         g.fill(d.inset(-2), 12, t.accent)
                     }
@@ -377,22 +435,25 @@ impl App {
                 Process => box_(self.target_name()),
                 Setting(i) => {
                     let on = self.option(i);
-                    if hover || focus {
-                        g.fill(d.inset(1), 6, if focus { t.soft } else { t.hover })
+                    let face = if focus {
+                        t.soft
+                    } else {
+                        blend(t.card, t.hover, heat)
+                    };
+                    if heat > 0. || focus {
+                        g.fill(d.inset(1), 6, face)
                     }
                     tray::glyph(
                         g,
                         i + tray::FIRST_SETTING,
                         d.x + 15,
                         cy,
-                        if hover || focus { t.accent } else { t.dim },
                         if focus {
-                            t.soft
-                        } else if hover {
-                            t.hover
+                            t.accent
                         } else {
-                            t.card
+                            blend(t.dim, t.accent, heat)
                         },
+                        face,
                     );
                     g.txt(
                         rect(d.x + 32, d.y, d.w - 78, d.h),
@@ -401,19 +462,18 @@ impl App {
                         fg,
                     );
                     let u = d.x + d.w - 42;
+                    let pos = level(Part::Toggle(c), on);
                     g.fill(
                         rect(u, cy - 10, 38, 20),
                         10,
-                        if on {
-                            0x4374df
-                        } else if self.cfg.dark {
-                            0x414a5b
-                        } else {
-                            0xb7bfce
-                        },
+                        blend(
+                            if self.cfg.dark { 0x414a5b } else { 0xb7bfce },
+                            0x4374df,
+                            pos,
+                        ),
                     );
                     g.fill(
-                        rect(u + if on { 21 } else { 3 }, cy - 7, 14, 14),
+                        rect(u + 3 + (pos * 18.).round() as i32, cy - 7, 14, 14),
                         7,
                         0xffffff,
                     );
@@ -427,7 +487,8 @@ impl App {
                 12,
                 if self.cfg.dark { 0x090b10 } else { 0xc8ced8 },
             );
-            g.border(d, 11, t.outline, t.card);
+            let open = level(Part::Menu, true);
+            g.border(d, 11, blend(t.edge, t.outline, open), t.card);
             if p.list == List::Manage {
                 for (i, action) in p.all.iter().enumerate() {
                     let r = p.action(i);
@@ -451,7 +512,7 @@ impl App {
                         t.fg
                     };
                     if active {
-                        g.fill(r, 7, face)
+                        g.fill(r, 7, blend(t.card, face, open))
                     }
                     action_icon(
                         g,
@@ -467,6 +528,8 @@ impl App {
             }
             let s = if !p.search.is_empty() {
                 &p.search
+            } else if p.list == List::Processes && self.scan.is_some() {
+                self.l("Обновление списка окон…", "Refreshing windows…")
             } else if p.list == List::Processes && p.selected == usize::MAX {
                 self.l(
                     "Процесс не найден. Привязка сохранена. Введите для поиска…",
@@ -477,6 +540,9 @@ impl App {
             };
             g.txt(rect(d.x + 16, d.y + 3, d.w - 30, 36), s, 14, t.dim);
             g.fill(rect(d.x + 10, d.y + 40, d.w - 20, 1), 0, t.edge);
+            if p.list == List::Processes && self.scan.is_some() {
+                return;
+            }
             if p.filtered.is_empty() {
                 g.txt(
                     rect(d.x + 16, d.y + 44, d.w - 30, 32),
@@ -489,7 +555,11 @@ impl App {
                 let row = &p.all[idx];
                 let y = d.y + 44 + (j - p.top) as i32 * 32;
                 if j == p.cursor {
-                    g.fill(rect(d.x + 6, y, d.w - 20, 32), 6, t.soft);
+                    g.fill(
+                        rect(d.x + 6, y, d.w - 20, 32),
+                        6,
+                        blend(t.card, t.soft, open),
+                    );
                 }
                 let mut x = d.x + 16;
                 if p.list == List::Processes && row.id > 0 {
@@ -523,9 +593,8 @@ impl App {
             } else {
                 t.bg
             };
-            let width = (g.width(label, 14) + 24).min(d.w);
-            let mut tip = rect(d.x + (d.w - width) / 2, d.y, width, d.h);
-            tip.x = tip.x.clamp(2, l.w - width - 2);
+            let f = hecloop::motion::ease(f);
+            let tip = d;
             g.border(tip, 7, blend(base, t.outline, f), blend(base, t.hover, f));
             g.label(tip, label, 14, blend(base, t.fg, f), false, true)
         }

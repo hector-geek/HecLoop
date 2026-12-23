@@ -19,6 +19,7 @@ pub enum Error {
     Offline,
     Source,
     Rate,
+    RetryAfter(u64),
     Invalid,
     Untrusted,
     Signature,
@@ -30,9 +31,6 @@ pub enum Error {
 }
 pub type Result<T> = std::result::Result<T, Error>;
 
-pub fn due(enabled: bool, last: u64, now: u64) -> bool {
-    enabled && (last == 0 || now.saturating_sub(last) >= 86400)
-}
 pub fn version(raw: &str) -> Result<Version> {
     raw.parse::<Version>()
         .ok()
@@ -261,10 +259,6 @@ mod tests {
             assert!(destination(address, true).is_err());
         }
         assert!(destination("https://release-assets.githubusercontent.com/d?x=3", true).is_ok());
-        assert!(!due(false, 0, 200000));
-        assert!(!due(true, 1, 86400));
-        assert!(due(true, 1, 86401));
-        assert!(!due(true, 100, 99));
     }
     #[test]
     fn signed_metadata() {

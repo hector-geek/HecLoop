@@ -2,12 +2,16 @@ use super::*;
 use windows_sys::Win32::UI::Shell::*;
 pub struct Process {
     pub pid: u32,
+    born: u64,
     pub path: String,
     pub exe: String,
     pub title: String,
     pub icon: Option<Icon>,
 }
-fn inspect(pid: u32) -> Option<(Handle, String)> {
+// The shell returns a private HICON, owned by this list until transferred
+// once through the channel. It has no thread-affine DC or borrowed window.
+unsafe impl Send for Process {}
+pub(super) fn inspect(pid: u32) -> Option<(Handle, String)> {
     unsafe {
         let h = Handle::new(OpenProcess(
             PROCESS_QUERY_LIMITED_INFORMATION | 0x100000,
@@ -24,7 +28,7 @@ fn inspect(pid: u32) -> Option<(Handle, String)> {
         Some((h, String::from_utf16(&name[..n as usize]).ok()?))
     }
 }
-fn exe(path: &str) -> &str {
+pub(super) fn exe(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or("")
 }
 pub fn same(a: &str, b: &str) -> bool {
@@ -35,15 +39,27 @@ pub fn selected(target: &str, items: &[Process]) -> usize {
     if target.is_empty() {
         0
     } else {
-        items
+        let mut hits = items
             .iter()
-            .position(|p| same(target, &p.exe))
-            .map_or(usize::MAX, |i| i + 1)
+            .enumerate()
+            .filter(|(_, p)| same(target, &p.exe));
+        match (hits.next(), hits.next()) {
+            (Some((index, _)), None) => index + 1,
+            _ => usize::MAX,
+        }
     }
 }
 impl Process {
-    pub fn live(&self) -> bool {
-        inspect(self.pid).is_some_and(|(_, s)| same(&s, &self.path))
+    pub fn pin(&self) -> Option<Selection> {
+        let (handle, path) = inspect(self.pid)?;
+        let pinned = Pin::new(self.pid, handle)?;
+        if !same(&path, &self.path) || pinned.born != self.born {
+            return None;
+        }
+        Some(Selection(Arc::new(Mutex::new(BindingState {
+            pin: Some(pinned),
+            ..Default::default()
+        }))))
     }
 }
 unsafe extern "system" fn collect(h: HWND, data: LPARAM) -> i32 {
@@ -61,7 +77,10 @@ unsafe extern "system" fn collect(h: HWND, data: LPARAM) -> i32 {
         if GetWindowTextW(h, title.as_mut_ptr(), 256) == 0 {
             return 1;
         }
-        let Some((_, path)) = inspect(pid) else {
+        let Some((handle, path)) = inspect(pid) else {
+            return 1;
+        };
+        let Some((born, _)) = lifetime(handle.0) else {
             return 1;
         };
         let mut info: SHFILEINFOW = zeroed();
@@ -80,6 +99,7 @@ unsafe extern "system" fn collect(h: HWND, data: LPARAM) -> i32 {
         };
         all.push(Process {
             pid,
+            born,
             title: text(&title),
             exe: exe(&path).into(),
             path,
@@ -110,21 +130,38 @@ pub const RESOLVED: u32 = WM_APP + 7;
 pub static OWNER: AtomicUsize = AtomicUsize::new(0);
 type Title = Option<&'static str>;
 fn read_identity(path: &str) -> Title {
+    checked_identity(path).ok().flatten()
+}
+
+// Automation can ignore an unrecognized image. The installer must distinguish
+// an absent version resource from a file whose identity cannot be read.
+pub(super) fn checked_identity(path: &str) -> Result<Title, ()> {
     use windows_sys::Win32::Storage::FileSystem::*;
     unsafe {
-        let drive = path.get(..3)?;
+        let drive = path.get(..3).ok_or(())?;
         if !drive.ends_with(":\\") || GetDriveTypeW(wide(drive).as_ptr()) != 3 {
-            return None;
+            return Ok(None);
         }
         let name = wide(path);
+        SetLastError(ERROR_SUCCESS);
         let size = GetFileVersionInfoSizeW(name.as_ptr(), null_mut());
-        if !(1..=1024 * 1024).contains(&size) {
-            return None;
+        if size == 0 {
+            return match GetLastError() {
+                ERROR_SUCCESS
+                | ERROR_RESOURCE_DATA_NOT_FOUND
+                | ERROR_RESOURCE_TYPE_NOT_FOUND
+                | ERROR_RESOURCE_NAME_NOT_FOUND
+                | ERROR_RESOURCE_LANG_NOT_FOUND => Ok(None),
+                _ => Err(()),
+            };
+        }
+        if size > 1024 * 1024 {
+            return Err(());
         }
         let mut buf = vec![0u32; (size as usize).div_ceil(4)];
         let data = buf.as_mut_ptr().cast();
         if GetFileVersionInfoW(name.as_ptr(), 0, size, data) == 0 {
-            return None;
+            return Err(());
         }
         let query = |key: &str| {
             let mut v = null_mut();
@@ -147,7 +184,9 @@ fn read_identity(path: &str) -> Title {
             }
             Some((v.cast::<u16>(), len as usize))
         };
-        let (pairs, bytes) = query(r"\VarFileInfo\Translation")?;
+        let Some((pairs, bytes)) = query(r"\VarFileInfo\Translation") else {
+            return Ok(None);
+        };
         for i in 0..(bytes / 4).min(16) {
             let pair = pairs.add(i * 2);
             let prefix = format!(
@@ -167,10 +206,10 @@ fn read_identity(path: &str) -> Title {
                 &field("FileDescription"),
                 &field("CompanyName"),
             ) {
-                return Some(name);
+                return Ok(Some(name));
             }
         }
-        None
+        Ok(None)
     }
 }
 
@@ -278,17 +317,21 @@ fn matching(
 pub enum Presence {
     #[default]
     Missing,
+    Exited,
+    Minimized(&'static str),
     Background(&'static str),
     Foreground(&'static str),
 }
 impl Presence {
-    pub fn detect(binding: &Binding) -> Self {
+    pub fn detect(binding: &Binding, selection: &Selection) -> Self {
         if !matches!(binding, Binding::Poe | Binding::Diablo | Binding::Manual(_)) {
             return Self::Missing;
         }
         struct Search<'a> {
             mode: &'a Binding,
             result: Presence,
+            selected: Option<(u32, u64)>,
+            manual_pid: Option<u32>,
         }
         unsafe extern "system" fn find(h: HWND, data: LPARAM) -> i32 {
             unsafe {
@@ -296,18 +339,41 @@ impl Presence {
                 if IsWindowVisible(h) == 0 || id(h) == GetCurrentProcessId() {
                     return 1;
                 }
-                let foreground = GetForegroundWindow() == h && IsIconic(h) == 0;
-                if !foreground && search.result != Presence::Missing {
+                let minimized = IsIconic(h) != 0;
+                let foreground = !minimized && GetForegroundWindow() == h;
+                let manual = matches!(search.mode, Binding::Manual(_));
+                if !manual && !foreground && matches!(search.result, Presence::Background(_)) {
                     return 1;
                 }
                 if let Some((handle, path)) = inspect(id(h))
                     && let Some(name) = matching(search.mode, &path, id(h), &handle, foreground).0
                 {
+                    if manual {
+                        let pid = id(h);
+                        if let Some(expected) = search.selected {
+                            if lifetime(handle.0).is_none_or(|(born, _)| (pid, born) != expected) {
+                                return 1;
+                            }
+                        } else if search.manual_pid.is_some_and(|p| p != pid) {
+                            search.result = Presence::Missing;
+                            return 0;
+                        }
+                        search.manual_pid = Some(pid)
+                    }
                     if foreground {
                         search.result = Presence::Foreground(name);
-                        return 0;
+                        if !manual || search.selected.is_some() {
+                            return 0;
+                        }
+                    } else if search.result == Presence::Missing
+                        || (!minimized && matches!(search.result, Presence::Minimized(_)))
+                    {
+                        search.result = if minimized {
+                            Presence::Minimized(name)
+                        } else {
+                            Presence::Background(name)
+                        };
                     }
-                    search.result = Presence::Background(name);
                 }
                 1
             }
@@ -315,18 +381,167 @@ impl Presence {
         let mut search = Search {
             mode: binding,
             result: Self::Missing,
+            selected: selection.identity(),
+            manual_pid: None,
         };
         unsafe {
             EnumWindows(Some(find), (&mut search as *mut Search) as isize);
+        }
+        if search.result == Self::Missing
+            && matches!(binding, Binding::Manual(_))
+            && let Ok(state) = selection.0.lock()
+            && let Some(pin) = &state.pin
+            && lifetime(pin.handle.as_raw_handle()).is_some_and(|(_, exit)| exit != 0)
+        {
+            return Self::Exited;
         }
         search.result
     }
 }
 
+// Persist only the executable name. While the program is open, identify the
+// chosen client by an owned process handle and creation time, including on Stop.
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::sync::Arc;
+fn lifetime(h: HANDLE) -> Option<(u64, u64)> {
+    unsafe {
+        let (mut born, mut end, mut kernel, mut user) = (zeroed(), zeroed(), zeroed(), zeroed());
+        let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+        (GetProcessTimes(h, &mut born, &mut end, &mut kernel, &mut user) != 0)
+            .then(|| (ticks(born), ticks(end)))
+    }
+}
+struct Pin {
+    pid: u32,
+    born: u64,
+    handle: OwnedHandle,
+}
+impl Pin {
+    fn new(pid: u32, h: Handle) -> Option<Self> {
+        let born = lifetime(h.0)?.0;
+        // Transfer the sole CloseHandle responsibility to OwnedHandle.
+        let raw = std::mem::ManuallyDrop::new(h).0;
+        Some(Self {
+            pid,
+            born,
+            handle: unsafe { OwnedHandle::from_raw_handle(raw) },
+        })
+    }
+}
+#[derive(Default)]
+struct BindingState {
+    pin: Option<Pin>,
+    checking: bool,
+    rejected: Option<(u32, u64)>,
+}
+#[derive(Clone, Default)]
+pub struct Selection(Arc<Mutex<BindingState>>);
+impl Selection {
+    fn identity(&self) -> Option<(u32, u64)> {
+        self.0
+            .lock()
+            .ok()?
+            .pin
+            .as_ref()
+            .map(|pin| (pin.pid, pin.born))
+    }
+    pub fn selected(&self, name: &str, items: &[Process]) -> usize {
+        if let Some((pid, born)) = self.identity() {
+            return items
+                .iter()
+                .position(|item| item.pid == pid && item.born == born && same(&item.exe, name))
+                .map_or(usize::MAX, |i| i + 1);
+        }
+        selected(name, items)
+    }
+    fn accept(&self, name: &str, pid: u32, handle: &Handle) -> (bool, bool) {
+        let Some((born, _)) = lifetime(handle.0) else {
+            return (false, false);
+        };
+        let Ok(mut state) = self.0.lock() else {
+            return (false, false);
+        };
+        if let Some(p) = &state.pin {
+            let raw = p.handle.as_raw_handle();
+            if unsafe { WaitForSingleObject(raw, 0) } == WAIT_TIMEOUT {
+                return (p.pid == pid && p.born == born, false);
+            }
+            // Never switch to another client that was alive alongside the old one.
+            if lifetime(raw).is_none_or(|(_, exit)| exit == 0 || born <= exit) {
+                return (false, false);
+            }
+        }
+        if state.checking {
+            return (false, true);
+        }
+        if state.rejected.take() == Some((pid, born)) {
+            return (false, false);
+        }
+        state.checking = true;
+        let state_ref = self.0.clone();
+        let name = name.to_owned();
+        let result = std::thread::Builder::new()
+            .name("Resolve client".into())
+            .spawn(move || {
+                updates::background_priority();
+                let found = unique_client(&name, pid)
+                    .then(|| inspect(pid))
+                    .flatten()
+                    .filter(|(_, path)| same(&name, exe(path)))
+                    .and_then(|(h, _)| Pin::new(pid, h))
+                    .filter(|p| p.born == born);
+                if let Ok(mut s) = state_ref.lock() {
+                    s.checking = false;
+                    if let Some(pin) = found {
+                        s.pin = Some(pin);
+                        s.rejected = None
+                    } else {
+                        s.rejected = Some((pid, born))
+                    }
+                }
+                let h = OWNER.load(Ordering::Relaxed) as HWND;
+                if !h.is_null() {
+                    unsafe {
+                        PostMessageW(h, RESOLVED, 0, 0);
+                    }
+                }
+            });
+        if result.is_err() {
+            state.checking = false;
+        }
+        (false, state.checking)
+    }
+}
+fn unique_client(name: &str, pid: u32) -> bool {
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
+    unsafe {
+        let Some(snapshot) = Handle::new(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)) else {
+            return false;
+        };
+        let mut entry: PROCESSENTRY32W = zeroed();
+        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        if Process32FirstW(snapshot.0, &mut entry) == 0 {
+            return false;
+        }
+        let mut found = false;
+        loop {
+            if same(name, &text(&entry.szExeFile)) {
+                if entry.th32ProcessID != pid {
+                    return false;
+                }
+                found = true;
+            }
+            if Process32NextW(snapshot.0, &mut entry) == 0 {
+                return found && GetLastError() == ERROR_NO_MORE_FILES;
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Target {
-    pub io: diagnostics::Io,
     pub binding: Binding,
+    pub selection: Option<Selection>,
     hwnd: usize,
     pid: u32,
     handle: Option<Handle>,
@@ -335,10 +550,7 @@ pub struct Target {
 }
 impl Target {
     pub fn reset(&mut self) {
-        *self = Self {
-            io: self.io,
-            ..Default::default()
-        };
+        *self = Self::default();
     }
     pub fn refresh(&mut self) {
         unsafe {
@@ -364,9 +576,17 @@ impl Target {
             if self.binding == Binding::Everywhere {
                 self.ok = true;
             } else if let Some((handle, path)) = inspect(pid) {
-                let (title, pending) = matching(&self.binding, &path, pid, &handle, true);
-                self.ok = title.is_some();
-                self.pending = pending;
+                if let Binding::Manual(name) = &self.binding {
+                    if same(name, exe(&path))
+                        && let Some(selection) = &self.selection
+                    {
+                        (self.ok, self.pending) = selection.accept(name, pid, &handle);
+                    }
+                } else {
+                    let (title, pending) = matching(&self.binding, &path, pid, &handle, true);
+                    self.ok = title.is_some();
+                    self.pending = pending;
+                }
                 self.handle = Some(handle);
             }
         }
@@ -467,6 +687,7 @@ fn exact_game_images() {
 fn refresh_selection_by_executable() {
     let p = |pid, exe: &str| Process {
         pid,
+        born: 1,
         path: String::new(),
         title: String::new(),
         exe: exe.into(),
@@ -474,6 +695,10 @@ fn refresh_selection_by_executable() {
     };
     let a = [p(3, "a.exe"), p(2, "Игра.exe")];
     assert_eq!(selected("", &a), 0);
+    assert_eq!(
+        selected("a.exe", &[p(8, "a.exe"), p(9, "A.exe")]),
+        usize::MAX
+    );
     assert_eq!(selected("игра.EXE", &a), 2);
     let b = [p(37, "Игра.exe"), p(3, "a.exe")];
     assert_eq!(selected("игра.EXE", &b), 1);

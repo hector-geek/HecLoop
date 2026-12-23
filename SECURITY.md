@@ -6,7 +6,7 @@
 
 Use **Report a vulnerability** under [Security](https://github.com/hector-geek/HecLoop/security) when available. Include the HecLoop version, Windows version, expected behavior and steps to reproduce with sample data. If the button is missing, ask for a private channel in an issue without describing the vulnerability.
 
-Do not post personal information, keys, registry exports or profiles. Check screenshots and diagnostic text before sharing them.
+Do not post personal information, keys, registry exports or profiles. Review screenshots for private information before sharing them.
 
 ## Supported releases and updates
 

@@ -65,7 +65,7 @@ impl Tray {
             n.hWnd = h;
             n.uID = 1;
             n.uCallbackMessage = TRAY;
-            n.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+            n.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
             n.hIcon = self.icon(7 + state.min(2), 16, dpi as f32 / 96.);
             let status = tray_status(state, en);
             for (d, x) in n
@@ -82,13 +82,25 @@ impl Tray {
             } else {
                 (NIM_ADD, NIM_MODIFY)
             };
-            let ok = Shell_NotifyIconW(first, &n) != 0 || Shell_NotifyIconW(retry, &n) != 0;
-            if ok {
-                self.shown = true;
-                self.last = Some(key);
+            let op = if Shell_NotifyIconW(first, &n) != 0 {
+                first
+            } else if Shell_NotifyIconW(retry, &n) != 0 {
+                retry
+            } else {
+                return false;
+            };
+            if op == NIM_ADD {
+                n.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+                Shell_NotifyIconW(NIM_SETVERSION, &n);
             }
-            ok
+            self.shown = true;
+            self.last = Some(key);
+            true
         }
+    }
+    pub fn resume(&mut self, h: HWND, state: usize, en: bool) {
+        self.last = None;
+        self.update(h, state, en);
     }
     pub fn remove(&mut self, h: HWND) {
         self.dismiss();
@@ -123,6 +135,46 @@ struct Menu {
     down: Option<usize>,
     keyboard: bool,
     tip: Option<std::time::Instant>,
+    motion: Motion,
+    ticking: bool,
+}
+impl Menu {
+    fn animate(&mut self, part: Part, on: bool, ms: u64) {
+        if !self.motion.enabled {
+            return;
+        }
+        self.motion.animate(part, on, ms, std::time::Instant::now());
+        if !self.ticking {
+            self.ticking = unsafe { SetTimer(self.hwnd, MOTION, 15, None) != 0 };
+            if !self.ticking {
+                self.motion.reset()
+            }
+        }
+    }
+    fn tick(&mut self) {
+        let now = std::time::Instant::now();
+        self.motion.tick(now, |part| unsafe {
+            let i = match part {
+                Part::TrayRow(i) => i,
+                Part::Toggle(Control::Setting(i)) => i + FIRST_SETTING,
+                _ => {
+                    InvalidateRect(self.hwnd, null(), 0);
+                    return;
+                }
+            };
+            InvalidateRect(
+                self.hwnd,
+                &renderer::native(row(i).inset(-2).scaled(self.scale)),
+                0,
+            );
+        });
+        if self.motion.delay(now).is_none() {
+            unsafe {
+                KillTimer(self.hwnd, MOTION);
+            }
+            self.ticking = false;
+        }
+    }
 }
 
 use std::cell::Cell;
@@ -207,7 +259,7 @@ impl App {
             m.presence = processes::Presence::Missing;
             return;
         }
-        let presence = processes::Presence::detect(mode);
+        let presence = processes::Presence::detect(mode, &self.pins[self.cfg.current]);
         if m.presence != presence {
             m.presence = presence;
             self.tray.repaint();
@@ -225,6 +277,21 @@ impl Tray {
                     ReleaseCapture();
                 }
                 DestroyWindow(m.hwnd);
+                let owner = processes::OWNER.load(std::sync::atomic::Ordering::Relaxed) as HWND;
+                if !owner.is_null() {
+                    PostMessageW(owner, RECONSIDER, 0, 0);
+                }
+            }
+        }
+    }
+    pub(super) fn repaint_language(&self) {
+        if let Some(m) = &self.menu {
+            unsafe {
+                InvalidateRect(
+                    m.hwnd,
+                    &renderer::native(lang_rect().inset(-3).scaled(m.scale)),
+                    0,
+                );
             }
         }
     }
@@ -323,7 +390,13 @@ pub fn menu(a: &mut App) {
             down: None,
             keyboard: false,
             tip: None,
+            motion: Motion::default(),
+            ticking: false,
         });
+        if let Some(menu) = a.tray.menu.as_mut() {
+            menu.motion.enabled = animations();
+            menu.animate(Part::Menu, true, 140);
+        }
         ShowWindow(h, SW_SHOW);
         SetForegroundWindow(h);
         SetFocus(h);
@@ -371,7 +444,20 @@ fn perform(a: &mut App, i: usize) {
         },
         _ => {
             if let Some(c) = control(i) {
+                let before: [bool; 7] = std::array::from_fn(|j| a.option(j));
+                let dark = a.cfg.dark;
                 a.click(c);
+                let after: [bool; 7] = std::array::from_fn(|j| a.option(j));
+                if let Some(menu) = a.tray.menu.as_mut() {
+                    if dark != a.cfg.dark {
+                        menu.animate(Part::Palette, a.cfg.dark, 200);
+                    }
+                    for (j, on) in after.into_iter().enumerate() {
+                        if on != before[j] {
+                            menu.animate(Part::Toggle(Control::Setting(j)), on, 150);
+                        }
+                    }
+                }
                 if i <= 4 {
                     a.observe_menu();
                 }
@@ -497,7 +583,12 @@ unsafe extern "system" fn popup(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRES
                             .take()
                             .or_else(|| Canvas::new(dc, m.size.w, m.size.h, m.scale))
                         {
+                            let recovered = canvas.recover(dc);
+                            let direct = canvas.direct();
                             canvas.frame(dc, damage, |g| draw(a, g));
+                            if recovered || direct != canvas.direct() {
+                                InvalidateRect(h, null(), 0);
+                            }
                             if let Some(m) = a.tray.menu.as_mut() {
                                 m.canvas = Some(canvas)
                             }
@@ -507,6 +598,7 @@ unsafe extern "system" fn popup(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRES
                     }
                     EndPaint(h, &ps);
                 }
+                WM_TIMER if w == MOTION => m.tick(),
                 WM_TIMER if w == 10 => {
                     if let Some(due) = m.tip
                         && std::time::Instant::now() >= due
@@ -543,6 +635,14 @@ unsafe extern "system" fn popup(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRES
                                 std::time::Instant::now() + std::time::Duration::from_millis(400),
                             );
                         }
+                        if hover != m.hover {
+                            if let Some(i) = m.hover {
+                                m.animate(Part::TrayRow(i), false, 90);
+                            }
+                            if let Some(i) = hover {
+                                m.animate(Part::TrayRow(i), true, 90);
+                            }
+                        }
                         m.keyboard = false;
                         for i in [m.hover, hover].into_iter().flatten() {
                             InvalidateRect(
@@ -556,7 +656,13 @@ unsafe extern "system" fn popup(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRES
                 }
                 WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => {
                     KillTimer(h, 10);
-                    m.tip = None;
+                    if m.tip.take().is_some() {
+                        InvalidateRect(
+                            h,
+                            &renderer::native(tip_rect().inset(-2).scaled(m.scale)),
+                            0,
+                        );
+                    }
                     let (inside, item) = hit(m, l);
                     if !inside {
                         a.tray.dismiss();
@@ -729,10 +835,18 @@ fn draw(a: &App, g: &Canvas) {
     let Some(m) = &a.tray.menu else {
         return;
     };
-    let t = Theme::new(a.cfg.dark);
+    let now = std::time::Instant::now();
+    let palette = m.motion.value(Part::Palette, a.cfg.dark, now);
+    let t = Theme::transition(palette);
+    let open = m.motion.value(Part::Menu, true, now);
     let w = MENU_WIDTH;
     g.fill(rect(0, 0, w, MENU_HEIGHT), 0, t.outline);
-    g.border(rect(0, 0, w, MENU_HEIGHT), 12, t.outline, t.card);
+    g.border(
+        rect(0, 0, w, MENU_HEIGHT),
+        12,
+        paint::blend(t.accent, t.outline, open),
+        t.card,
+    );
     for y in [216, 484, 573] {
         g.fill(rect(20, y, w - 40, 1), 0, t.edge);
     }
@@ -742,7 +856,7 @@ fn draw(a: &App, g: &Canvas) {
     let profile = a.cfg.active();
     let process = match &profile.target {
         Binding::Diablo | Binding::Poe => match m.presence {
-            processes::Presence::Missing => format!(
+            processes::Presence::Exited | processes::Presence::Missing => format!(
                 "{} {}",
                 a.l("Авто: ожидание", "Auto: waiting for"),
                 if profile.target == Binding::Poe {
@@ -752,16 +866,18 @@ fn draw(a: &App, g: &Canvas) {
                 }
             ),
             processes::Presence::Foreground(name) => name.into(),
-            processes::Presence::Background(name) => format!(
-                "{} · {}",
-                match name {
-                    "Diablo II: Resurrected" => "D2R",
-                    "Path of Exile 2" => "PoE 2",
-                    "Path of Exile" => "PoE",
-                    _ => name,
-                },
-                a.l("нужен фокус", "focus needed")
-            ),
+            processes::Presence::Minimized(name) | processes::Presence::Background(name) => {
+                format!(
+                    "{} · {}",
+                    match name {
+                        "Diablo II: Resurrected" => "D2R",
+                        "Path of Exile 2" => "PoE 2",
+                        "Path of Exile" => "PoE",
+                        _ => name,
+                    },
+                    a.l("нужен фокус", "focus needed")
+                )
+            }
         },
         _ => a.target_name().to_owned(),
     };
@@ -812,12 +928,15 @@ fn draw(a: &App, g: &Canvas) {
         let valid = allowed(i, a);
         let active = i != 10 && valid && m.hover == Some(i);
         let pressed = active && m.down == Some(i);
+        let heat = if i != 10 && valid {
+            m.motion.value(Part::TrayRow(i), active, now)
+        } else {
+            0.
+        };
         let bg = if pressed || active && m.keyboard {
             t.soft
-        } else if active {
-            t.hover
         } else {
-            t.card
+            paint::blend(t.card, t.hover, heat)
         };
         let fg = if !valid {
             t.dim
@@ -835,7 +954,7 @@ fn draw(a: &App, g: &Canvas) {
             g.mid(rect(r.x + 10, r.y, r.w, r.h), a.start_text(), 16, 0xffffff);
             continue;
         }
-        if active {
+        if active || heat > 0. {
             g.fill(r, 8, bg);
         }
         if i == 0 {
@@ -883,18 +1002,20 @@ fn draw(a: &App, g: &Canvas) {
                 } else {
                     a.option(i - FIRST_SETTING)
                 };
-                let track = if !valid {
-                    t.outline
-                } else if on {
-                    0x4374df
-                } else if a.cfg.dark {
-                    0x414a5b
+                let pos = if i == 9 {
+                    palette
                 } else {
-                    0xb7bfce
+                    m.motion
+                        .value(Part::Toggle(Control::Setting(i - FIRST_SETTING)), on, now)
+                };
+                let track = if valid {
+                    paint::blend(if a.cfg.dark { 0x414a5b } else { 0xb7bfce }, 0x4374df, pos)
+                } else {
+                    t.outline
                 };
                 g.fill(rect(w - 54, cy - 9, 32, 18), 9, track);
                 g.fill(
-                    rect(w - 51 + if on { 14 } else { 0 }, cy - 6, 12, 12),
+                    rect(w - 51 + (14. * pos).round() as i32, cy - 6, 12, 12),
                     6,
                     if valid { 0xffffff } else { t.dim },
                 );

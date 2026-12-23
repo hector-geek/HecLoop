@@ -1,4 +1,11 @@
-use hecloop::{engine::*, keys::*, layout::*, profiles::*, scheduler::*};
+use hecloop::{
+    engine::*,
+    keys::*,
+    layout::*,
+    motion::{Motion, Part, row},
+    profiles::*,
+    scheduler::*,
+};
 use std::{
     mem::{size_of, zeroed},
     ptr::{null, null_mut},
@@ -15,14 +22,16 @@ const AUTHOR: &str = env!("CARGO_PKG_AUTHORS");
 mod resources;
 use resources::*;
 mod access;
-mod diagnostics;
 mod files;
+mod guard;
 mod help;
 mod http;
 mod install;
 mod updates;
 const UPDATE: u32 = WM_APP + 4;
 const RELEASED: u32 = WM_APP + 5;
+const BACKGROUND: u32 = WM_APP + 17;
+const RECONSIDER: u32 = WM_APP + 18;
 mod input;
 mod language;
 mod paint;
@@ -39,7 +48,10 @@ const TRAY: u32 = WM_APP + 2;
 const TOGGLE: u32 = WM_APP + 3;
 use std::cell::RefCell;
 use windows_sys::Win32::{System::Com::*, UI::HiDpi::*};
-thread_local! {static APP:RefCell<Option<App>>=const{RefCell::new(None)};}
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    static UPDATE_DEFERRED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 fn alert(s: &str) {
     unsafe {
         MessageBoxW(
@@ -67,6 +79,13 @@ pub fn run() {
 fn start() {
     unsafe {
         let boot = install::Boot::mode();
+        // A replacement launched in the background must fail silently. The
+        // helper detects an unsuccessful start and restores the previous EXE.
+        let alert_start = |message: &str| {
+            if !boot.quiet() {
+                alert(message);
+            }
+        };
         if matches!(boot, install::Boot::Normal) && install::busy() {
             return;
         }
@@ -87,13 +106,13 @@ fn start() {
             return;
         }
         let Ok((store, mut cfg)) = registry::Store::open() else {
-            alert(
+            alert_start(
                 "Не удалось открыть настройки. Проверьте реестр.\nCannot load settings. Check registry access and format.",
             );
             return;
         };
         if cfg.single && mutex.is_none() {
-            alert(if cfg.en {
+            alert_start(if cfg.en {
                 "Could not protect against multiple instances"
             } else {
                 "Ошибка защиты от двойного запуска"
@@ -101,16 +120,23 @@ fn start() {
             return;
         }
         let en = cfg.en;
-        let mut update_error = None;
-        if !exists && matches!(boot, install::Boot::Normal) {
-            match install::startup() {
-                Ok(true) => return,
-                Err(e) => update_error = Some(e),
-                Ok(false) => {}
+        let mut staged = install::staged();
+        if !exists
+            && matches!(boot, install::Boot::Normal)
+            && let Ok(Some(file)) = staged
+            && file.auto
+            && registry::auto_updates()
+            && hecloop::update_policy::permission(&cfg.active().target, false, false, false, true)
+                == hecloop::update_policy::Permission::Direct
+        {
+            match install::launch(file, &cfg.active().target, true, false) {
+                Ok(()) => return,
+                Err(e) => staged = Err(e),
             }
         }
         let inst = GetModuleHandleW(null());
         let wc = WNDCLASSEXW {
+            style: CS_DBLCLKS,
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(window),
             hInstance: inst,
@@ -128,7 +154,7 @@ fn start() {
             ..zeroed()
         };
         if RegisterClassExW(&wc) == 0 {
-            alert(if en {
+            alert_start(if en {
                 "Window registration failed"
             } else {
                 "Ошибка класса окна"
@@ -161,7 +187,7 @@ fn start() {
         if GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) < 0 {
             dx = dpi
         }
-        let scale = |n: i32| n * dx as i32 / 96;
+        let scale = |n: i32| (n * dx as i32 + 48) / 96;
         bounds = renderer::native(rect(0, 0, scale(w.max(644)), scale(h.max(455))));
 
         let width = (bounds.right - bounds.left).min(mw);
@@ -177,10 +203,11 @@ fn start() {
             top.clamp(work.top, work.bottom - height)
         };
         let hwnd = CreateWindowExW(
-            0,
+            WS_EX_APPWINDOW,
             class.as_ptr(),
             wide(NAME).as_ptr(),
-            WS_OVERLAPPEDWINDOW,
+            // Never create a native caption, even for the first DWM frame.
+            WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX,
             x,
             y,
             width,
@@ -191,7 +218,7 @@ fn start() {
             null(),
         );
         if hwnd.is_null() {
-            alert(if en {
+            alert_start(if en {
                 "Window creation failed"
             } else {
                 "Ошибка создания окна"
@@ -199,7 +226,7 @@ fn start() {
             return;
         }
         let Some(worker) = worker::Worker::new(hwnd) else {
-            alert(if en {
+            alert_start(if en {
                 "Engine initialization failed"
             } else {
                 "Ошибка запуска таймера"
@@ -229,6 +256,10 @@ fn start() {
             state: 0,
             startup: registry::startup(),
             processes: Vec::new(),
+            scan: None,
+            file_job: None,
+            confirm_exit: false,
+            pins: std::array::from_fn(|_| Default::default()),
             popup: None,
             profile_dialog: None,
             interval: None,
@@ -247,9 +278,12 @@ fn start() {
             high: 0,
             tip: None,
             slide: None,
+            motion: Motion::default(),
+            motion_timer: None,
         };
         processes::OWNER.store(hwnd as usize, std::sync::atomic::Ordering::Relaxed);
-        a.update_boot(boot, update_error);
+        a.motion.enabled = animations();
+        a.update_boot(boot, staged);
         a.apply_theme();
         a.resize();
         a.rebind();
@@ -257,44 +291,40 @@ fn start() {
             a.set_top(true);
         }
         a.sync_tray();
-        if a.cfg.tray {
+        if a.cfg.tray || boot.quiet() {
             a.hide();
+        }
+        if !boot.quiet() {
+            if startup_warning {
+                a.warning(
+                    "Проверьте автозагрузку Windows. Не удалось перенести запись.",
+                    "Check Windows startup. The entry could not be migrated.",
+                );
+            } else if warning {
+                a.warning(
+                    "Восстановлены доступные настройки. Повреждённые данные пропущены.",
+                    "Recovered available settings. Invalid data was skipped.",
+                );
+            }
         }
         let show = !a.hidden;
         let maximized = a.cfg.maximized;
         a.tracking = true;
         APP.with(|v| v.replace(Some(a)));
         if show {
-            ShowWindow(hwnd, if maximized { SW_SHOWMAXIMIZED } else { SW_SHOW });
+            ShowWindow(
+                hwnd,
+                if boot.quiet() {
+                    SW_SHOWNOACTIVATE
+                } else if maximized {
+                    SW_SHOWMAXIMIZED
+                } else {
+                    SW_SHOW
+                },
+            );
             UpdateWindow(hwnd);
         }
         boot.ready();
-        if startup_warning {
-            MessageBoxW(
-                hwnd,
-                wide(if en {
-                    "Check Windows startup. The entry could not be migrated."
-                } else {
-                    "Проверьте автозагрузку Windows. Не удалось перенести запись."
-                })
-                .as_ptr(),
-                wide(NAME).as_ptr(),
-                MB_ICONWARNING,
-            );
-        }
-        if warning {
-            MessageBoxW(
-                hwnd,
-                wide(if en {
-                    "Recovered available settings. Invalid data was skipped."
-                } else {
-                    "Восстановлены доступные настройки. Повреждённые данные пропущены."
-                })
-                .as_ptr(),
-                wide(NAME).as_ptr(),
-                MB_ICONWARNING,
-            );
-        }
         let mut msg = zeroed();
         let access = access::service();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
@@ -331,8 +361,7 @@ unsafe extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESU
         if m == WM_ERASEBKGND {
             return 1;
         }
-        // Keep the resizable overlapped window and native system commands.
-        // Only the non-client geometry and caption pixels belong to HecLoop.
+        // Both forms of NCCALCSIZE start with the proposed window RECT.
         if m == WM_NCCALCSIZE && l != 0 {
             if IsZoomed(h) != 0 {
                 let area = &mut *(l as *mut RECT);
@@ -360,10 +389,65 @@ unsafe extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESU
                 y: 496 * dpi / 96,
             };
             if GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi) != 0 {
+                r.ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left;
+                r.ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top;
+                r.ptMaxSize.x = mi.rcWork.right - mi.rcWork.left;
+                r.ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top;
                 min.x = min.x.min(mi.rcWork.right - mi.rcWork.left);
                 min.y = min.y.min(mi.rcWork.bottom - mi.rcWork.top);
             }
             r.ptMinTrackSize = min;
+            return 0;
+        }
+        // Run native menu tracking outside the App borrow. Dispatch its command
+        // through the same path as caption buttons and system accelerators.
+        if (m == WM_SYSKEYDOWN && w == VK_SPACE as usize && l & (1 << 29) != 0)
+            || (m == WM_NCRBUTTONUP && w == HTCAPTION as usize)
+        {
+            let mut p = POINT {
+                x: l as i16 as i32,
+                y: (l >> 16) as i16 as i32,
+            };
+            if m == WM_SYSKEYDOWN {
+                p = POINT { x: 0, y: 0 };
+                ClientToScreen(h, &mut p);
+            }
+            let menu = GetSystemMenu(h, 0);
+            if !menu.is_null() {
+                let zoom = IsZoomed(h) != 0;
+                for (cmd, enabled) in [
+                    (SC_RESTORE, zoom),
+                    (SC_MAXIMIZE, !zoom),
+                    (SC_SIZE, !zoom),
+                    (SC_MOVE, !zoom),
+                ] {
+                    EnableMenuItem(menu, cmd, if enabled { MF_ENABLED } else { MF_GRAYED });
+                }
+                let cmd = TrackPopupMenu(
+                    menu,
+                    TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                    p.x,
+                    p.y,
+                    0,
+                    h,
+                    null(),
+                );
+                if cmd > 0 {
+                    PostMessageW(h, WM_SYSCOMMAND, cmd as usize, 0);
+                }
+                return 0;
+            }
+        }
+        if m == WM_SYSCHAR && w == VK_SPACE as usize {
+            return 0;
+        }
+        if m == WM_NCLBUTTONDBLCLK && w == HTCAPTION as usize {
+            let cmd = if IsZoomed(h) != 0 {
+                SC_RESTORE
+            } else {
+                SC_MAXIMIZE
+            };
+            PostMessageW(h, WM_SYSCOMMAND, cmd as usize, 0);
             return 0;
         }
         if m == WM_DESTROY {
@@ -372,6 +456,12 @@ unsafe extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESU
         }
         let result = APP.with(|cell| {
             let Ok(mut slot) = cell.try_borrow_mut() else {
+                // A native file dialog may run its own message loop. Keep the
+                // channel wakeup until the outer command returns.
+                if m == UPDATE || m == BACKGROUND || m == RECONSIDER {
+                    UPDATE_DEFERRED.set(true);
+                    return Some(0);
+                }
                 if m == WM_PAINT {
                     ValidateRect(h, null());
                     return Some(0);
@@ -389,10 +479,25 @@ unsafe extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESU
             if app.h != h {
                 return None;
             }
-            app.handle(m, w, l)
+            let was_editing = app.updates.ready.is_some() && app.editing();
+            let result = app.handle(m, w, l);
+            if was_editing
+                && !app.editing()
+                && app.updates.ready.is_some()
+                && m != WM_CLOSE
+                && m != WM_ENDSESSION
+            {
+                app.consider_install();
+            }
+            if UPDATE_DEFERRED.replace(false) {
+                PostMessageW(h, UPDATE, 0, 0);
+                PostMessageW(h, BACKGROUND, 0, 0);
+                PostMessageW(h, RECONSIDER, 0, 0);
+            }
+            result
         });
-        // Present the pressed state before process enumeration, even for a fast click.
-        if m == WM_LBUTTONDOWN && result.is_some() {
+        // Present the pressed state even for a fast click.
+        if matches!(m, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK) && result.is_some() {
             UpdateWindow(h);
         }
         match result {
@@ -422,6 +527,23 @@ impl App {
     fn handle(&mut self, m: u32, w: WPARAM, l: LPARAM) -> Option<isize> {
         unsafe {
             let h = self.h;
+            if self.updates.locked()
+                && matches!(
+                    m,
+                    WM_INPUT
+                        | WM_HOTKEY
+                        | TOGGLE
+                        | WM_KEYDOWN
+                        | WM_CHAR
+                        | WM_LBUTTONDOWN
+                        | WM_LBUTTONDBLCLK
+                        | WM_LBUTTONUP
+                        | TRAY
+                        | WM_CLOSE
+                )
+            {
+                return Some(0);
+            }
             if m == self.restoremsg && m != 0 {
                 self.restore();
                 return Some(0);
@@ -435,18 +557,43 @@ impl App {
                 return Some(0);
             }
             match m {
+                RECONSIDER => self.consider_install(),
+                BACKGROUND => self.complete_io(),
                 processes::RESOLVED => {
                     self.worker.changed();
                     self.observe_menu();
                     self.observe_help();
                 }
+                WM_DWMCOMPOSITIONCHANGED
+                | WM_THEMECHANGED
+                | WM_DISPLAYCHANGE
+                | WM_SETTINGCHANGE
+                | WM_STYLECHANGED
+                    if m != WM_STYLECHANGED
+                        || w as i32 == GWL_STYLE && l != 0 && {
+                            let style = &*(l as *const STYLESTRUCT);
+                            (style.styleOld ^ style.styleNew) & (WS_THICKFRAME | WS_CAPTION) != 0
+                        } =>
+                {
+                    if m == WM_DISPLAYCHANGE
+                        || m == WM_SETTINGCHANGE && w == SPI_SETWORKAREA as usize
+                    {
+                        self.fit_work_area();
+                    }
+                    self.motion.enabled = animations();
+                    self.apply_theme();
+                    self.resize();
+                    self.redraw();
+                    return None;
+                }
                 WM_NCHITTEST => return Some(self.hit_frame(l) as isize),
-                WM_NCLBUTTONDOWN if w == HTMAXBUTTON as usize => {
+                WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if w == HTMAXBUTTON as usize => {
                     let r = self.layout.at(Control::Maximize);
                     self.press(r.x + 1, r.y + 1)
                 }
                 UPDATE => self.update_event(),
-                RELEASED => self.released(),
+                WM_TIMECHANGE => self.scheduled_check(),
+                RELEASED => self.released(w == 0),
                 WM_PAINT => {
                     let regions = renderer::update_regions(h);
                     let mut ps = zeroed();
@@ -474,7 +621,7 @@ impl App {
                         r.top,
                         r.right - r.left,
                         r.bottom - r.top,
-                        SWP_NOACTIVATE | SWP_NOZORDER,
+                        SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED,
                     );
                     self.resize();
                     self.sync_tray();
@@ -488,13 +635,15 @@ impl App {
                     }
                 }
                 WM_TIMER => match w {
+                    updates::TIMER => self.scheduled_check(),
                     10 | 11 => self.tick_header(w),
-                    help::ANIMATION => self.animate_help(),
+                    MOTION => self.tick_motion(),
                     2 => {
                         self.flush();
                     }
                     3 => {
                         KillTimer(h, 3);
+                        self.confirm_exit = false;
                         self.notice.clear();
                         self.foot()
                     }
@@ -505,7 +654,7 @@ impl App {
                     }
                     _ => {}
                 },
-                WM_LBUTTONDOWN => {
+                WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                     let (x, y) = self.point(l);
                     self.press(x, y)
                 }
@@ -586,8 +735,25 @@ impl App {
                         }
                     }
                 }
-                WM_KILLFOCUS => {
+                WM_ACTIVATEAPP if w == 0 => {
                     self.cancel_tip();
+                    self.leave();
+                    return None;
+                }
+                WM_CANCELMODE => {
+                    self.cancel_tip();
+                    self.leave();
+                    if let Some(c) = self.down.take() {
+                        self.damage_control(c)
+                    }
+                    if self.popup.is_some() {
+                        self.close_popup()
+                    }
+                    return None;
+                }
+                WM_KILLFOCUS => {
+                    self.reset_motion();
+                    self.track_leave = false;
                     self.commit_interval();
                     if self.popup.is_some() {
                         self.close_popup();
@@ -668,7 +834,8 @@ impl App {
                 STATE => {
                     if w == 3 {
                         self.running = false;
-                        self.prepare_update();
+                        self.released(false);
+                        self.reset_install();
                         self.state = 0;
                         self.sync_tray();
                         self.refresh_help();
@@ -691,6 +858,8 @@ impl App {
                     match w as u32 {
                         PBT_APMSUSPEND => {
                             self.suspended = true;
+                            self.reset_motion();
+                            self.pause_updates();
                             if self.running {
                                 self.worker.send(worker::Command::Stop);
                                 self.state = 2;
@@ -698,12 +867,19 @@ impl App {
                                 self.sync_tray();
                             }
                         }
-                        PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND | PBT_APMRESUMECRITICAL => {
+                        PBT_APMRESUMEAUTOMATIC
+                        | PBT_APMRESUMESUSPEND
+                        | PBT_APMRESUMECRITICAL
+                        | PBT_APMRESUMESTANDBY => {
                             if self.suspended && self.running {
-                                self.worker
-                                    .send(worker::Command::Start(self.cfg.active().clone()))
+                                self.worker.send(worker::Command::Start(
+                                    self.cfg.active().clone(),
+                                    self.pins[self.cfg.current].clone(),
+                                ))
                             }
                             self.suspended = false;
+                            self.resume_updates();
+                            self.tray.resume(h, self.state, self.cfg.en);
                             self.worker.changed();
                             self.redraw();
                         }
@@ -711,9 +887,12 @@ impl App {
                     }
                     return Some(1);
                 }
-                TRAY => match l as u32 {
-                    WM_LBUTTONDBLCLK => self.restore(),
-                    WM_RBUTTONUP => {
+                TRAY => match l as u32 & 0xffff {
+                    WM_LBUTTONDBLCLK | 0x401 => self.restore(), // NIN_KEYSELECT
+                    WM_CONTEXTMENU | WM_RBUTTONUP => {
+                        if self.tray.open() {
+                            return Some(0);
+                        }
                         if self.profile_dialog.is_some() {
                             self.restore();
                             return Some(0);
@@ -721,7 +900,8 @@ impl App {
                         self.end_help();
                         self.close_popup();
                         self.commit_interval();
-                        self.leave();
+                        self.reset_motion();
+                        self.foot();
                         tray::menu(self);
                         self.worker.changed();
                     }
@@ -732,6 +912,10 @@ impl App {
                     self.flush();
                     return Some(1);
                 }
+                WM_CLOSE if self.file_job.is_some() => self.warning(
+                    "Дождитесь завершения работы с файлом.",
+                    "Wait for the profile file operation to finish.",
+                ),
                 WM_CLOSE if self.profile_dialog.is_some() => {
                     self.profile_dialog = None;
                     self.redraw();
@@ -744,20 +928,17 @@ impl App {
                     self.sync_tray();
                     self.commit_interval();
                     self.remember();
-                    if !self.flush()
-                        && m == WM_CLOSE
-                        && MessageBoxW(
-                            h,
-                            wide(self.l(
-                                "Не удалось сохранить настройки. Выйти без сохранения?",
-                                "Save failed. Exit without saving?",
-                            ))
-                            .as_ptr(),
-                            wide(NAME).as_ptr(),
-                            MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
-                        ) != IDYES
-                    {
-                        self.redraw();
+                    let confirmed = self.confirm_exit;
+                    if !self.flush() && m == WM_CLOSE && !confirmed {
+                        if self.hidden {
+                            self.restore()
+                        }
+                        self.end_help();
+                        self.close_popup();
+                        self.warning("Не удалось сохранить настройки. Повторите закрытие в течение 5 секунд для выхода без сохранения.",
+                            "Save failed. Close again within 5 seconds to exit without saving.");
+                        self.confirm_exit = true;
+                        SetTimer(h, 3, 5000, None);
                         return Some(0);
                     }
                     self.hot.clear(h);

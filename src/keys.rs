@@ -1,5 +1,5 @@
 // Positional values are part of the persisted 2.5.4 format.
-pub const KEYS: [(&str, u16); 118] = [
+pub const KEYS: [(&str, u16); 119] = [
     ("0", 48),
     ("1", 49),
     ("2", 50),
@@ -118,7 +118,16 @@ pub const KEYS: [(&str, u16); 118] = [
     ("XButton2 / G5", 6),
     ("WheelUp", 0),
     ("WheelDown", 0),
+    // Append to preserve the key IDs of every existing TKC profile.
+    ("F1", 112),
 ];
+pub const F1_ACTION: usize = 118;
+pub const fn is_mouse(key: usize) -> bool {
+    matches!(key, 111..=117)
+}
+pub const fn is_wheel(key: usize) -> bool {
+    matches!(key, 116 | 117)
+}
 pub const HOT: [(&str, u16); 109] = [
     ("F1", 112),
     ("F2", 113),

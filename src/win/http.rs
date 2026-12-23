@@ -8,6 +8,39 @@ use std::{
 };
 use windows_sys::Win32::Networking::WinHttp::*;
 
+fn retry_seconds(value: &str, now: u64) -> Option<u64> {
+    use windows_sys::Win32::System::Time::SystemTimeToFileTime;
+    if let Ok(n) = value.trim().parse::<u64>() {
+        return Some(n);
+    }
+    if !value.ends_with(" GMT") {
+        return None;
+    }
+    unsafe {
+        let mut st = std::mem::zeroed();
+        let mut ft = std::mem::zeroed();
+        if WinHttpTimeToSystemTime(wide(value).as_ptr(), &mut st) == 0
+            || SystemTimeToFileTime(&st, &mut ft) == 0
+        {
+            return None;
+        }
+        let ticks = (u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime);
+        Some(
+            (ticks / 10_000_000)
+                .saturating_sub(11_644_473_600)
+                .saturating_sub(now),
+        )
+    }
+}
+#[test]
+fn server_retry_delay() {
+    assert_eq!(retry_seconds(" 90 ", 7), Some(90));
+    assert_eq!(
+        retry_seconds("Thu, 01 Jan 2026 00:00:00 GMT", 1767225590),
+        Some(10)
+    );
+    assert_eq!(retry_seconds("NaN", 0), None);
+}
 struct Internet(*mut c_void);
 impl Internet {
     fn new(h: *mut c_void) -> Result<Self> {
@@ -25,11 +58,23 @@ impl Drop for Internet {
         }
     }
 }
-pub fn get(
+pub enum Response {
+    Unchanged,
+    Body(Vec<u8>, Option<String>),
+}
+pub fn get(address: &str, limit: usize, step: impl FnMut(usize) -> Result<()>) -> Result<Vec<u8>> {
+    match request(address, limit, None, step)? {
+        Response::Body(data, _) => Ok(data),
+        Response::Unchanged => Err(Error::Invalid),
+    }
+}
+
+pub fn request(
     address: &str,
     limit: usize,
+    etag: Option<&str>,
     mut step: impl FnMut(usize) -> Result<()>,
-) -> Result<Vec<u8>> {
+) -> Result<Response> {
     let start = Instant::now();
     let mut check = |n| {
         if start.elapsed() > Duration::from_secs(60) {
@@ -76,7 +121,17 @@ pub fn get(
                 return Err(Error::Offline);
             }
             check(0)?;
-            if WinHttpSendRequest(req.0, null(), 0, null(), 0, 0, 0) == 0
+            let header = etag
+                .filter(|s| {
+                    hop == 0
+                        && address == hecloop::update::LATEST
+                        && hecloop::update_policy::valid_tag(s)
+                })
+                .map(|s| wide(&format!("If-None-Match: {s}\r\n")));
+            let (ptr, len) = header
+                .as_ref()
+                .map_or((null(), 0), |h| (h.as_ptr(), (h.len() - 1) as u32));
+            if WinHttpSendRequest(req.0, ptr, len, null(), 0, 0, 0) == 0
                 || WinHttpReceiveResponse(req.0, null_mut()) == 0
             {
                 return Err(Error::Offline);
@@ -92,6 +147,26 @@ pub fn get(
             ) == 0
             {
                 return Err(Error::Offline);
+            }
+            if matches!(code, 403 | 429) {
+                let mut value = [0u16; 96];
+                let mut size = size_of_val(&value) as u32;
+                if WinHttpQueryHeaders(
+                    req.0,
+                    WINHTTP_QUERY_RETRY_AFTER,
+                    null(),
+                    value.as_mut_ptr().cast(),
+                    &mut size,
+                    null_mut(),
+                ) != 0
+                    && let Some(delay) = retry_seconds(&text(&value), super::updates::now())
+                {
+                    return Err(Error::RetryAfter(delay));
+                }
+            }
+            if code == 304 && header.is_some() {
+                check(0)?;
+                return Ok(Response::Unchanged);
             }
             if status(code)? {
                 let mut next = [0u16; 8193];
@@ -110,6 +185,19 @@ pub fn get(
                 location = text(&next);
                 continue;
             }
+            let mut tag = [0u16; 513];
+            let mut size = size_of_val(&tag) as u32;
+            let validator = (address == hecloop::update::LATEST
+                && hop == 0
+                && WinHttpQueryHeaders(
+                    req.0,
+                    WINHTTP_QUERY_ETAG,
+                    null(),
+                    tag.as_mut_ptr().cast(),
+                    &mut size,
+                    null_mut(),
+                ) != 0)
+                .then(|| text(&tag));
             let mut body = Vec::new();
             let mut buf = [0u8; 32768];
             loop {
@@ -120,7 +208,7 @@ pub fn get(
                 }
                 if n == 0 {
                     check(body.len())?;
-                    return Ok(body);
+                    return Ok(Response::Body(body, validator));
                 }
                 if body.len() + n as usize > limit {
                     return Err(Error::Invalid);

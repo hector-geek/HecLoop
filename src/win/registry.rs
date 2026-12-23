@@ -92,6 +92,9 @@ impl Key {
 struct WriteLock(Handle);
 impl WriteLock {
     fn acquire() -> Result<Self, ()> {
+        Self::wait(1000)
+    }
+    fn wait(timeout: u32) -> Result<Self, ()> {
         unsafe {
             let h = Handle::new(CreateMutexW(
                 null(),
@@ -100,7 +103,7 @@ impl WriteLock {
             ))
             .ok_or(())?;
             if !matches!(
-                WaitForSingleObject(h.0, 1000),
+                WaitForSingleObject(h.0, timeout),
                 WAIT_OBJECT_0 | WAIT_ABANDONED
             ) {
                 return Err(());
@@ -236,7 +239,8 @@ impl Store {
         if Config::decode(&new).as_ref() != Some(c) {
             return Err(());
         }
-        let _lock = WriteLock::acquire()?;
+        // A competing writer should not freeze interactive profile edits.
+        let _lock = WriteLock::wait(0)?;
         if self.key.get("Current", REG_BINARY)? != self.base {
             return Err(());
         }
@@ -362,28 +366,36 @@ pub fn auto_updates() -> bool {
 }
 impl Store {
     pub fn set_updates(&self, on: bool) -> Result<(), ()> {
-        let _lock = WriteLock::acquire()?;
+        let _lock = WriteLock::wait(0)?;
         self.key.set(
             "Settings.AutoUpdates",
             REG_DWORD,
             &u32::from(on).to_le_bytes(),
         )
     }
-    pub fn claim_check(&self, now: u64, force: bool) -> Result<bool, ()> {
-        let _lock = WriteLock::acquire()?;
-        let last = self
-            .key
-            .get("UpdateChecked", REG_QWORD)?
-            .and_then(|b| b.try_into().ok())
-            .map(u64::from_le_bytes)
-            .unwrap_or(0);
-        if !auto_updates() || (!force && !hecloop::update::due(true, last, now)) {
-            return Ok(false);
-        }
+    pub fn schedule(&self) -> hecloop::update_policy::Schedule {
         self.key
-            .set("UpdateChecked", REG_QWORD, &now.to_le_bytes())?;
-        Ok(true)
+            .get("UpdateSchedule", REG_BINARY)
+            .ok()
+            .flatten()
+            .map(|raw| hecloop::update_policy::Schedule::decode(&raw))
+            .unwrap_or_default()
     }
+    pub fn save_schedule(&self, schedule: &hecloop::update_policy::Schedule) -> Result<(), ()> {
+        let encoded = schedule.encode();
+        if self.key.get("UpdateSchedule", REG_BINARY)?.as_ref() == Some(&encoded) {
+            return Ok(());
+        }
+        self.key.set("UpdateSchedule", REG_BINARY, &encoded)
+    }
+}
+
+pub fn saved_binding() -> Option<Binding> {
+    let raw = Key::open(CURRENT, false)
+        .ok()??
+        .get("Current", REG_BINARY)
+        .ok()??;
+    Some(Config::decode(&raw)?.active().target.clone())
 }
 
 #[cfg(test)]
@@ -520,8 +532,12 @@ mod migration_tests {
         let (store, original) = site.read().unwrap();
         assert_eq!(store.key.num("AutoUpdates", 0), Ok(0));
         store.set_updates(true).unwrap();
+        let mut schedule = store.schedule();
+        schedule.checked(123, Some("\"v\"".into()), None);
+        store.save_schedule(&schedule).unwrap();
         let (again, profile) = site.read().unwrap();
         assert_eq!(profile, original);
+        assert_eq!(again.schedule(), schedule);
         assert_eq!(again.key.num("AutoUpdates", 0), Ok(1));
         again.set_updates(false).unwrap();
         assert_eq!(site.read().unwrap().0.key.num("AutoUpdates", 0), Ok(0));

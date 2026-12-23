@@ -1,6 +1,7 @@
 //! The helper is a temporary, byte-checked copy of the running program.
 //! No command-line parameter selects an executable, directory or download URL.
-use super::{Handle, registry, wide};
+use super::{Binding, Handle, guard, registry, wide};
+use hecloop::semver::Version;
 use hecloop::update::*;
 use std::ptr::null;
 use std::{
@@ -59,7 +60,7 @@ fn new_file(path: &Path, parts: &[&[u8]]) -> Result<()> {
     }
     Ok(())
 }
-fn unpack(bytes: &[u8]) -> Result<&[u8]> {
+fn unpack(bytes: &[u8]) -> Result<(Version, &[u8])> {
     let n = bytes
         .iter()
         .take(MAX_JSON)
@@ -67,8 +68,49 @@ fn unpack(bytes: &[u8]) -> Result<&[u8]> {
         .ok_or(Error::Integrity)?
         + 1;
     let exe = bytes.get(n + 64..).ok_or(Error::Integrity)?;
-    Manifest::verify(&bytes[..n], &bytes[n..n + 64], None)?.check_exe(exe)?;
-    Ok(exe)
+    let manifest = Manifest::verify(&bytes[..n], &bytes[n..n + 64], None)?;
+    manifest.check_exe(exe)?;
+    Ok((manifest.version, exe))
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ready {
+    pub version: Version,
+    pub auto: bool,
+}
+impl Ready {
+    pub fn validate(self) -> Result<()> {
+        let bytes = read(&pending(self.auto)?)?;
+        if unpack(&bytes)?.0 != self.version {
+            return Err(Error::Integrity);
+        }
+        Ok(())
+    }
+}
+pub fn staged() -> Result<Option<Ready>> {
+    let mut ready: Option<Ready> = None;
+    let mut error = None;
+    for auto in [true, false] {
+        let path = pending(auto)?;
+        if !path.try_exists().map_err(|_| Error::Storage)? {
+            continue;
+        }
+        match read(&path).and_then(|b| unpack(&b).map(|(v, _)| v)) {
+            Ok(version) if ready.is_none_or(|r| version > r.version) => {
+                ready = Some(Ready { version, auto })
+            }
+            Ok(_) => {}
+            Err(e) => {
+                if e != Error::Storage {
+                    discard(auto);
+                }
+                error = Some(e)
+            }
+        }
+    }
+    if let (None, Some(e)) = (ready, error) {
+        return Err(e);
+    }
+    Ok(ready)
 }
 pub struct Staged(PathBuf);
 impl Drop for Staged {
@@ -132,7 +174,14 @@ pub fn busy() -> bool {
         .is_some()
     }
 }
-pub fn launch(auto: bool) -> Result<()> {
+pub fn launch(ready: Ready, mode: &Binding, automatic: bool, quiet: bool) -> Result<()> {
+    ready.validate()?;
+    if registry::saved_binding().as_ref() != Some(mode)
+        || !guard::clear(mode)
+        || automatic && !registry::auto_updates()
+    {
+        return Err(Error::Busy);
+    }
     let path = env::current_exe().map_err(|_| Error::Storage)?;
     if path.file_name() != Some(EXE.as_ref()) {
         return Err(Error::Storage);
@@ -149,7 +198,10 @@ pub fn launch(auto: bool) -> Result<()> {
         let mut child = Command::new(&helper)
             .arg(APPLY)
             .arg(pid.to_string())
-            .arg(if auto { "auto" } else { "manual" })
+            .arg(if ready.auto { "auto" } else { "manual" })
+            .arg(ready.version.to_string())
+            .arg(if automatic { "scheduled" } else { "requested" })
+            .arg(if quiet { "quiet" } else { "show" })
             .spawn()
             .map_err(|_| Error::Storage)?;
         // Only exit the application once the helper holds the installation lock.
@@ -166,11 +218,20 @@ pub fn launch(auto: bool) -> Result<()> {
     }
     result
 }
-fn swap(parent: u32, auto: bool) -> Result<()> {
+fn swap(
+    parent: u32,
+    ready_file: Ready,
+    automatic: bool,
+    display: &str,
+    mode: &Binding,
+) -> Result<()> {
     let live = sibling(EXE)?;
-    let stage = pending(auto)?;
+    let stage = pending(ready_file.auto)?;
     let contents = read(&stage)?;
-    let next = unpack(&contents)?;
+    let (version, next) = unpack(&contents)?;
+    if version != ready_file.version {
+        return Err(Error::Integrity);
+    }
     let original = read(&helper(parent)?)?;
     if original != read(&live)? {
         return Err(Error::Integrity);
@@ -184,7 +245,10 @@ fn swap(parent: u32, auto: bool) -> Result<()> {
     if read(&new.0)? != next || read(&backup.0)? != original {
         return Err(Error::Integrity);
     }
-    if auto && !registry::auto_updates() {
+    if (automatic && !registry::auto_updates())
+        || registry::saved_binding().as_ref() != Some(mode)
+        || !guard::clear(mode)
+    {
         return Err(Error::Cancelled);
     }
     // MoveFileEx(REPLACE_EXISTING) on a single volume. Failure leaves the old file in place.
@@ -195,6 +259,7 @@ fn swap(parent: u32, auto: bool) -> Result<()> {
             .arg(CHILD)
             .arg(id.to_string())
             .arg(parent.to_string())
+            .arg(display)
             .spawn()
             .ok();
         child.as_ref().is_some_and(|p| unsafe {
@@ -235,10 +300,24 @@ pub fn installer() -> bool {
     {
         return true;
     }
+    let Some(version) = args.get(3).and_then(|s| version(s.to_str()?).ok()) else {
+        return true;
+    };
+    let automatic = args.get(4).is_some_and(|s| s == "scheduled");
+    let display = if args.get(5).is_some_and(|s| s == "quiet") {
+        "quiet"
+    } else {
+        "show"
+    };
+    let Some(mode) = registry::saved_binding() else {
+        return true;
+    };
     let Some(_lock) = Handle::new(unsafe { CreateMutexW(null(), 0, wide(LOCK).as_ptr()) }) else {
         return true;
     };
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS
+        || !guard::clear(&mode)
+        || (automatic && !registry::auto_updates())
         || !signal("handoff", pid)
         || !wait_for(pid)
     {
@@ -256,11 +335,14 @@ pub fn installer() -> bool {
     let result = if another {
         Err(Error::Busy)
     } else {
-        swap(pid, auto)
+        swap(pid, Ready { version, auto }, automatic, display, &mode)
     };
-    discard(auto);
+    if !matches!(result, Err(Error::Cancelled | Error::Busy)) {
+        discard(auto);
+    }
     match result {
         Ok(()) => discard(!auto),
+        Err(Error::Rollback) if automatic => {}
         Err(Error::Rollback) => super::alert(
             "Restore the .previous file in the application folder.\nВосстановите файл .previous в папке приложения.",
         ),
@@ -278,6 +360,7 @@ pub fn installer() -> bool {
                     .arg(RESTORED)
                     .arg(id.to_string())
                     .arg(pid.to_string())
+                    .arg(display)
                     .spawn()
             {
                 let handles = [ready.0, child.as_raw_handle()];
@@ -312,6 +395,9 @@ impl Boot {
         }
         Self::Normal
     }
+    pub fn quiet(self) -> bool {
+        !matches!(self, Self::Normal) && env::args_os().nth(4).is_some_and(|s| s == "quiet")
+    }
     pub fn ready(self) {
         let (pid, parent) = match self {
             Self::New(id, parent) => {
@@ -334,19 +420,4 @@ impl Boot {
             }
         });
     }
-}
-pub fn startup() -> Result<bool> {
-    if !registry::auto_updates() {
-        return Ok(false);
-    }
-    let file = pending(true)?;
-    if !file.try_exists().map_err(|_| Error::Storage)? {
-        return Ok(false);
-    }
-    if let Err(e) = read(&file).and_then(|b| unpack(&b).map(|_| ())) {
-        discard(true);
-        return Err(e);
-    }
-    launch(true)?;
-    Ok(true)
 }

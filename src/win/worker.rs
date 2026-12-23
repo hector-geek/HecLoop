@@ -1,5 +1,4 @@
 use super::*;
-use diagnostics::Stats;
 use std::cell::Cell;
 use std::{
     sync::{
@@ -32,7 +31,7 @@ unsafe extern "system" fn foreground(
     reason = "Keep the start snapshot inline to avoid another allocation when toggling input"
 )]
 pub enum Command {
-    Start(Profile),
+    Start(Profile, processes::Selection),
     Stop,
     Quit,
     PrepareInstall,
@@ -42,12 +41,15 @@ pub struct Worker {
     tx: Sender<Command>,
     join: Option<JoinHandle<()>>,
     hooks: [HWINEVENTHOOK; 2],
-    pub stats: Arc<Stats>,
 }
 impl Worker {
     pub fn send(&self, c: Command) {
-        let _ = self.tx.send(c);
+        self.try_send(c);
+    }
+    pub fn try_send(&self, c: Command) -> bool {
+        let sent = self.tx.send(c).is_ok();
         self.wake.wake();
+        sent
     }
     pub fn new(hwnd: HWND) -> Option<Self> {
         unsafe {
@@ -57,8 +59,6 @@ impl Worker {
             }
             let wake = Arc::new(Signal::new()?);
             let event = wake.clone();
-            let stats = Arc::new(Stats::default());
-            let metrics = stats.clone();
             let (tx, rx) = channel();
             let window = hwnd as usize;
             let hooks = [
@@ -81,17 +81,11 @@ impl Worker {
             let spawned = thread::Builder::new()
                 .name("Click Engine".into())
                 .spawn(move || {
-                    let (timer, kind) = if let Some(t) =
-                        Handle::new(CreateWaitableTimerExW(null(), null(), 2, 0x100002))
-                    {
-                        (Some(t), diagnostics::PRECISE)
-                    } else if let Some(t) =
-                        Handle::new(CreateWaitableTimerExW(null(), null(), 0, 0x100002))
-                    {
-                        (Some(t), diagnostics::STANDARD)
-                    } else {
-                        (None, diagnostics::TIMEOUT)
-                    };
+                    // A relative wait timeout remains the fallback if arming fails.
+                    let timer = Handle::new(CreateWaitableTimerExW(null(), null(), 2, 0x100002))
+                        .or_else(|| {
+                            Handle::new(CreateWaitableTimerExW(null(), null(), 0, 0x100002))
+                        });
                     let mut sink = processes::Target::default();
                     let mut engine = Engine::default();
                     let mut last = 0;
@@ -102,15 +96,24 @@ impl Worker {
                     let mut must_release = false;
                     loop {
                         while let Ok(c) = rx.try_recv() {
-                            engine.enabled = false;
-                            pending = None;
                             match c {
-                                Command::Start(p) => {
+                                Command::Start(p, pin) => {
+                                    engine.enabled = false;
                                     last = 0;
-                                    pending = Some(p)
+                                    pending = Some((p, pin))
                                 }
-                                Command::Stop => {}
-                                Command::PrepareInstall => preparing = true,
+                                Command::Stop => {
+                                    engine.enabled = false;
+                                    pending = None;
+                                }
+                                // Installation can only observe an idle engine.
+                                Command::PrepareInstall => {
+                                    if engine.enabled || pending.is_some() {
+                                        PostMessageW(window as HWND, RELEASED, 1, 0);
+                                    } else {
+                                        preparing = true;
+                                    }
+                                }
                                 Command::Quit => {
                                     quit = true;
                                     break;
@@ -122,7 +125,8 @@ impl Worker {
                         }
                         if !engine.enabled && engine.release(&mut sink) {
                             sink.reset();
-                            if let Some(p) = pending.take() {
+                            if let Some((p, pin)) = pending.take() {
+                                sink.selection = Some(pin);
                                 sink.binding = p.target;
                                 engine.start(p.rows, hz, counter());
                                 refresh = true;
@@ -170,7 +174,6 @@ impl Worker {
                                 deadline = Some(deadline.unwrap_or(check).min(check));
                             }
                         }
-                        let mut timer_state = kind;
                         let mut timeout = INFINITE;
                         let mut timed_index = usize::MAX;
                         if let Some(d) = deadline {
@@ -183,28 +186,18 @@ impl Worker {
                                 handles[count] = t.0;
                                 count += 1;
                             } else {
-                                if timer.is_some() {
-                                    sink.io.failure(diagnostics::ARM, GetLastError())
-                                }
-                                timer_state = diagnostics::TIMEOUT;
                                 timeout = ((remaining.max(0) * 1000 + hz - 1) / hz).clamp(1, 600000)
                                     as u32;
                             }
                         } else if let Some(t) = &timer {
                             CancelWaitableTimer(t.0);
                         }
-                        if deadline.is_some() {
-                            timer_state |= diagnostics::ARMED;
-                        }
-                        metrics.record(&sink.io, timer_state);
                         if status != last {
                             PostMessageW(window as HWND, STATE, status, 0);
                             last = status
                         }
                         let r = WaitForMultipleObjects(count as u32, handles.as_ptr(), 0, timeout);
                         if r == WAIT_FAILED {
-                            sink.io.failure(diagnostics::WAIT, GetLastError());
-                            metrics.record(&sink.io, diagnostics::FAILED);
                             PostMessageW(window as HWND, STATE, 3, 0);
                             break;
                         }
@@ -232,7 +225,6 @@ impl Worker {
                 tx,
                 join: Some(join),
                 hooks,
-                stats,
             })
         }
     }

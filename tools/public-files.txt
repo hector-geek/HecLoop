@@ -43,6 +43,7 @@ docs/UPDATES.ru.md
 docs/releases/3.0.1.md
 docs/releases/3.1.0.md
 docs/releases/3.2.0.md
+docs/releases/3.2.3.md
 docs/screenshots/help-dark-ru.png
 docs/screenshots/help-light-en.png
 docs/screenshots/main-dark-ru.png
@@ -54,14 +55,16 @@ src/games.rs
 src/keys.rs
 src/layout.rs
 src/lib.rs
+src/motion.rs
 src/main.rs
 src/profiles.rs
 src/scheduler.rs
 src/semver.rs
 src/update.rs
+src/update_policy.rs
 src/win/access.rs
-src/win/diagnostics.rs
 src/win/files.rs
+src/win/guard.rs
 src/win/help.rs
 src/win/http.rs
 src/win/input.rs

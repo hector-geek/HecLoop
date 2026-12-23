@@ -1,6 +1,6 @@
 <img src="assets/HecLoop.png" width="84" alt="HecLoop">
 
-# HecLoop 3.2.0
+# HecLoop 3.2.3
 
 [English](README.md) | [Русский](README.ru.md)
 
@@ -15,7 +15,8 @@ Lightweight, open-source keyboard and mouse automation for Windows. HecLoop is w
 - Select an executable, use **Work everywhere** or detect Path of Exile (including PoE 2) or Diablo automatically.
 - Save multiple profiles and import or export a profile as a `.tkc` file.
 - Use light or dark themes, English or Russian interface text, and the system tray menu.
-- Press **F1** for controls, features, troubleshooting, project links and updates.
+- Open Help with **?** in the title bar. F1 is available as a row action or as the activation key.
+- Expand **Why isn’t input working?** in Help to see what to check first. The advice follows your current profile, activation key and target window.
 
 Synthetic input is subject to Windows `SendInput` restrictions. Windows can block input sent to an elevated application. Follow the rules of the software where you use the clicker.
 
@@ -29,7 +30,7 @@ On a clean install, **General** and new blank profiles start with **Work everywh
 
 - **Work everywhere** sends input to the active application. Check the destination before starting.
 - **Auto-detect Path of Exile** and **Auto-detect Diablo** wait for a matching game window in the foreground. Launchers do not count. Right-click the tray icon to see the profile, target, activation key and status.
-- Selecting a process turns off the three switches and remembers the executable name. Multiple instances share that name. Return to the matching window to resume. Closing it keeps the binding.
+- Selecting a window turns off all three switches and binds the profile to that process. The profile saves the executable name. If several copies are running after a restart, stop automation and select the intended window again.
 - Turning off the selected switch clears the target and blocks input. Cancelling the process list leaves the mode unchanged. Stop automation before editing the profile.
 
 The row indicator shows its behavior: gray means disabled, green means repeat, and blue means hold. A held key is released when clicking stops or the target is lost. The mouse wheel cannot be held.
@@ -82,4 +83,8 @@ The script builds and verifies `dist/HecLoop.exe` and `dist/SHA256.txt` locally.
 - [Security](SECURITY.md) · [Безопасность](SECURITY.ru.md)
 - [MIT License](LICENSE)
 
-Stable publication requires Windows checks and owner approval of the version, commit and EXE hash. HecLoop verifies the Ed25519 signature of the update manifest and checks the downloaded file against it. Use **F1 → Check for updates** or opt into installation on the next launch. Automatic updates are off by default.
+Select **? → Check for updates** at any time. Automatic updates are off by default. When enabled, HecLoop checks every 30 minutes and downloads in the background. A dot on Help marks a verified package. Choose **Install and restart** to install it manually. If automation is armed, you must confirm before HecLoop stops it.
+
+For Diablo, Path of Exile and manual targets, installation requires stopped automation and 30 seconds without a matching process. Alt+Tab and minimizing a window do not end a session. In **Work everywhere**, automatic installation waits for the next launch.
+
+Stable publication requires Windows checks and owner approval of the version, commit and EXE hash. HecLoop verifies the signed manifest (Ed25519) and the EXE (SHA-256) again before replacement. See [updates and recovery](docs/UPDATES.md).

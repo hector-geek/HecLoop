@@ -6,6 +6,35 @@ use std::{
     path::PathBuf,
 };
 use windows_sys::Win32::UI::Controls::Dialogs::*;
+pub enum Transfer {
+    Import(Option<Box<Profile>>),
+    Export(bool),
+}
+// The picker stays on its owner thread. Filesystem and shell icon work do not.
+pub fn background<T: Send + 'static>(
+    h: HWND,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<std::sync::mpsc::Receiver<T>> {
+    let (send, rx) = std::sync::mpsc::sync_channel(1);
+    let owner = h as usize;
+    std::thread::Builder::new()
+        .name("Desktop I/O".into())
+        .spawn(move || {
+            updates::background_priority();
+            let com = unsafe { CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) } >= 0;
+            let result = work();
+            if com {
+                unsafe { CoUninitialize() }
+            }
+            if send.send(result).is_ok() {
+                unsafe {
+                    PostMessageW(owner as HWND, BACKGROUND, 0, 0);
+                }
+            }
+        })
+        .ok()?;
+    Some(rx)
+}
 pub fn choose(h: HWND, save: bool) -> Option<PathBuf> {
     unsafe {
         let mut ofn: OPENFILENAMEW = zeroed();

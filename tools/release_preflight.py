@@ -18,7 +18,7 @@ def fail(message: str) -> None:
 CATEGORIES = [
     ("✨ New Features", "✨ Новые возможности"),
     ("⚡ Improvements", "⚡ Улучшения"),
-    ("🐛 Bug Fixes", "🐛 Исправления"),
+    ("🐛 Bug Fixes", "🐛 Исправления ошибок"),
     ("🔒 Security", "🔒 Безопасность"),
     ("📝 Important Notes", "📝 Важная информация"),
 ]
@@ -47,9 +47,12 @@ def check_notes(notes, version, tag):
         if "## English" not in body or "## Русский" not in body:
             raise ValueError("release notes must include English and Russian sections")
         return
+    body = notes.read_text(encoding="utf-8")
+    if tuple(map(int, version.split("."))) < (3, 2, 2):
+        body = body.replace("### 🐛 Исправления\n", "### 🐛 Исправления ошибок\n")
     groups = [([], []) for _ in CATEGORIES]
     lang = section = -1
-    for line in notes.read_text(encoding="utf-8").splitlines():
+    for line in body.splitlines():
         if not line.strip():
             continue
         if line in ("## English", "## Русский"):
@@ -72,7 +75,7 @@ def check_notes(notes, version, tag):
             raise ValueError("expected release heading or list item")
     if lang != 1 or section < 0 or not groups[section][lang]:
         raise ValueError("missing language or empty section")
-    if render_notes(groups).strip() != notes.read_text(encoding="utf-8").strip():
+    if render_notes(groups).strip() != body.strip():
         raise ValueError("missing translation, empty section or incorrect Markdown spacing")
 
 

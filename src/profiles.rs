@@ -292,7 +292,7 @@ impl Profile {
             if KEYS[r.key].1 == HOT[self.hot].1 {
                 return Err(Issue::Conflict);
             }
-            if r.hold && r.key >= 116 {
+            if r.hold && crate::keys::is_wheel(r.key) {
                 return Err(Issue::Wheel);
             }
             if self.rows[..i]

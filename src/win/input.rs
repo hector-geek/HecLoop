@@ -4,7 +4,7 @@ const TAG: usize = 0x544b4333;
 fn event(key: usize, up: bool) -> INPUT {
     let mut ev: INPUT = unsafe { zeroed() };
     let vk = KEYS[key].1;
-    if key < 111 {
+    if !is_mouse(key) {
         ev.r#type = INPUT_KEYBOARD;
         let ext = matches!(vk,0x21..=0x28|0x2c..=0x2e|0x5b..=0x5d|0x6f|0x90);
         ev.Anonymous.ki = KEYBDINPUT {
@@ -45,28 +45,14 @@ impl Sink for processes::Target {
         self.accepts(mouse)
     }
     fn send(&mut self, key: usize, kind: Kind) -> u32 {
-        if kind != Kind::Up && !self.accepts(key >= 111) {
+        if kind != Kind::Up && !self.accepts(is_mouse(key)) {
             return 0;
         }
         let inputs = [event(key, kind == Kind::Up), event(key, true)];
         unsafe {
             let wanted = if kind == Kind::Pair { 2 } else { 1 };
-            // SendInput can fail without setting a Win32 error (e.g. UIPI).
-            SetLastError(0);
-            let n = SendInput(wanted, inputs.as_ptr(), size_of::<INPUT>() as i32);
-            if n != wanted {
-                self.io.failure(
-                    if n == 0 {
-                        diagnostics::INPUT
-                    } else {
-                        diagnostics::PARTIAL
-                    },
-                    GetLastError(),
-                );
-            } else if kind != Kind::Up {
-                self.io.sent += 1;
-            }
-            n
+            // The engine handles partial pairs and retries failed releases.
+            SendInput(wanted, inputs.as_ptr(), size_of::<INPUT>() as i32)
         }
     }
 }
@@ -79,23 +65,6 @@ pub struct Hotkey {
     pub polling: bool,
 }
 impl Hotkey {
-    pub fn method(&self, en: bool) -> &'static str {
-        if self.registered {
-            "RegisterHotKey"
-        } else if self.usage != 0 {
-            "Raw Input"
-        } else if self.polling {
-            if en {
-                "Polling · 25 ms"
-            } else {
-                "Опрос · 25 мс"
-            }
-        } else if en {
-            "Unavailable"
-        } else {
-            "Недоступен"
-        }
-    }
     pub fn clear(&mut self, h: HWND) {
         unsafe {
             if self.registered {
@@ -225,7 +194,7 @@ mod tests {
             let down = event(i, false);
             let up = event(i, true);
             unsafe {
-                if i < 111 {
+                if !is_mouse(i) {
                     assert_eq!(down.r#type, INPUT_KEYBOARD);
                     assert_eq!(down.Anonymous.ki.wVk, *vk);
                     assert_eq!(down.Anonymous.ki.dwExtraInfo, TAG);
@@ -236,7 +205,7 @@ mod tests {
                 } else {
                     assert_eq!(down.r#type, INPUT_MOUSE);
                     assert_eq!(down.Anonymous.mi.dwExtraInfo, TAG);
-                    if i < 116 {
+                    if !is_wheel(i) {
                         assert_eq!(down.Anonymous.mi.dwFlags * 2, up.Anonymous.mi.dwFlags);
                     } else {
                         assert_eq!(

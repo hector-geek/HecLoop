@@ -19,8 +19,6 @@ pub struct Engine {
     paused: [bool; 10],
     pending: Option<usize>,
     pub enabled: bool,
-    pub sent: u64,
-    pub failures: u64,
 }
 impl Engine {
     pub fn start(&mut self, rows: [Row; 10], hz: i64, t: i64) {
@@ -71,7 +69,7 @@ impl Engine {
             if !r.on {
                 continue;
             }
-            let mouse = r.key >= 111;
+            let mouse = crate::keys::is_mouse(r.key);
             let now = s.now();
             if !r.hold && self.clocks[i].due > now && !mouse {
                 next = next.min(self.clocks[i].due);
@@ -100,7 +98,6 @@ impl Engine {
                     sent = true;
                     self.held[i] = s.send(r.key, Kind::Down) == 1;
                     if !self.held[i] {
-                        self.failures += 1;
                         next = next.min(now + retry());
                     }
                 }
@@ -109,7 +106,7 @@ impl Engine {
                 }
             } else {
                 if now >= self.clocks[i].due {
-                    let kind = if r.key >= 116 {
+                    let kind = if crate::keys::is_wheel(r.key) {
                         Kind::Wheel
                     } else {
                         Kind::Pair
@@ -122,17 +119,10 @@ impl Engine {
                         self.clocks[i] = Clock::new(s.now(), hz, r.ms);
                         self.paused[i] = false;
                     }
-                    if n == 0 {
-                        self.failures += 1;
-                    } else if n == 1 && kind == Kind::Pair {
-                        self.failures += 1;
-                        if s.send(r.key, Kind::Up) != 1 {
-                            self.pending = Some(r.key);
-                            self.clocks[i].advance(s.now());
-                            return (false, Some(s.now() + retry()));
-                        }
-                    } else {
-                        self.sent += 1;
+                    if n == 1 && kind == Kind::Pair && s.send(r.key, Kind::Up) != 1 {
+                        self.pending = Some(r.key);
+                        self.clocks[i].advance(s.now());
+                        return (false, Some(s.now() + retry()));
                     }
                     self.clocks[i].advance(s.now());
                 }

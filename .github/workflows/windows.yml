@@ -288,6 +288,7 @@ jobs:
           title="HecLoop $tag"
           if [[ "$tag" == v3.1.0 ]]; then title="$title — New Identity & Help Center"; fi
           repo="repos/$GITHUB_REPOSITORY"
+          if [[ "$tag" == v3.2.3 ]]; then title="HecLoop 3.2.3 — Performance & Interface Refinements"; fi
           notes="$RUNNER_TEMP/notes.md"
           gh api -H 'Accept: application/vnd.github.raw+json' \
             "$repo/contents/docs/releases/$RELEASE_VERSION.md?ref=$APPROVED_COMMIT" > "$notes"

@@ -28,7 +28,7 @@ class Notes(unittest.TestCase):
 
     def test_untranslated(self):
         for mutation in (self.body.split("## Русский")[0], self.body.replace("Откройте справку.", "Open Help."),
-                         self.body.replace("Open Help.", "Open Help.\n- Press F1.")):
+                         self.body.replace("Open Help.", "Open Help.\n- Click the button.")):
             with self.assertRaises(ValueError):
                 self.validate(mutation)
 

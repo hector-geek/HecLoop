@@ -51,6 +51,24 @@ impl Theme {
     }
 }
 impl Theme {
+    pub fn transition(level: f32) -> Self {
+        if level <= 0. || level >= 1. {
+            return Self::new(level >= 1.);
+        }
+        // Switch foreground contrast as a unit, never fade text through its background.
+        let light = Self::new(false);
+        let dark = Self::new(true);
+        let mut t = Self::new(level >= 0.5);
+        let blend = |a, b| super::paint::blend(a, b, level);
+        t.bg = blend(light.bg, dark.bg);
+        t.card = blend(light.card, dark.card);
+        t.field = blend(light.field, dark.field);
+        t.hover = blend(light.hover, dark.hover);
+        t.soft = blend(light.soft, dark.soft);
+        t.edge = blend(light.edge, dark.edge);
+        t.outline = blend(light.outline, dark.outline);
+        t
+    }
     pub fn status(&self, state: usize) -> u32 {
         [self.dim, self.green, self.amber][state.min(2)]
     }

@@ -10,8 +10,10 @@ fn indices_and_migration() {
     );
     assert_eq!(HOT[p.hot], ("MButton", 4));
     assert!(p.rows.iter().all(|r| !r.on));
-    for k in 0..118 {
-        for ms in [1, 2, 9, 10, 100, 1000, 600000] {
+    for k in 0..KEYS.len() {
+        for ms in [
+            1, 2, 5, 9, 10, 16, 33, 50, 100, 234, 500, 1000, 5000, 600000,
+        ] {
             let mut q = p.clone();
             q.rows[9].key = k;
             q.rows[9].ms = ms;
@@ -119,7 +121,7 @@ impl Sink for Mock {
 }
 #[test]
 fn partial_and_stop() {
-    for i in 0..116 {
+    for i in (0..KEYS.len()).filter(|i| !is_wheel(*i)) {
         let mut s = Mock {
             focus: true,
             mouse: true,
@@ -466,4 +468,47 @@ fn deleting_slot_zero_keeps_the_remaining_profiles_and_modes() {
     assert_eq!(c.active().name, "Third");
     assert!(!c.can_delete());
     assert_eq!(Config::decode(&c.encode()), Some(c));
+}
+
+#[test]
+fn f1_keyboard_action_and_activation_keep_legacy_ids() {
+    assert_eq!(KEYS[36], ("F2", 113));
+    assert_eq!(KEYS[117].0, "WheelDown");
+    assert_eq!(KEYS[F1_ACTION], ("F1", 112));
+    assert_eq!(HOT[0], KEYS[F1_ACTION]);
+    assert!(!is_mouse(F1_ACTION) && !is_wheel(F1_ACTION));
+    let mut p = Profile::new("F1");
+    p.rows[0] = Row {
+        key: F1_ACTION,
+        ms: 9,
+        on: true,
+        hold: true,
+    };
+    assert_eq!(p.check(), Ok(()));
+    assert_eq!(Profile::import(&p.export()), Some(p.clone()));
+    p.hot = 0;
+    assert_eq!(p.check(), Err(Issue::Conflict));
+    p.rows[0].key = 1;
+    assert_eq!(p.check(), Ok(()));
+}
+
+#[test]
+fn patch_upgrade_discards_only_the_previous_clients_offer() {
+    use hecloop::update::{CURRENT, latest, version};
+    use hecloop::update_policy::Schedule;
+    let installed = version("3.2.3").unwrap();
+    assert!(version("3.2.2").unwrap() < installed);
+    assert!(version(CURRENT).unwrap() >= installed);
+    let old =
+        br#"{"client":"3.2.2","success":100000,"count":0,"offer":"3.2.3","etag":"\"stable\""}"#;
+    let schedule = Schedule::decode(old);
+    assert_eq!(schedule.offer, None);
+    assert_eq!(schedule.etag, None);
+    assert_eq!(schedule.delay(true, 101799), Some(1));
+    assert_eq!(schedule.delay(true, 101800), Some(0));
+    assert_eq!(schedule.delay(false, 101800), None);
+    for tag in ["v3.2.2", "v3.2.3"] {
+        let response = serde_json::json!({"draft":false,"prerelease":false,"published_at":"2026-01-01","tag_name":tag});
+        assert_eq!(latest(response.to_string().as_bytes()), Ok(None));
+    }
 }

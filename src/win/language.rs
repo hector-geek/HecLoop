@@ -71,7 +71,10 @@ pub fn tip(c: Control, en: bool) -> &'static str {
             "Выбор EXE выключает три режима. Нажатия получит только активное окно этого процесса.",
             "Selecting an EXE turns off the three switches. Only a matching foreground window receives input.",
         ],
-        Refresh => ["Обновить список процессов", "Refresh process list"],
+        Refresh => [
+            "Обновляет список доступных окон, сохраняя привязку профиля.",
+            "Refreshes available windows without changing the profile’s target.",
+        ],
         Hot => [
             "Одно нажатие запускает действия, следующее останавливает их. Работает и в трее.",
             "Press once to start and again to stop, even when the app is in the tray.",
@@ -101,8 +104,8 @@ pub fn tip(c: Control, en: bool) -> &'static str {
             "Stops input and exits HecLoop.",
         ],
         Info => [
-            "Объясняет настройки и позволяет скопировать диагностику сеанса.",
-            "Explains the settings and lets you copy session diagnostics.",
+            "Показывает, как настроить нажатия, запустить кликер и проверить обновления.",
+            "Learn how to set up actions, start automation and check for updates.",
         ],
         Start => [
             "Запускает выбранные действия или останавливает их и отпускает удерживаемые клавиши.",

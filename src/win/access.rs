@@ -67,7 +67,7 @@ impl App {
             use help::Item::*;
             return Some(match p.focus {
                 Expand => Focus(
-                    l("Почему нет нажатий?", "Why aren’t keys working?").into(),
+                    l("Почему нет нажатий?", "Why isn’t input working?").into(),
                     ROLE_SYSTEM_PUSHBUTTON,
                     if p.expanded {
                         STATE_SYSTEM_EXPANDED
@@ -78,10 +78,9 @@ impl App {
                 Auto => Focus::check(l("Автообновление", "Automatic updates"), self.updates.auto),
                 Menu => Focus::button("GitHub"),
                 Update => Focus::button(&self.updates.label(en)),
+                Recheck => Focus::button(l("Проверить ещё", "Check again")),
                 Close | Exit => Focus::button(l("Закрыть", "Close")),
-                Copy => Focus::button(l("Скопировать диагностику", "Copy diagnostics")),
                 Address => Focus::button(l("Копировать URL", "Copy URL")),
-                Refresh => Focus::button(l("Обновить", "Refresh")),
                 Link(i) => Focus(
                     match i {
                         0 => l(

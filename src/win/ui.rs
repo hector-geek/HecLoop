@@ -203,7 +203,10 @@ impl ProfileDialog {
         }
     }
 }
+pub(super) const MOTION: usize = 13;
 pub struct App {
+    pub motion: Motion,
+    pub motion_timer: Option<u32>,
     pub h: HWND,
     pub cfg: Config,
     pub store: registry::Store,
@@ -220,6 +223,10 @@ pub struct App {
     pub state: usize,
     pub startup: bool,
     pub processes: Vec<processes::Process>,
+    pub scan: Option<std::sync::mpsc::Receiver<Vec<processes::Process>>>,
+    pub file_job: Option<std::sync::mpsc::Receiver<files::Transfer>>,
+    pub confirm_exit: bool,
+    pub pins: [processes::Selection; SLOTS],
     pub popup: Option<Popup>,
     pub profile_dialog: Option<ProfileDialog>,
     pub interval: Option<(usize, String)>,
@@ -272,6 +279,9 @@ impl App {
         [self.cfg.top, self.cfg.tray, self.startup, self.cfg.single][i - 3]
     }
     pub fn available(&self, c: Control) -> bool {
+        if self.file_job.is_some() && !matches!(c, Minimize | Maximize | Close) {
+            return false;
+        }
         if self.running {
             return matches!(
                 c,
@@ -305,7 +315,10 @@ impl App {
         self.damage(self.layout.footer())
     }
     pub fn hint(&self) -> &str {
-        if self.info.is_some() || self.popup.is_some() || self.profile_dialog.is_some() {
+        if self.info.is_some()
+            || self.popup.is_some()
+            || self.profile_dialog.is_some() && self.notice.is_empty()
+        {
             return "";
         }
         if !self.notice.is_empty() {
@@ -314,10 +327,121 @@ impl App {
         if self.keyboard {
             return "";
         }
-        self.hover.map_or("", |c| language::tip(c, self.cfg.en))
+        self.motion
+            .hint
+            .map_or("", |c| language::tip(c, self.cfg.en))
+    }
+    pub fn reset_motion(&mut self) {
+        self.cancel_tip();
+        self.motion.reset();
+        self.settle_details();
+        self.hover = None;
+        if self.motion_timer.take().is_some() {
+            unsafe {
+                KillTimer(self.h, MOTION);
+            }
+        }
+    }
+    pub(super) fn transition(&mut self, part: Part, on: bool, duration: u64) {
+        if self.motion.enabled && !self.hidden {
+            self.motion
+                .animate(part, on, duration, std::time::Instant::now());
+            self.schedule_motion();
+        }
+    }
+    pub(super) fn schedule_motion(&mut self) {
+        let next = if self.hidden {
+            None
+        } else {
+            self.motion.delay(std::time::Instant::now())
+        };
+        // Re-arming a periodic timer for each mouse event can starve frames.
+        if next == self.motion_timer && matches!(next, None | Some(15)) {
+            return;
+        }
+        if let Some(ms) = next {
+            if unsafe { SetTimer(self.h, MOTION, ms, None) } != 0 {
+                self.motion_timer = next;
+                return;
+            }
+            self.motion.reset();
+            self.settle_details();
+            self.redraw();
+        }
+        if self.motion_timer.take().is_some() {
+            unsafe {
+                KillTimer(self.h, MOTION);
+            }
+        }
+    }
+    pub fn tick_motion(&mut self) {
+        let mut motion = std::mem::take(&mut self.motion);
+        let now = std::time::Instant::now();
+        let mut rows = 0u16;
+        let mut help = false;
+        let mut full = false;
+        let mut details = false;
+        motion.tick(now, |part| {
+            if let Some(c) = part.control() {
+                if let Some(i) = row(c) {
+                    rows |= 1 << i;
+                } else {
+                    self.damage_control(c)
+                }
+            } else {
+                match part {
+                    Part::Footer => self.foot(),
+                    Part::Details => details = true,
+                    Part::Help => help = true,
+                    Part::Run => {
+                        self.damage_control(Start);
+                        let b = self.layout.right;
+                        self.damage(rect(b.x + b.w - 178, b.y + 10, 176, 38));
+                    }
+                    Part::Palette | Part::Dialog => full = true,
+                    Part::Menu => {
+                        if let Some(menu) = &self.popup {
+                            self.damage(menu.box_.inset(-4));
+                            if let Some(c) = self.focus {
+                                self.damage(self.layout.at(c));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        });
+        self.motion = motion;
+        if details {
+            self.sample_details(now);
+        }
+        if full {
+            self.redraw()
+        } else {
+            if help {
+                self.help_damage()
+            }
+            while rows != 0 {
+                self.damage_control(On(rows.trailing_zeros() as usize));
+                rows &= rows - 1;
+            }
+        }
+        self.schedule_motion();
+    }
+    fn hover_to(&mut self, next: Option<Control>) {
+        let old = self.hover;
+        let old_text = self.hint();
+        let repaint = !self.notice.is_empty()
+            || next.is_some_and(|c| language::tip(c, self.cfg.en) != old_text);
+        self.motion.point(old, next, std::time::Instant::now());
+        self.hover = next;
+        self.schedule_motion();
+        if repaint {
+            self.foot();
+        }
     }
     fn clear_notice(&mut self) {
-        if !self.notice.is_empty() {
+        if !self.notice.is_empty() && !self.confirm_exit {
             self.notice.clear();
             unsafe {
                 KillTimer(self.h, 3);
@@ -332,10 +456,10 @@ impl App {
         {
             self.damage(self.modal())
         }
-        if let Some(c) = self.hover.take() {
-            self.damage_control(c);
-            if !self.keyboard {
-                self.foot();
+        if let Some(c) = self.hover {
+            self.hover_to(None);
+            if !self.motion.enabled {
+                self.damage_control(c);
             }
         }
         if let Some(panel) = &mut self.info {
@@ -346,12 +470,8 @@ impl App {
     pub fn damage_control(&self, c: Control) {
         let r = self.layout.at(c);
         if matches!(c, On(_) | Hold(_) | Key(_) | Interval(_)) {
-            self.damage(rect(
-                self.layout.left.x,
-                r.y - 4,
-                self.layout.left.w,
-                r.h + 8,
-            ))
+            let left = self.layout.left;
+            self.damage(rect(left.x + 8, r.y - 3, left.w - 16, r.h + 6))
         } else {
             self.damage(r)
         }
@@ -371,6 +491,7 @@ impl App {
         true
     }
     pub fn changed(&mut self) {
+        self.confirm_exit = false;
         self.dirty = true;
         unsafe {
             if SetTimer(self.h, 2, 350, None) == 0 {
@@ -379,21 +500,15 @@ impl App {
         }
     }
     pub fn notify(&mut self, msg: &str) {
+        self.confirm_exit = false;
         self.notice = msg.into();
         self.foot();
         unsafe {
             SetTimer(self.h, 3, 4500, None);
         }
     }
-    pub fn warning(&self, ru: &str, en: &str) {
-        unsafe {
-            MessageBoxW(
-                self.h,
-                wide(self.l(ru, en)).as_ptr(),
-                wide("HecLoop").as_ptr(),
-                MB_ICONWARNING,
-            );
-        }
+    pub fn warning(&mut self, ru: &str, en: &str) {
+        self.notify(if self.cfg.en { en } else { ru });
     }
     pub fn apply_theme(&self) {
         unsafe {
@@ -404,6 +519,15 @@ impl App {
                 cyBottomHeight: 1,
             };
             DwmExtendFrameIntoClientArea(self.h, &margins);
+            SetWindowPos(
+                self.h,
+                null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
             let flag = self.cfg.dark as i32;
             if DwmSetWindowAttribute(self.h, 20, (&flag as *const i32).cast(), 4) < 0 {
                 DwmSetWindowAttribute(self.h, 19, (&flag as *const i32).cast(), 4);
@@ -426,12 +550,16 @@ impl App {
         }
     }
     pub fn hide(&mut self) {
-        self.cancel_tip();
+        self.reset_motion();
         if self.tray.update(self.h, self.state, self.cfg.en) {
             self.close_popup();
             self.commit_interval();
             self.flush();
             self.hidden = true;
+            self.slide = None;
+            unsafe {
+                KillTimer(self.h, 11);
+            }
             self.end_help();
             self.profile_dialog = None;
             self.canvas = None;
@@ -446,6 +574,8 @@ impl App {
     pub fn restore(&mut self) {
         self.hidden = false;
         self.tray.dismiss();
+        self.fit_work_area();
+        self.apply_theme();
         unsafe {
             ShowWindow(
                 self.h,
@@ -460,8 +590,41 @@ impl App {
         self.resize();
         self.redraw();
     }
+    // A monitor may disappear while the app is hidden. Keep the caption
+    // reachable without recentering a normally positioned window.
+    pub fn fit_work_area(&self) {
+        unsafe {
+            if IsZoomed(self.h) != 0 || IsIconic(self.h) != 0 {
+                return;
+            }
+            let mut r = zeroed();
+            let mut mi: MONITORINFO = zeroed();
+            mi.cbSize = size_of::<MONITORINFO>() as u32;
+            if GetWindowRect(self.h, &mut r) == 0
+                || GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mut mi) == 0
+            {
+                return;
+            }
+            let area = mi.rcWork;
+            let w = (r.right - r.left).min(area.right - area.left);
+            let h = (r.bottom - r.top).min(area.bottom - area.top);
+            let x = r.left.clamp(area.left, area.right - w);
+            let y = r.top.clamp(area.top, area.bottom - h);
+            if (x, y, w, h) != (r.left, r.top, r.right - r.left, r.bottom - r.top) {
+                SetWindowPos(
+                    self.h,
+                    null_mut(),
+                    x,
+                    y,
+                    w,
+                    h,
+                    SWP_NOACTIVATE | SWP_NOZORDER,
+                );
+            }
+        }
+    }
     pub fn resize(&mut self) {
-        self.cancel_tip();
+        self.reset_motion();
         unsafe {
             let mut r = zeroed();
             if GetClientRect(self.h, &mut r) == 0 || r.right < 1 || r.bottom < 1 {
@@ -480,6 +643,7 @@ impl App {
             if !self.tracking || self.hidden || IsIconic(self.h) != 0 {
                 return;
             }
+            let previous = (self.cfg.maximized, self.cfg.rect);
             self.cfg.maximized = IsZoomed(self.h) != 0;
             if !self.cfg.maximized {
                 let mut r = zeroed();
@@ -497,7 +661,9 @@ impl App {
                     ];
                 }
             }
-            self.changed();
+            if (self.cfg.maximized, self.cfg.rect) != previous {
+                self.changed()
+            }
         }
     }
     pub fn commit_interval(&mut self) {
@@ -512,10 +678,11 @@ impl App {
         }
     }
     pub fn toggle(&mut self) {
-        if self.updates.state == updates::State::Preparing {
+        if self.updates.locked() {
             return;
         }
         if self.suspended
+            || self.file_job.is_some()
             || self.profile_dialog.is_some()
             || self.popup.is_some()
             || self.info.is_some() && !self.running
@@ -527,16 +694,11 @@ impl App {
         if self.running {
             self.worker.send(worker::Command::Stop);
             self.running = false;
-            self.prepare_update();
             self.state = 0;
         } else {
             if let Err(e) = self.cfg.active().check() {
                 let msg = language::issue(e, self.cfg.en);
-                if self.hidden {
-                    self.warning(msg, msg)
-                } else {
-                    self.notify(msg)
-                }
+                self.notify(msg);
                 return;
             }
             if !self.flush() {
@@ -544,9 +706,13 @@ impl App {
             }
             self.running = true;
             self.state = 2;
-            self.worker
-                .send(worker::Command::Start(self.cfg.active().clone()));
+            self.worker.send(worker::Command::Start(
+                self.cfg.active().clone(),
+                self.pins[self.cfg.current].clone(),
+            ));
         }
+        self.reset_install();
+        self.transition(Part::Run, self.running, 120);
         self.focus = Some(Start);
         self.notice.clear();
         self.redraw();
@@ -559,6 +725,7 @@ impl App {
         self.hot.set(self.h, self.cfg.active().hot);
     }
     pub fn option_click(&mut self, i: usize) {
+        let before: [bool; 7] = std::array::from_fn(|k| self.option(k));
         let v = !self.option(i);
         match i {
             0..=2 => self.cfg.edit().target.toggle(i),
@@ -582,6 +749,18 @@ impl App {
             6 => self.cfg.single = v,
             _ => return,
         }
+        if i < 3 {
+            self.pins[self.cfg.current] = Default::default();
+            self.reset_install();
+        }
+        for (k, was) in before.into_iter().enumerate() {
+            let on = self.option(k);
+            if was != on && !self.hidden {
+                self.motion
+                    .animate(Part::Toggle(Setting(k)), on, 145, std::time::Instant::now());
+            }
+        }
+        self.schedule_motion();
         if i != 5 {
             self.changed();
         }
@@ -598,6 +777,9 @@ impl App {
             On(i) => {
                 let r = &mut self.cfg.edit().rows[i];
                 r.on = !r.on;
+                self.motion
+                    .animate(Part::Toggle(c), r.on, 120, std::time::Instant::now());
+                self.schedule_motion();
                 self.changed();
                 self.damage_control(c);
                 let a = self.layout.left;
@@ -606,6 +788,9 @@ impl App {
             Hold(i) => {
                 let r = &mut self.cfg.edit().rows[i];
                 r.hold = !r.hold;
+                self.motion
+                    .animate(Part::Toggle(c), r.hold, 120, std::time::Instant::now());
+                self.schedule_motion();
                 self.changed();
                 self.damage_control(c)
             }
@@ -627,6 +812,7 @@ impl App {
             Theme | Lang(_) => {
                 if c == Theme {
                     self.cfg.dark = !self.cfg.dark;
+                    self.transition(Part::Palette, self.cfg.dark, 200);
                     self.apply_theme();
                 } else if let Lang(en) = c {
                     if self.cfg.en == en {
@@ -654,7 +840,51 @@ impl App {
         self.processes.clear();
         self.redraw()
     }
+    pub fn complete_io(&mut self) {
+        use files::Transfer;
+        if let Some(rx) = &self.scan
+            && let Ok(items) = rx.try_recv()
+        {
+            self.scan = None;
+            if self
+                .popup
+                .as_ref()
+                .is_some_and(|m| m.list == List::Processes)
+            {
+                self.processes = items;
+                self.build_menu(Process);
+            }
+        }
+        if let Some(rx) = &self.file_job
+            && let Ok(result) = rx.try_recv()
+        {
+            self.file_job = None;
+            match result {
+                Transfer::Import(Some(p)) => self.show_dialog(*p, 3),
+                Transfer::Import(None) => self.warning(
+                    "Повреждённый или неизвестный файл",
+                    "Damaged or unknown file format",
+                ),
+                Transfer::Export(false) => self.warning("Ошибка экспорта", "Export failed"),
+                Transfer::Export(true) => {}
+            }
+            self.redraw()
+        }
+    }
     fn open(&mut self, c: Control) {
+        if matches!(c, Process | Refresh) && self.scan.is_none() {
+            self.scan = files::background(self.h, processes::list);
+            if self.scan.is_none() {
+                self.warning(
+                    "Не удалось обновить список окон",
+                    "Could not refresh windows",
+                );
+                return;
+            }
+        }
+        self.build_menu(c);
+    }
+    fn build_menu(&mut self, c: Control) {
         let a = self.layout.at(if c == Refresh { Process } else { c });
         let mut all = Vec::new();
         let mut add = |id, name: &str| {
@@ -667,7 +897,12 @@ impl App {
         let (list, selected, w) = match c {
             Key(i) => {
                 for (j, k) in KEYS.iter().enumerate() {
-                    add(j, k.0)
+                    if j == 36 {
+                        add(F1_ACTION, KEYS[F1_ACTION].0);
+                    }
+                    if j != F1_ACTION {
+                        add(j, k.0)
+                    }
                 }
                 (List::Actions(i), p.rows[i].key, a.w.max(220))
             }
@@ -701,11 +936,11 @@ impl App {
                 }
                 (List::Manage, usize::MAX, 278)
             }
+            Process | Refresh if self.scan.is_some() => (List::Processes, usize::MAX, 510),
             Process | Refresh => {
-                self.processes = processes::list();
                 add(0, self.l("Снять привязку", "Clear selection"));
                 let sel = if matches!(p.target, Binding::Manual(_) | Binding::Unselected) {
-                    processes::selected(p.target.manual(), &self.processes)
+                    self.pins[self.cfg.current].selected(p.target.manual(), &self.processes)
                 } else {
                     usize::MAX
                 };
@@ -744,7 +979,16 @@ impl App {
             drag: None,
             disable_delete: !self.cfg.can_delete(),
         };
+        if list == List::Processes
+            && let Some(previous) = &self.popup
+        {
+            popup.search = previous.search.clone();
+        }
         popup.rebuild();
+        self.reset_motion();
+        self.motion
+            .animate(Part::Menu, true, 140, std::time::Instant::now());
+        self.schedule_motion();
         self.popup = Some(popup);
         self.wheel = 0;
         self.redraw()
@@ -762,10 +1006,26 @@ impl App {
             );
             return false;
         }
+        for (i, slot) in next.profiles.iter().enumerate() {
+            if slot.as_ref().map(|p| &p.target) != self.cfg.profiles[i].as_ref().map(|p| &p.target)
+                || (i == 0
+                    && self.cfg.current == 0
+                    && next.profiles.iter().flatten().count()
+                        < self.cfg.profiles.iter().flatten().count())
+            {
+                self.pins[i] = Default::default()
+            }
+        }
         self.cfg = next;
+        self.reset_install();
         self.dirty = false;
         self.rebind();
         true
+    }
+    fn show_dialog(&mut self, p: super::Profile, n: usize) {
+        self.reset_motion();
+        self.profile_dialog = Some(ProfileDialog::new(p, n));
+        self.transition(Part::Dialog, true, 160)
     }
     fn manage(&mut self, n: usize) {
         let p = self.cfg.active().clone();
@@ -778,28 +1038,23 @@ impl App {
                     }
                     p.name += self.l(" копия", " copy");
                 }
-                self.profile_dialog = Some(ProfileDialog::new(p, n))
+                self.show_dialog(p, n)
             }
-            3 => {
-                if let Some(path) = files::choose(self.h, false) {
-                    if let Some(p) = files::import(path) {
-                        self.profile_dialog = Some(ProfileDialog::new(p, n));
-                    } else {
-                        self.warning(
-                            "Повреждённый или неизвестный файл",
-                            "Damaged or unknown file format",
-                        )
+            3 | 4 => {
+                if let Some(path) = files::choose(self.h, n == 4) {
+                    self.file_job = files::background(self.h, move || {
+                        if n == 3 {
+                            files::Transfer::Import(files::import(path).map(Box::new))
+                        } else {
+                            files::Transfer::Export(files::export(path, &p).is_ok())
+                        }
+                    });
+                    if self.file_job.is_none() {
+                        self.warning("Не удалось открыть файл", "Could not open file");
                     }
                 }
             }
-            4 => {
-                if let Some(path) = files::choose(self.h, true)
-                    && files::export(path, &p).is_err()
-                {
-                    self.warning("Ошибка экспорта", "Export failed")
-                }
-            }
-            5 if self.cfg.can_delete() => self.profile_dialog = Some(ProfileDialog::new(p, n)),
+            5 if self.cfg.can_delete() => self.show_dialog(p, n),
             _ => {}
         }
     }
@@ -846,14 +1101,17 @@ impl App {
             List::Manage => self.manage(id),
             List::Processes => {
                 if id == 0 {
+                    self.pins[self.cfg.current] = Default::default();
                     self.cfg.edit().target = Binding::Unselected;
                     self.changed()
-                } else if self.processes[id - 1].live() {
+                } else if let Some(pin) = self.processes[id - 1].pin() {
+                    self.pins[self.cfg.current] = pin;
                     self.cfg.edit().target = Binding::Manual(self.processes[id - 1].exe.clone());
                     self.changed();
                 } else {
                     self.notify(self.l("Обновите список процессов", "Refresh the process list"))
                 }
+                self.reset_install();
             }
         }
         self.close_popup();
@@ -986,24 +1244,36 @@ impl App {
             }
             return;
         }
-        let hover = self.layout.hit(x, y);
+        // Bridge the gutters inside a row for visual feedback only.
+        // Press/release still require a hit on an actual control.
+        let hover = self.layout.hit(x, y).or_else(|| {
+            let old = self.hover?;
+            let i = row(old)?;
+            let first = self.layout.at(On(i));
+            let last = self.layout.at(Hold(i));
+            (x >= first.x && x < last.x + last.w && y >= first.y && y < first.y + first.h)
+                .then_some(old)
+        });
         if hover != self.hover || self.keyboard {
             if self.keyboard
                 && let Some(c) = self.focus
             {
                 self.damage_control(c)
             }
-            if let Some(c) = self.hover {
+            if !self.motion.enabled
+                && let Some(c) = self.hover
+            {
                 self.damage_control(c)
             }
-            self.hover = hover;
+            self.hover_to(hover);
             self.schedule_tip(hover);
             self.keyboard = false;
             self.clear_notice();
-            if let Some(c) = hover {
+            if !self.motion.enabled
+                && let Some(c) = hover
+            {
                 self.damage_control(c)
             }
-            self.foot();
         }
     }
     pub fn press(&mut self, x: i32, y: i32) {
@@ -1060,7 +1330,12 @@ impl App {
         }
         self.focus = c;
         self.down = c;
+        if self.motion.hint.is_some() {
+            self.motion.clear_hint();
+            self.foot();
+        }
         if let Some(c) = c {
+            self.transition(Part::Press(c), true, 70);
             self.damage_control(c);
             unsafe {
                 SetCapture(self.h);
@@ -1082,6 +1357,7 @@ impl App {
             }
         }
         if let Some(c) = down {
+            self.transition(Part::Press(c), false, 70);
             self.damage_control(c);
             if self.layout.hit(x, y) == Some(c) {
                 self.click(c)
@@ -1160,6 +1436,7 @@ impl App {
             if let Some(old) = self.hover.take() {
                 self.damage_control(old);
             }
+            self.reset_motion();
             self.keyboard = true;
             if let Some(c) = self.focus {
                 self.damage_control(c)
@@ -1195,12 +1472,6 @@ impl App {
         // The raw-input path owns this key. Do not also invoke a focused
         // button through WM_KEYDOWN (notably Space and Return).
         if HOT[self.cfg.active().hot].1 == key && self.interval.is_none() {
-            return;
-        }
-        if key == VK_F1 {
-            self.commit_interval();
-            self.show_help();
-            self.redraw();
             return;
         }
         if key == VK_TAB {
@@ -1265,13 +1536,23 @@ impl App {
                     }
                     _ => {}
                 }
-            } else if matches!(key, VK_RETURN | VK_SPACE)
-                || key == VK_DOWN && matches!(c, Key(_) | Profile | Manage | Hot | Process)
-            {
+            } else if activates(c, key) {
                 self.click(c)
             }
         }
     }
+}
+
+fn activates(control: Control, key: u16) -> bool {
+    matches!(key, VK_RETURN | VK_SPACE)
+        || key == VK_DOWN && matches!(control, Key(_) | Profile | Manage | Hot | Process)
+}
+
+#[test]
+fn help_uses_button_activation_only() {
+    assert!(!activates(Info, VK_F1));
+    assert!(activates(Info, VK_RETURN));
+    assert!(activates(Info, VK_SPACE));
 }
 
 pub(super) fn animations() -> bool {
@@ -1302,9 +1583,17 @@ impl App {
                 (p.y as f32 / s).floor() as i32,
             );
             if IsZoomed(self.h) == 0 {
-                let (right, bottom) = (self.layout.w - x - 1, self.layout.h - y - 1);
-                if x.min(y).min(right).min(bottom) < 6 {
-                    return match (x < 14, right < 14, y < 14, bottom < 14) {
+                use windows_sys::Win32::UI::HiDpi::*;
+                let dpi = GetDpiForWindow(self.h);
+                let pad = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+                let bx = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + pad;
+                let by = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + pad;
+                let mut client = zeroed();
+                GetClientRect(self.h, &mut client);
+                let (left, top, right, bottom) =
+                    (p.x, p.y, client.right - p.x - 1, client.bottom - p.y - 1);
+                if left.min(right) < bx || top.min(bottom) < by {
+                    return match (left < bx * 2, right < bx * 2, top < by * 2, bottom < by * 2) {
                         (true, _, true, _) => HTTOPLEFT,
                         (_, true, true, _) => HTTOPRIGHT,
                         (true, _, _, true) => HTBOTTOMLEFT,
@@ -1332,7 +1621,7 @@ impl App {
             return end;
         };
         let progress = (time.elapsed().as_secs_f32() / 0.15).min(1.);
-        from + (end - from) * progress * progress * (3. - 2. * progress)
+        from + (end - from) * hecloop::motion::ease(progress)
     }
     pub fn cancel_tip(&mut self) {
         if let Some((area, _, started)) = self.tip.take() {
@@ -1356,12 +1645,20 @@ impl App {
             Theme => self.l("Сменить тему", "Switch theme"),
             Lang(false) => "Русский",
             Lang(true) => "English",
-            Info => self.l("Справка · F1", "Help · F1"),
-            Refresh => self.l("Обновить список окон", "Refresh window list"),
+            Info => self.l("Справка", "Help"),
+            Refresh => self.l("Обновить список процессов", "Refresh process list"),
+            Minimize => self.l("Свернуть в трей", "Minimize to tray"),
+            Maximize if unsafe { IsZoomed(self.h) } != 0 => self.l("Восстановить", "Restore"),
+            Maximize => self.l("Развернуть", "Maximize"),
+            Close => self.l("Закрыть", "Close"),
             _ => return,
         };
         let r = self.layout.at(c);
-        let width = label.chars().count() as i32 * 8 + 26;
+        let width = self
+            .canvas
+            .as_ref()
+            .map_or_else(|| label.chars().count() as i32 * 10, |g| g.width(label, 14))
+            + 28;
         let mut area = rect(r.x + (r.w - width) / 2, r.y + r.h + 8, width, 30);
         unsafe {
             let mut origin = POINT { x: 0, y: 0 };
@@ -1406,7 +1703,7 @@ impl App {
                 }
                 self.damage_control(Lang(false));
                 self.damage_control(Lang(true));
-                self.tray.repaint();
+                self.tray.repaint_language();
             } else if let Some((r, _, start)) = &mut self.tip {
                 if start.is_none() {
                     KillTimer(self.h, id);
