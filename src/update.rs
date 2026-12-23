@@ -114,7 +114,12 @@ pub fn destination(address: &str, redirect: bool) -> Result<(&str, &str)> {
     valid.then_some((host, path)).ok_or(Error::Invalid)
 }
 pub fn digest(data: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(data))
+    use std::fmt::Write;
+    let mut hex = String::with_capacity(64);
+    for byte in Sha256::digest(data) {
+        write!(hex, "{byte:02x}").expect("writing to String");
+    }
+    hex
 }
 fn trusted_key() -> Result<VerifyingKey> {
     let s = KEY.trim_end_matches(['\r', '\n']);
