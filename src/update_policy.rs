@@ -33,6 +33,17 @@ pub fn valid_tag(tag: &str) -> bool {
             .all(|c| c.is_ascii_graphic() && c != b'"')
 }
 impl Schedule {
+    pub fn startup_delay(&self, enabled: bool, now: u64) -> Option<u64> {
+        if self.failures != 0 {
+            self.delay(enabled, now)
+        } else {
+            enabled.then_some(0)
+        }
+    }
+    pub fn cooldown(&self, now: u64) -> u64 {
+        self.retry_after
+            .saturating_sub(now.saturating_sub(self.failed_at))
+    }
     pub fn delay(&self, enabled: bool, now: u64) -> Option<u64> {
         if !enabled {
             return None;
@@ -48,7 +59,9 @@ impl Schedule {
             (self.success, PERIOD)
         };
         // Rebase after a backwards system clock adjustment.
-        Some(if start == 0 || now < start {
+        Some(if now < start && self.failures > 0 {
+            self.failed_at.saturating_sub(now).saturating_add(interval)
+        } else if start == 0 || now < start {
             0
         } else {
             interval.saturating_sub(now - start)
@@ -58,7 +71,11 @@ impl Schedule {
         self.success = now;
         self.etag = etag.filter(|t| valid_tag(t));
         self.offer = offer;
-        self.reset_retry();
+        // Metadata is not a successful download. Keep the streak until
+        // verification and staging have completed or there is no offer.
+        if offer.is_none() {
+            self.reset_retry();
+        }
     }
     pub fn failed(&mut self, now: u64) {
         self.fail_for(now, 0);
@@ -68,7 +85,7 @@ impl Schedule {
         let left = self
             .retry_after
             .saturating_sub(now.saturating_sub(self.failed_at));
-        self.retry_after = seconds.max(left).min(86400);
+        self.retry_after = seconds.max(left);
         self.failed_at = now;
         self.failures = (self.failures + 1).min(6);
     }
@@ -90,7 +107,7 @@ impl Schedule {
         let success = d["success"].as_u64().unwrap_or_default();
         let mut s = Self {
             success,
-            retry_after: d["retry_after"].as_u64().unwrap_or_default().min(86400),
+            retry_after: d["retry_after"].as_u64().unwrap_or_default(),
             failed_at: d["failed"].as_u64().unwrap_or_default(),
             failures: d["count"].as_u64().unwrap_or_default().min(6) as u32,
             ..Default::default()
@@ -177,6 +194,32 @@ mod tests {
         s.checked(1_000_000, None, None);
         assert_eq!(s.delay(true, 1_000_000), Some(1800));
         assert_eq!(s.delay(true, 20), Some(0));
+    }
+    #[test]
+    fn restart_is_immediate_except_during_persisted_download_backoff() {
+        let mut s = Schedule::default();
+        s.checked(100, None, None);
+        assert_eq!(s.startup_delay(true, 110), Some(0));
+        assert_eq!(s.startup_delay(false, 110), None);
+        let mut t = 110;
+        let v = version("50000.0.0").unwrap();
+        for retry in [60, 120, 240, 480, 960, 1800, 1800] {
+            s.checked(t, Some("\"abc\"".into()), Some(v));
+            s.failed(t);
+            s = Schedule::decode(&s.encode());
+            assert_eq!(s.startup_delay(true, t + 10), Some(retry - 10));
+            assert_eq!(s.startup_delay(true, t + retry), Some(0));
+            t += retry;
+        }
+        s.reset_retry();
+        s.checked(t, None, None);
+        assert_eq!(s.delay(true, t), Some(PERIOD));
+        s.fail_for(t, 90000);
+        assert_eq!(
+            Schedule::decode(&s.encode()).startup_delay(true, t + 300),
+            Some(89700)
+        );
+        assert!(s.startup_delay(true, t - 2).unwrap() >= 90000);
     }
     #[test]
     fn backoff_keeps_last_success_and_recovers() {

@@ -148,7 +148,7 @@ pub fn request(
             {
                 return Err(Error::Offline);
             }
-            if matches!(code, 403 | 429) {
+            if matches!(code, 403 | 429 | 503) {
                 let mut value = [0u16; 96];
                 let mut size = size_of_val(&value) as u32;
                 if WinHttpQueryHeaders(
@@ -161,7 +161,10 @@ pub fn request(
                 ) != 0
                     && let Some(delay) = retry_seconds(&text(&value), super::updates::now())
                 {
-                    return Err(Error::RetryAfter(delay));
+                    return Err(Error::RetryAfter(delay.max(1)));
+                }
+                if code != 503 {
+                    return Err(Error::RetryAfter(60));
                 }
             }
             if code == 304 && header.is_some() {

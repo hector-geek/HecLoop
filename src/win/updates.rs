@@ -85,42 +85,46 @@ fn fetch(
             Ok(())
         }
     };
-    let v = if let Some(v) = requested {
-        v
-    } else {
-        let (tag, offer) = match http::request(LATEST, MAX_API, cache.etag.as_deref(), check)? {
-            http::Response::Unchanged => (cache.etag.clone(), cache.offer),
-            http::Response::Body(body, tag) => (tag, latest(&body)?),
+    let (tag, offer, unchanged) =
+        match http::request(LATEST, MAX_API, cache.etag.as_deref(), check)? {
+            http::Response::Unchanged => (cache.etag.clone(), cache.offer, true),
+            http::Response::Body(body, tag) => (tag, latest(&body)?, false),
         };
-        check(0)?;
-        if let Some(previous) = cache.offer
-            && Some(previous) != offer
-            && let Some(old) = install::staged()?
-            && old.version == previous
-        {
-            install::discard(old.auto);
-        }
-        notify(Message::Checked(tag, offer));
-        let Some(v) = offer else {
-            return Ok(Outcome::Current);
-        };
-        v
-    };
-    if let Some(ready) = install::staged()? {
-        if ready.version == v {
-            return Ok(Outcome::Existing(ready));
-        }
-        if ready.version > v {
-            return Err(Error::Invalid);
-        }
+    check(0)?;
+    notify(Message::Checked(tag, offer));
+    let staged = install::staged()?;
+    if let Some(old) = staged
+        && Some(old.version) != offer
+    {
+        // A stale package must not become eligible again after restart.
+        install::discard(old.auto);
     }
-    if !auto && requested.is_none() {
+    let Some(v) = offer else {
+        return Ok(Outcome::Current);
+    };
+    if !install::original_name() || requested.is_some_and(|r| r != v) {
+        return Ok(Outcome::Offer(v));
+    }
+    let existing = staged.filter(|old| old.version == v);
+    if unchanged && let Some(file) = existing {
+        return Ok(Outcome::Existing(file));
+    }
+    if !auto && requested.is_none() && existing.is_none() {
         return Ok(Outcome::Offer(v));
     }
     notify(Message::State(Loading(0)));
     let raw = http::get(&url(v, MANIFEST), MAX_JSON, check)?;
     let sig = http::get(&url(v, SIGNATURE), 64, check)?;
     let verified = Manifest::verify(&raw, &sig, Some(v))?;
+    if let Some(file) = existing {
+        if file.matches(&raw)? {
+            return Ok(Outcome::Existing(file));
+        }
+        install::discard(file.auto);
+        if !auto && requested.is_none() {
+            return Ok(Outcome::Offer(v));
+        }
+    }
     let mut progress = 0;
     let bytes = http::get(&url(v, EXE), verified.size, |n| {
         check(n)?;
@@ -149,18 +153,32 @@ pub struct Updates {
     watch: Option<guard::Watch>,
     manual: bool,
     schedule: Schedule,
+    deferred: Option<Version>,
+    startup: bool,
+    original: bool,
 }
 impl Updates {
     pub fn new() -> Self {
+        Self::initial(registry::auto_updates(), install::original_name())
+    }
+    fn initial(auto: bool, original: bool) -> Self {
         Self {
             state: Idle,
-            auto: registry::auto_updates(),
+            auto,
             ready: None,
             job: None,
             watch: None,
             manual: false,
             schedule: Schedule::default(),
+            deferred: None,
+            startup: false,
+            original,
         }
+    }
+    fn defer(&mut self) {
+        self.deferred = self.ready.map(|f| f.version);
+        self.reset_install();
+        self.state = Pending;
     }
     pub fn locked(&self) -> bool {
         matches!(self.state, Preparing | Installing)
@@ -168,13 +186,16 @@ impl Updates {
     pub fn label(&self, en: bool) -> String {
         let l = |r, e| if en { e } else { r };
         match self.state {
+            Offer(_) if !self.original => l("Проверить обновления", "Check for updates").into(),
             Offer(v) => format!("{} {v}", l("Скачать", "Download")),
             Checking => l("Проверяем…", "Checking…").into(),
             Loading(n) => format!("{} {n}%", l("Загрузка", "Downloading")),
             Verifying => l("Проверяем файл…", "Verifying file…").into(),
             Preparing | Installing => l("Установка…", "Installing…").into(),
             Confirm => l("Остановить и установить", "Stop and install").into(),
-            _ if self.manual => l("Отменить ожидание", "Cancel pending install").into(),
+            _ if self.manual || self.watch.is_some() => {
+                l("Отменить ожидание", "Cancel pending install").into()
+            }
             _ if self.ready.is_some() => {
                 l("Установить и перезапустить", "Install and restart").into()
             }
@@ -184,6 +205,9 @@ impl Updates {
     }
     pub fn note(&self, en: bool, running: bool) -> String {
         let l = |r, e| if en { e } else { r };
+        if !self.original && matches!(self.state, Idle | Current | Offer(_)) {
+            return l("Для автоматической установки требуется исходное имя HecLoop.exe. Переименуйте приложение или обновите его вручную.","Automatic installation requires the original filename HecLoop.exe. Rename the application or update manually.").into();
+        }
         let s = match self.state {
             Idle => ("", ""),
             Checking => (
@@ -211,6 +235,10 @@ impl Updates {
                     return String::new();
                 };
                 let why = match self.watch.as_ref().map(|w| w.phase) {
+                    _ if self.deferred == Some(file.version) => l(
+                        "Установка отложена до перезапуска или вашей команды.",
+                        "Deferred until restart or manual installation.",
+                    ),
                     _ if running => l(
                         "Кликер активен. Автоматическая установка отложена.",
                         "Automation is armed. Installation is deferred.",
@@ -223,9 +251,21 @@ impl Updates {
                         "Ожидаем 30 секунд без целевых процессов.",
                         "Waiting for 30 seconds without a target process.",
                     ),
+                    Some(guard::Phase::Denied) => l(
+                        "Доступ к процессу ограничен. Повторим проверку.",
+                        "Limited process access. Retrying automatically.",
+                    ),
+                    Some(guard::Phase::Exited) => l(
+                        "Процесс завершился во время проверки. Проверим снова.",
+                        "Process exited during the check. Retrying.",
+                    ),
+                    Some(guard::Phase::Snapshot) => l(
+                        "Список процессов недоступен. Повторим проверку.",
+                        "Process list unavailable. Retrying.",
+                    ),
                     Some(guard::Phase::Unknown) => l(
-                        "Не удалось проверить процесс. Установка отложена.",
-                        "Cannot confirm process status. Installation deferred.",
+                        "Не удалось проверить процесс. Повторим проверку.",
+                        "Cannot confirm process status. Retrying.",
                     ),
                     Some(guard::Phase::Clear) => l(
                         "Закончите редактирование для установки.",
@@ -370,7 +410,12 @@ impl App {
                 return;
             }
             if let Some(delay) = self.updates.schedule.delay(self.updates.auto, now()) {
-                SetTimer(self.h, TIMER, (delay * 1000).max(1) as u32, None);
+                SetTimer(
+                    self.h,
+                    TIMER,
+                    delay.saturating_mul(1000).clamp(1, i32::MAX as u64) as u32,
+                    None,
+                );
             }
         }
     }
@@ -422,21 +467,33 @@ impl App {
         self.scheduled_check();
         self.consider_install();
     }
-    pub fn update_boot(&mut self, boot: install::Boot, stage: Result<Option<Ready>>) {
+    pub fn update_boot(&mut self, boot: install::Boot, first: bool) {
         self.updates.schedule = self.store.schedule();
-        self.updates.ready = stage.ok().flatten();
-        self.updates.state = match boot {
-            install::Boot::New(..) => Installed,
-            install::Boot::Recovered(..) => Failed(Error::Rollback),
-            _ => match stage {
-                Ok(Some(_)) => Pending,
-                Ok(None) => Idle,
-                Err(e) => Failed(e),
-            },
-        };
+        match boot {
+            install::Boot::Normal => {
+                self.initial_check(first);
+                return;
+            }
+            install::Boot::New(..) => self.updates.state = Installed,
+            install::Boot::Recovered(..) => self.updates.state = Failed(Error::Rollback),
+        }
+        // A helper restart must never immediately re-enter installation.
+        self.updates.schedule.success = now();
         self.arm_timer();
-        if matches!(boot, install::Boot::Normal) {
-            self.consider_install();
+    }
+    fn initial_check(&mut self, startup: bool) {
+        if self
+            .updates
+            .schedule
+            .startup_delay(self.updates.auto, now())
+            == Some(0)
+            && self.updates.job.is_none()
+            && !self.suspended
+        {
+            self.start_check(true, None);
+            self.updates.startup = startup && self.updates.job.is_some();
+        } else {
+            self.arm_timer();
         }
     }
     pub fn change_auto(&mut self) {
@@ -456,8 +513,7 @@ impl App {
             }
             self.arm_timer();
         } else {
-            self.scheduled_check();
-            self.consider_install();
+            self.initial_check(false);
         }
         self.update_ui()
     }
@@ -468,6 +524,13 @@ impl App {
         unsafe {
             KillTimer(self.h, TIMER);
         }
+        let cooldown = self.updates.schedule.cooldown(now());
+        if cooldown > 0 {
+            self.updates.state = Failed(Error::RetryAfter(cooldown));
+            self.arm_timer();
+            self.update_ui();
+            return;
+        }
         let cache = self.updates.schedule.clone();
         let result = self.updates.spawn(self.h, auto, move |token, notify| {
             if auto && !registry::auto_updates() {
@@ -477,6 +540,7 @@ impl App {
         });
         if let Err(e) = result {
             self.updates.schedule.failed(now());
+            self.record_schedule();
             self.updates.state = Failed(e);
             self.arm_timer();
         } else {
@@ -495,7 +559,9 @@ impl App {
         if self.updates.job.is_some() || self.updates.locked() || self.suspended {
             return;
         }
-        if let Offer(v) = self.updates.state {
+        if let Offer(v) = self.updates.state
+            && self.updates.original
+        {
             self.start_check(false, Some(v));
             return;
         }
@@ -503,9 +569,8 @@ impl App {
             self.recheck();
             return;
         }
-        if self.updates.manual {
-            self.updates.reset_install();
-            self.updates.state = Pending;
+        if self.updates.manual || self.updates.watch.is_some() {
+            self.updates.defer();
             self.update_ui();
             return;
         }
@@ -530,6 +595,7 @@ impl App {
             self.redraw();
         }
         self.updates.state = Pending;
+        self.updates.deferred = None;
         self.updates.manual = true;
         if let Some(w) = self.updates.watch.as_mut() {
             w.manual = true;
@@ -540,6 +606,9 @@ impl App {
     fn set_ready(&mut self, ready: Option<Ready>) {
         if self.updates.ready != ready {
             self.updates.reset_install();
+            if ready.is_some_and(|f| Some(f.version) > self.updates.deferred) {
+                self.updates.deferred = None;
+            }
             self.updates.ready = ready;
             self.damage_control(Control::Info);
         }
@@ -547,13 +616,13 @@ impl App {
     fn finish_fetch(&mut self, auto: bool, outcome: Result<Outcome>) -> State {
         match outcome {
             Ok(Outcome::Current) => {
-                if self.updates.ready.is_some() {
-                    Pending
-                } else {
-                    Current
-                }
+                self.set_ready(None);
+                Current
             }
-            Ok(Outcome::Offer(v)) => Offer(v),
+            Ok(Outcome::Offer(v)) => {
+                self.set_ready(None);
+                Offer(v)
+            }
             Ok(Outcome::Existing(ready)) => {
                 self.set_ready(Some(ready));
                 Pending
@@ -575,11 +644,8 @@ impl App {
                 }
             }
             Err(e) => {
-                if matches!(e, Error::Signature | Error::Integrity | Error::Invalid)
-                    && self.updates.ready.is_some_and(|r| r.validate().is_err())
-                {
-                    self.set_ready(None);
-                }
+                // A failed revalidation must not leave stale installation permission.
+                self.set_ready(None);
                 Failed(e)
             }
         }
@@ -612,7 +678,7 @@ impl App {
                         self.set_ready(None);
                     }
                     self.updates.schedule.checked(now(), tag, offer);
-                    self.record_schedule()
+                    // Commit the validator only after the corresponding manifest is resolved.
                 }
                 Message::Done(outcome) => {
                     let _lock = self.updates.job.take();
@@ -645,28 +711,33 @@ impl App {
                             outcome
                         };
                         let aborted = matches!(result, Err(Error::Cancelled));
+                        self.updates.startup &= matches!(result, Ok(Outcome::Existing(_)));
+                        let completed = matches!(
+                            result,
+                            Ok(Outcome::Existing(_) | Outcome::Current | Outcome::Downloaded(..))
+                        );
+                        if !completed {
+                            self.updates.schedule.etag = None;
+                        }
                         self.updates.state = self.finish_fetch(auto, result);
                         if !aborted {
                             if let Failed(e) = self.updates.state {
+                                self.updates.schedule.etag = None;
                                 if let Error::RetryAfter(delay) = e {
                                     self.updates.schedule.fail_for(now(), delay)
                                 } else {
                                     self.updates.schedule.failed(now())
                                 }
-                            } else {
+                            } else if completed {
+                                self.updates.schedule.success = now();
                                 self.updates.schedule.reset_retry()
                             }
                             self.record_schedule();
                         }
-                        if self
-                            .updates
-                            .watch
-                            .as_ref()
-                            .is_some_and(|w| w.phase == guard::Phase::Unknown)
-                        {
-                            self.updates.watch = None;
-                        }
                         self.consider_install();
+                        if self.updates.state != Preparing {
+                            self.updates.startup = false;
+                        }
                     }
                     self.arm_timer();
                     break;
@@ -694,7 +765,12 @@ impl App {
             return;
         };
         let manual = self.updates.manual;
-        if self.running || self.suspended || !(manual || file.auto && self.updates.auto) {
+        if !self.updates.original
+            || self.updates.deferred == Some(file.version)
+            || self.running
+            || self.suspended
+            || !(manual || file.auto && self.updates.auto)
+        {
             self.updates.watch = None;
             return;
         }
@@ -702,7 +778,13 @@ impl App {
             return;
         }
         let target = &self.cfg.active().target;
-        match permission(target, self.running, self.suspended, manual, false) {
+        match permission(
+            target,
+            self.running,
+            self.suspended,
+            manual,
+            self.updates.startup,
+        ) {
             Permission::Watch => {
                 if self
                     .updates
@@ -749,7 +831,8 @@ impl App {
             return;
         };
         let automatic = !self.updates.manual;
-        let allowed = match permission(&target, self.running, self.suspended, !automatic, false) {
+        let startup = std::mem::take(&mut self.updates.startup);
+        let allowed = match permission(&target, self.running, self.suspended, !automatic, startup) {
             Permission::Watch => self
                 .updates
                 .watch
@@ -769,7 +852,7 @@ impl App {
                     Err(Error::Storage)
                 } else {
                     self.updates.spawn(self.h, automatic, move |_, _| {
-                        install::launch(file, &target, automatic, automatic)?;
+                        install::launch(file, &target, automatic, automatic && !startup)?;
                         Ok(Outcome::Handoff)
                     })
                 }
@@ -784,4 +867,27 @@ impl App {
         }
         self.update_ui();
     }
+}
+
+#[test]
+fn cancellation_and_renamed_binary() {
+    let v = version("10.0.0").unwrap();
+    let mut u = Updates::initial(true, true);
+    u.ready = Some(Ready {
+        version: v,
+        auto: true,
+    });
+    u.manual = true;
+    u.defer();
+    u.reset_install();
+    assert!(u.auto && !u.manual && u.ready.is_some());
+    assert_eq!(u.deferred, Some(v));
+    assert!(u.note(true, false).contains("Deferred"));
+    assert!(Updates::initial(true, true).deferred.is_none());
+    let mut u = Updates::initial(true, false);
+    u.state = Offer(v);
+    for en in [true, false] {
+        assert!(u.note(en, false).contains(EXE));
+    }
+    assert_eq!(u.label(true), "Check for updates");
 }

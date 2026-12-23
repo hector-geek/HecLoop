@@ -17,6 +17,9 @@ pub enum Phase {
     Target,
     Quiet,
     Unknown,
+    Denied,
+    Exited,
+    Snapshot,
     Clear,
 }
 pub struct Watch {
@@ -49,8 +52,19 @@ impl Watch {
                         }
                     }
                 };
-                if monitor(&mode, &cancel, notify).is_err() {
-                    notify(Phase::Unknown);
+                let mut attempt = 0;
+                loop {
+                    let result = monitor(&mode, &cancel, |phase| {
+                        attempt = 0;
+                        notify(phase);
+                    });
+                    let Err(phase) = result else { break };
+                    notify(phase);
+                    let delay = retry_delay(attempt);
+                    attempt = attempt.saturating_add(1);
+                    if unsafe { WaitForSingleObject(cancel.raw(), delay) } != WAIT_TIMEOUT {
+                        break;
+                    }
                 }
             })
             .ok()?;
@@ -71,11 +85,21 @@ impl Watch {
     }
 }
 
-fn session(pid: u32) -> Result<u32, ()> {
+fn retry_delay(attempt: usize) -> u32 {
+    [5000, 15000, 30000, 60000][attempt.min(3)]
+}
+fn process_error() -> Phase {
+    match unsafe { GetLastError() } {
+        ERROR_ACCESS_DENIED => Phase::Denied,
+        ERROR_INVALID_PARAMETER | ERROR_NOT_FOUND => Phase::Exited,
+        _ => Phase::Unknown,
+    }
+}
+fn session(pid: u32) -> Result<u32, Phase> {
     let mut id = 0;
     (unsafe { ProcessIdToSessionId(pid, &mut id) } != 0)
         .then_some(id)
-        .ok_or(())
+        .ok_or_else(process_error)
 }
 fn exact(mode: &Binding, file: &str) -> bool {
     match mode {
@@ -85,16 +109,20 @@ fn exact(mode: &Binding, file: &str) -> bool {
 }
 // A name match never needs a window, a title, or a query for the game path.
 // Keep a real process handle until exit. Rescan for siblings and PID reuse.
-fn blocker(mode: &Binding) -> Result<Option<Handle>, ()> {
+fn blocker(mode: &Binding) -> Result<Option<Handle>, Phase> {
+    scan(mode, true)
+}
+fn scan(mode: &Binding, inspect_resources: bool) -> Result<Option<Handle>, Phase> {
     if !matches!(mode, Binding::Poe | Binding::Diablo | Binding::Manual(_)) {
         return Ok(None);
     }
     unsafe {
-        let snapshot = Handle::new(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)).ok_or(())?;
+        let snapshot =
+            Handle::new(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)).ok_or(Phase::Snapshot)?;
         let mut entry: PROCESSENTRY32W = zeroed();
         entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
         if Process32FirstW(snapshot.0, &mut entry) == 0 {
-            return Err(());
+            return Err(Phase::Snapshot);
         }
         let own = GetCurrentProcessId();
         let mut candidates = Vec::new();
@@ -103,14 +131,15 @@ fn blocker(mode: &Binding) -> Result<Option<Handle>, ()> {
             if pid != 0 && pid != own {
                 let file = text(&entry.szExeFile);
                 if file.is_empty() {
-                    return Err(());
+                    return Err(Phase::Unknown);
                 }
                 if exact(mode, &file) {
                     return Handle::new(OpenProcess(PROCESS_SYNCHRONIZE, 0, pid))
                         .map(Some)
-                        .ok_or(());
+                        .ok_or_else(process_error);
                 }
-                if !matches!(mode, Binding::Manual(_))
+                if inspect_resources
+                    && !matches!(mode, Binding::Manual(_))
                     && games::known(&file).is_none()
                     && !games::excluded(&file)
                 {
@@ -119,10 +148,13 @@ fn blocker(mode: &Binding) -> Result<Option<Handle>, ()> {
             }
             if Process32NextW(snapshot.0, &mut entry) == 0 {
                 if GetLastError() != ERROR_NO_MORE_FILES {
-                    return Err(());
+                    return Err(Phase::Snapshot);
                 }
                 break;
             }
+        }
+        if candidates.is_empty() {
+            return Ok(None);
         }
         // Renamed clients may also match the product/version resources used by
         // the click engine. Exclude noninteractive system processes.
@@ -132,18 +164,22 @@ fn blocker(mode: &Binding) -> Result<Option<Handle>, ()> {
                 continue;
             }
             let Some((handle, path)) = processes::inspect(pid) else {
+                let error = process_error();
                 if ["csrss.exe", "winlogon.exe", "dwm.exe", "fontdrvhost.exe"]
                     .iter()
                     .any(|sys| file.eq_ignore_ascii_case(sys))
                 {
                     continue;
                 }
-                return Err(());
+                return Err(error);
             };
             if !processes::same(&file, processes::exe(&path)) {
-                return Err(());
+                return Err(Phase::Unknown);
             }
-            if processes::checked_identity(&path)?.is_some_and(|n| games::accepts(mode, n)) {
+            if processes::checked_identity(&path)
+                .map_err(|_| Phase::Unknown)?
+                .is_some_and(|n| games::accepts(mode, n))
+            {
                 return Ok(Some(handle));
             }
         }
@@ -188,7 +224,7 @@ enum Wait {
     Elapsed,
     Restart,
 }
-fn quiet(mode: &Binding, stop: &Signal, timeout: u32) -> Result<Wait, ()> {
+fn quiet(mode: &Binding, stop: &Signal, timeout: u32) -> Result<Wait, Phase> {
     unsafe {
         let hook = Hook(SetWinEventHook(
             EVENT_OBJECT_CREATE,
@@ -199,15 +235,26 @@ fn quiet(mode: &Binding, stop: &Signal, timeout: u32) -> Result<Wait, ()> {
             0,
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
         ));
-        if hook.0.is_null() {
-            return Err(());
-        }
+        // A name-only fallback also covers windowless clients. It exists
+        // only during the finite grace period, even when hooks are unavailable.
+        let _hook = hook;
+        let mut next_snapshot = 500;
         let start = Instant::now();
         loop {
-            let left = timeout.saturating_sub(start.elapsed().as_millis() as u32);
+            let elapsed = start.elapsed().as_millis() as u32;
+            if elapsed >= timeout {
+                return Ok(Wait::Elapsed);
+            }
+            if elapsed >= next_snapshot {
+                if scan(mode, false)?.is_some() {
+                    return Ok(Wait::Restart);
+                }
+                next_snapshot = elapsed + 500;
+            }
+            let left = timeout.min(next_snapshot) - elapsed;
             match MsgWaitForMultipleObjects(1, &stop.raw(), 0, left, QS_ALLINPUT) {
                 WAIT_OBJECT_0 => return Ok(Wait::Cancelled),
-                WAIT_TIMEOUT => return Ok(Wait::Elapsed),
+                WAIT_TIMEOUT => continue,
                 1 => {
                     let mut msg = zeroed();
                     while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {}
@@ -219,19 +266,20 @@ fn quiet(mode: &Binding, stop: &Signal, timeout: u32) -> Result<Wait, ()> {
                         if exact(mode, file)
                             || (!matches!(mode, Binding::Manual(_))
                                 && !games::excluded(file)
-                                && processes::checked_identity(&path)?
+                                && processes::checked_identity(&path)
+                                    .map_err(|_| Phase::Unknown)?
                                     .is_some_and(|n| games::accepts(mode, n)))
                         {
                             return Ok(Wait::Restart);
                         }
                     }
                 }
-                _ => return Err(()),
+                _ => return Err(Phase::Unknown),
             }
         }
     }
 }
-fn monitor(mode: &Binding, cancel: &Signal, notify: impl Fn(Phase)) -> Result<(), ()> {
+fn monitor(mode: &Binding, cancel: &Signal, mut notify: impl FnMut(Phase)) -> Result<(), Phase> {
     let clock = Instant::now();
     let mut grace = Grace::default();
     loop {
@@ -247,10 +295,10 @@ fn monitor(mode: &Binding, cancel: &Signal, notify: impl Fn(Phase)) -> Result<()
             match unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) } {
                 WAIT_OBJECT_0 => return Ok(()),
                 1 => continue,
-                _ => return Err(()),
+                _ => return Err(Phase::Unknown),
             }
         }
-        let left = left.ok_or(())?;
+        let left = left.ok_or(Phase::Unknown)?;
         if left == 0 {
             notify(Phase::Clear);
             return Ok(());
@@ -283,15 +331,29 @@ mod tests {
     fn manual_binding_needs_every_matching_process_to_exit() {
         let exe = std::env::current_exe().unwrap();
         let mode = Binding::Manual(exe.file_name().unwrap().to_str().unwrap().to_uppercase());
-        let start = || {
-            Command::new(&exe)
+        fn start() -> std::process::Child {
+            Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "win::guard::tests::no_window_client"])
                 .env("HECLOOP_TEST_CLIENT", "1")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .spawn()
                 .unwrap()
-        };
+        }
+        assert_eq!(
+            [0, 1, 2, 3, 4].map(retry_delay),
+            [5000, 15000, 30000, 60000, 60000]
+        );
+        let stop = Signal::new().unwrap();
+        let child = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            let mut c = start();
+            std::thread::sleep(std::time::Duration::from_millis(1000));
+            assert!(c.wait().unwrap().success());
+        });
+        assert!(matches!(quiet(&mode, &stop, 3000), Ok(Wait::Restart)));
+        child.join().unwrap();
+        assert!(clear(&mode));
         let mut first = start();
         let mut second = start();
         assert!(blocker(&mode).unwrap().is_some());

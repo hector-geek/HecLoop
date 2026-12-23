@@ -120,20 +120,6 @@ fn start() {
             return;
         }
         let en = cfg.en;
-        let mut staged = install::staged();
-        if !exists
-            && matches!(boot, install::Boot::Normal)
-            && let Ok(Some(file)) = staged
-            && file.auto
-            && registry::auto_updates()
-            && hecloop::update_policy::permission(&cfg.active().target, false, false, false, true)
-                == hecloop::update_policy::Permission::Direct
-        {
-            match install::launch(file, &cfg.active().target, true, false) {
-                Ok(()) => return,
-                Err(e) => staged = Err(e),
-            }
-        }
         let inst = GetModuleHandleW(null());
         let wc = WNDCLASSEXW {
             style: CS_DBLCLKS,
@@ -287,7 +273,6 @@ fn start() {
         };
         processes::OWNER.store(hwnd as usize, std::sync::atomic::Ordering::Relaxed);
         a.motion.enabled = animations();
-        a.update_boot(boot, staged);
         a.apply_theme();
         a.resize();
         a.rebind();
@@ -298,6 +283,7 @@ fn start() {
         if a.cfg.tray || boot.quiet() {
             a.hide();
         }
+        a.update_boot(boot, !exists);
         if !boot.quiet() {
             if startup_warning {
                 a.warning(

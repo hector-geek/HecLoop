@@ -19,6 +19,9 @@ const APPLY: &str = "--hecloop-apply";
 const CHILD: &str = "--hecloop-start";
 const RESTORED: &str = "--hecloop-restored";
 
+pub fn original_name() -> bool {
+    env::current_exe().is_ok_and(|p| p.file_name() == Some(EXE.as_ref()))
+}
 fn sibling(name: &str) -> Result<PathBuf> {
     Ok(env::current_exe()
         .map_err(|_| Error::Storage)?
@@ -78,6 +81,10 @@ pub struct Ready {
     pub auto: bool,
 }
 impl Ready {
+    pub fn matches(self, raw: &[u8]) -> Result<bool> {
+        let bytes = read(&pending(self.auto)?)?;
+        Ok(bytes.starts_with(raw) && unpack(&bytes)?.0 == self.version)
+    }
     pub fn validate(self) -> Result<()> {
         let bytes = read(&pending(self.auto)?)?;
         if unpack(&bytes)?.0 != self.version {
