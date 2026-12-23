@@ -266,6 +266,40 @@ mod tests {
         assert!(destination("https://release-assets.githubusercontent.com/d?x=3", true).is_ok());
     }
     #[test]
+    fn signed_pe_requires_exact_bytes_architecture_and_newer_version() {
+        let sk = SigningKey::from_bytes(&[17; 32]);
+        let key = sk.verifying_key();
+        let mut pe = vec![0; 1024];
+        pe[..2].copy_from_slice(b"MZ");
+        pe[60] = 128;
+        pe[128..134].copy_from_slice(b"PE\0\0\x64\x86");
+        pe[150] = 2;
+        pe[152..154].copy_from_slice(&[11, 2]);
+        pe[220] = 2;
+        let mut fields = vec![0xbd, 4, 0xef, 0xfe, 0, 0, 1, 0];
+        for n in [0u16, 10, 0, 1].repeat(2) {
+            fields.extend(n.to_le_bytes());
+        }
+        fields.extend(format!("{EXE}\0").encode_utf16().flat_map(u16::to_le_bytes));
+        pe[256..256 + fields.len()].copy_from_slice(&fields);
+        let sign = |image: &[u8], v: &str| {
+            let doc = json!({"file":EXE,"product":"HecLoop","version":v,"sha256":digest(image),"platform":"windows-x64","size":image.len()});
+            let bytes = format!("{doc}\n");
+            let raw = bytes.as_bytes();
+            assert!(Manifest::verify_with(raw, &[], None, &key).is_err());
+            Manifest::verify_with(raw, &sk.sign(raw).to_bytes(), None, &key)
+        };
+        let m = sign(&pe, "10.0.1").unwrap();
+        assert_eq!(m.check_exe(&pe), Ok(()));
+        assert!(sign(&pe, CURRENT).is_err());
+        assert!(sign(&pe, "1.0.0").is_err());
+        assert!(m.check_exe(&pe[..1000]).is_err());
+        pe[900] ^= 1;
+        assert!(m.check_exe(&pe).is_err());
+        pe[132] = 0x4c;
+        assert!(sign(&pe, "10.0.1").unwrap().check_exe(&pe).is_err());
+    }
+    #[test]
     fn signed_metadata() {
         let sk = SigningKey::from_bytes(&[17; 32]);
         let key = sk.verifying_key();

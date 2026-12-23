@@ -69,6 +69,7 @@ src/win/help.rs
 src/win/http.rs
 src/win/input.rs
 src/win/install.rs
+src/win/install/tests.rs
 src/win/language.rs
 src/win/mod.rs
 src/win/paint.rs

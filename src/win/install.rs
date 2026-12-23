@@ -14,6 +14,9 @@ use std::{
 };
 use windows_sys::Win32::{Foundation::*, System::Threading::*};
 
+#[cfg(test)]
+mod tests;
+
 const LOCK: &str = r"Local\HecLoop.Update";
 const APPLY: &str = "--hecloop-apply";
 const CHILD: &str = "--hecloop-start";
@@ -244,46 +247,63 @@ fn swap(
         return Err(Error::Integrity);
     }
     let id = std::process::id();
-    let candidate = sibling(&format!("HecLoop.{id}.new"))?;
-    let previous = sibling(&format!("HecLoop.{id}.previous"))?;
+    let mut command = Command::new(&live);
+    command
+        .arg(CHILD)
+        .arg(id.to_string())
+        .arg(parent.to_string())
+        .arg(display);
+    replace_and_start(&live, &original, next, command, 20000, || {
+        (!automatic || registry::auto_updates())
+            && registry::saved_binding().as_ref() == Some(mode)
+            && guard::clear(mode)
+    })
+    .map(|_| ())
+}
+
+// The caller authenticates the payload first. Keep the final policy check
+// adjacent to the same-volume rename, after all temporary I/O.
+fn replace_and_start(
+    live: &Path,
+    original: &[u8],
+    next: &[u8],
+    mut command: Command,
+    timeout: u32,
+    allowed: impl FnOnce() -> bool,
+) -> Result<std::process::Child> {
+    let id = std::process::id();
+    let candidate = live.with_file_name(format!("HecLoop.{id}.new"));
+    let previous = live.with_file_name(format!("HecLoop.{id}.previous"));
     let ready = event("ready", id)?;
     let new = temporary(candidate, next)?;
-    let backup = temporary(previous, &original)?;
+    let backup = temporary(previous, original)?;
     if read(&new.0)? != next || read(&backup.0)? != original {
         return Err(Error::Integrity);
     }
-    if (automatic && !registry::auto_updates())
-        || registry::saved_binding().as_ref() != Some(mode)
-        || !guard::clear(mode)
-    {
+    if read(live)? != original {
+        return Err(Error::Integrity);
+    }
+    if !allowed() {
         return Err(Error::Cancelled);
     }
     // MoveFileEx(REPLACE_EXISTING) on a single volume. Failure leaves the old file in place.
-    fs::rename(&new.0, &live).map_err(|_| Error::Storage)?;
-    let mut child = None;
-    let healthy = read(&live).is_ok_and(|b| b == next) && {
-        child = Command::new(&live)
-            .arg(CHILD)
-            .arg(id.to_string())
-            .arg(parent.to_string())
-            .arg(display)
-            .spawn()
-            .ok();
-        child.as_ref().is_some_and(|p| unsafe {
-            let handles = [ready.0, p.as_raw_handle()];
-            WaitForMultipleObjects(2, handles.as_ptr(), 0, 20000) == WAIT_OBJECT_0
-                && WaitForSingleObject(p.as_raw_handle(), 750) == WAIT_TIMEOUT
-        })
-    };
-    if healthy {
-        return Ok(());
+    fs::rename(&new.0, live).map_err(|_| Error::Storage)?;
+    if read(live).is_ok_and(|b| b == next)
+        && let Ok(mut child) = command.spawn()
+    {
+        let healthy = unsafe {
+            let handles = [ready.0, child.as_raw_handle()];
+            WaitForMultipleObjects(2, handles.as_ptr(), 0, timeout) == WAIT_OBJECT_0
+                && WaitForSingleObject(child.as_raw_handle(), 750) == WAIT_TIMEOUT
+        };
+        if healthy {
+            return Ok(child);
+        }
+        let _ = child.kill();
+        let _ = child.wait();
     }
-    if let Some(mut p) = child {
-        let _ = p.kill();
-        let _ = p.wait();
-    }
-    if fs::rename(&backup.0, &live).is_err() {
-        // Preserve the verified previous image for manual recovery if Windows denies the rollback.
+    if fs::rename(&backup.0, live).is_err() {
+        // Never delete the last verified copy when recovery is denied.
         std::mem::forget(backup);
         return Err(Error::Rollback);
     }

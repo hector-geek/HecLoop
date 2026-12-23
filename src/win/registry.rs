@@ -520,18 +520,18 @@ fn isolated_migration_backup_and_conflict() {
 }
 
 #[cfg(test)]
-mod migration_tests {
+pub(super) mod migration_tests {
     use super::*;
-    struct Sandbox(String);
+    pub(in crate::win) struct Sandbox(String);
     impl Sandbox {
-        fn new() -> Self {
+        pub(in crate::win) fn new() -> Self {
             Self(format!(
                 r"Software\HecLoop-Test-{}-{}",
                 std::process::id(),
                 counter()
             ))
         }
-        fn read(&self) -> Result<(Store, Config), ()> {
+        pub(in crate::win) fn read(&self) -> Result<(Store, Config), ()> {
             Store::read(
                 &format!(r"{}\New", self.0),
                 &format!(r"{}\Old", self.0),
