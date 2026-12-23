@@ -1,7 +1,6 @@
 .cargo/config.toml
 .gitattributes
 .githooks/pre-push
-.github/dependabot.yml
 .github/workflows/windows.yml
 .gitignore
 CHANGELOG.md
