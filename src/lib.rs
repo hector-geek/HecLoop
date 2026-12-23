@@ -5,6 +5,7 @@ pub mod layout;
 pub mod motion;
 pub mod profiles;
 pub mod scheduler;
+pub mod search;
 pub mod semver;
 pub mod update;
 pub mod update_policy;

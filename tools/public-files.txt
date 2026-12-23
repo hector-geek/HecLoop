@@ -61,6 +61,7 @@ src/motion.rs
 src/main.rs
 src/profiles.rs
 src/scheduler.rs
+src/search.rs
 src/semver.rs
 src/update.rs
 src/update_policy.rs

@@ -685,13 +685,14 @@ fn exact_menus_search_and_unique_physical_sources() {
         .collect();
     ids.pop();
     ids.insert(36, 118);
+    ids.rotate_right(5);
     assert_eq!(ACTIONS.as_slice(), ids);
     let hot: Vec<_> = [106, 109, 110]
         .into_iter()
         .chain(0..11)
         .chain(70..76)
-        .chain(80..95)
         .chain([68, 66])
+        .chain(80..95)
         .collect();
     assert_eq!(ACTIVATIONS.as_slice(), hot);
     for cat in [Action, Activation] {

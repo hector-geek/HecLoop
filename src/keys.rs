@@ -248,15 +248,15 @@ pub const WHEEL_DOWN: usize = 110;
 
 // Menu positions are never serialized. Each entry indexes its original table.
 pub const ACTIONS: [usize; 97] = [
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-    26, 27, 28, 29, 30, 31, 32, 33, 34, 35, F1_ACTION, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46,
-    59, 60, 61, 62, 63, 64, 65, 66, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 85, 86, 87, 88, 89, 90,
-    91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111,
-    112, 113, 116, 117,
+    111, 112, 113, 116, 117, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+    20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, F1_ACTION, 36, 37, 38, 39, 40,
+    41, 42, 43, 44, 45, 46, 59, 60, 61, 62, 63, 64, 65, 66, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77,
+    85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106,
+    107, 108, 109, 110,
 ];
 pub const ACTIVATIONS: [usize; 37] = [
-    MIDDLE, WHEEL_UP, WHEEL_DOWN, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 70, 71, 72, 73, 74, 75, 80, 81,
-    82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 68, 66,
+    MIDDLE, WHEEL_UP, WHEEL_DOWN, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 70, 71, 72, 73, 74, 75, 68, 66,
+    80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94,
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -281,7 +281,7 @@ impl Catalog {
     pub fn supports(self, id: usize) -> bool {
         self.ids().contains(&id)
     }
-    fn entry(self, id: usize) -> Option<(&'static str, u16)> {
+    pub(crate) fn entry(self, id: usize) -> Option<(&'static str, u16)> {
         match self {
             Self::Action => KEYS.get(id),
             Self::Activation => HOT.get(id),
@@ -378,13 +378,9 @@ impl Catalog {
         };
         format!("{name} — {reason}").into()
     }
-    pub fn matches(self, id: usize, lowercase: &str) -> bool {
-        self.supports(id)
-            && self.entry(id).is_some_and(|(technical, _)| {
-                [technical, self.name(id, true), self.name(id, false)]
-                    .iter()
-                    .any(|s| s.to_lowercase().contains(lowercase))
-            })
+    pub fn matches(self, id: usize, query: &str) -> bool {
+        use crate::search::{Index, Query};
+        Index::key(self, id, true).is_some_and(|item| item.rank(&Query::new(query)).is_some())
     }
 }
 pub fn conflicts(action: usize, hot: usize) -> bool {
