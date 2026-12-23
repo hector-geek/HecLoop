@@ -89,6 +89,72 @@ impl Key {
             .unwrap_or(d))
     }
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveError {
+    Busy,
+    Access,
+    Conflict,
+    Corrupt,
+    Unsupported,
+    Storage,
+}
+impl SaveError {
+    pub fn retry(self, attempt: usize) -> Option<u32> {
+        if matches!(self, Self::Busy | Self::Storage) {
+            [500, 1000, 2000, 5000].get(attempt).copied()
+        } else {
+            None
+        }
+    }
+    pub fn message(self, en: bool) -> &'static str {
+        use SaveError::*;
+        (match self {
+            Busy => [
+                "Настройки заняты. Повторите сохранение позже.",
+                "Settings are busy. Try saving again later.",
+            ],
+            Access => [
+                "Нет доступа к записи настроек.",
+                "Windows denied write access to settings.",
+            ],
+            Conflict => [
+                "Настройки изменены другой копией. Перезапустите HecLoop.",
+                "Another instance changed settings. Restart HecLoop.",
+            ],
+            Corrupt => [
+                "Повреждены настройки. Проверьте сохранённые данные.",
+                "Invalid settings. Check the saved data.",
+            ],
+            Unsupported => [
+                "Настройки созданы более новой версией HecLoop.",
+                "Settings require a newer version of HecLoop.",
+            ],
+            Storage => [
+                "Не удалось записать настройки в реестр.",
+                "Could not save settings in the registry.",
+            ],
+        })[en as usize]
+    }
+}
+impl Key {
+    fn snapshot(&self, n: &str, b: &[u8]) -> Result<(), SaveError> {
+        let result = unsafe {
+            RegSetValueExW(
+                self.0,
+                wide(n).as_ptr(),
+                0,
+                REG_BINARY,
+                b.as_ptr(),
+                b.len() as u32,
+            )
+        };
+        match result {
+            ERROR_ACCESS_DENIED => Err(SaveError::Access),
+            0 if self.get(n, REG_BINARY).ok().flatten().as_deref() == Some(b) => Ok(()),
+            _ => Err(SaveError::Storage),
+        }
+    }
+}
 struct WriteLock(Handle);
 impl WriteLock {
     fn acquire() -> Result<Self, ()> {
@@ -167,7 +233,7 @@ impl Store {
             && let Some(c) = Config::decode(b)
         {
             if b[4] == 1 {
-                store.save(&c)?;
+                store.save(&c).map_err(|_| ())?;
             }
             return Ok((store, c));
         }
@@ -217,7 +283,7 @@ impl Store {
             cfg.rect[3] = old.num("WindowHeight", 754)?.clamp(455, 3072) as i32;
         }
         // The named mutex is recursive. Keep it until the new snapshot verifies.
-        store.save(&cfg)?;
+        store.save(&cfg).map_err(|_| ())?;
         if store
             .key
             .get("Current", REG_BINARY)?
@@ -231,25 +297,35 @@ impl Store {
         drop(lock);
         Ok((store, cfg))
     }
-    pub fn save(&mut self, c: &Config) -> Result<(), ()> {
+    pub fn save(&mut self, c: &Config) -> Result<(), SaveError> {
         let new = c.encode();
         if self.base.as_ref() == Some(&new) {
             return Ok(());
         }
         if Config::decode(&new).as_ref() != Some(c) {
-            return Err(());
+            return Err(SaveError::Corrupt);
         }
         // A competing writer should not freeze interactive profile edits.
-        let _lock = WriteLock::wait(0)?;
-        if self.key.get("Current", REG_BINARY)? != self.base {
-            return Err(());
+        let _lock = WriteLock::wait(0).map_err(|_| SaveError::Busy)?;
+        let current = self
+            .key
+            .get("Current", REG_BINARY)
+            .map_err(|_| SaveError::Storage)?;
+        if current != self.base {
+            return Err(match current.as_deref() {
+                Some(b) if b.starts_with(b"TKC3") && b.get(4).is_some_and(|v| *v > 2) => {
+                    SaveError::Unsupported
+                }
+                Some(b) if Config::decode(b).is_none() => SaveError::Corrupt,
+                _ => SaveError::Conflict,
+            });
         }
         if let Some(valid) = self.base.as_ref().filter(|b| Config::decode(b).is_some()) {
-            self.key.set("Previous", REG_BINARY, valid)?
+            self.key.snapshot("Previous", valid)?
         } else if self.base.is_none() {
-            self.key.set("Previous", REG_BINARY, &new)?
+            self.key.snapshot("Previous", &new)?
         }
-        self.key.set("Current", REG_BINARY, &new)?;
+        self.key.snapshot("Current", &new)?;
         self.base = Some(new);
         Ok(())
     }
@@ -421,7 +497,7 @@ fn isolated_migration_backup_and_conflict() {
         cfg.current = 19;
         store.save(&cfg).unwrap();
         other.dark = false;
-        assert!(stale.save(&other).is_err());
+        assert_eq!(stale.save(&other), Err(SaveError::Conflict));
         assert_eq!(
             Store::read(&now, &format!(r"{old}\Missing"), &old)
                 .unwrap()
@@ -571,5 +647,17 @@ mod migration_tests {
         remove_value(&run, APP).unwrap();
         store.migrate_run(&path).unwrap();
         assert!(run.get(APP, REG_SZ).unwrap().is_none());
+    }
+}
+#[test]
+fn bounded_registry_retries() {
+    use SaveError::*;
+    assert_eq!(
+        (0..6).filter_map(|i| Busy.retry(i)).collect::<Vec<_>>(),
+        [500, 1000, 2000, 5000]
+    );
+    for error in [Access, Conflict, Corrupt, Unsupported] {
+        assert!(error.retry(0).is_none());
+        assert_ne!(error.message(true), error.message(false));
     }
 }

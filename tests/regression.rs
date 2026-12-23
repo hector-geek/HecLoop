@@ -67,6 +67,7 @@ fn profile_management() {
 #[test]
 fn conflicts() {
     let mut p = Profile::new("abc");
+    p.target = Binding::Everywhere;
     assert_eq!(p.check(), Err(Issue::Empty));
     p.rows[0].on = true;
     p.rows[1] = p.rows[0];
@@ -368,7 +369,7 @@ fn binding_matrix() {
     ];
     let mut initial = Config::default();
     assert_eq!(initial.active().name, "General");
-    assert_eq!(initial.active().target, Everywhere);
+    assert_eq!(initial.active().target, Unselected);
     initial.top = true;
     initial.edit().rows[0].on = true;
     for source in &modes {
@@ -402,7 +403,7 @@ fn binding_matrix() {
             cfg.put(copy, false).unwrap();
             assert_eq!(cfg.active().target, want);
             cfg.put(Profile::new("Blank"), false).unwrap();
-            assert_eq!(cfg.active().target, Everywhere);
+            assert_eq!(cfg.active().target, Unselected);
             let mut saved = Config::decode(&cfg.encode()).unwrap();
             assert_eq!(saved, cfg);
             for index in [0, 1] {
@@ -478,6 +479,7 @@ fn f1_keyboard_action_and_activation_keep_legacy_ids() {
     assert_eq!(HOT[0], KEYS[F1_ACTION]);
     assert!(!is_mouse(F1_ACTION) && !is_wheel(F1_ACTION));
     let mut p = Profile::new("F1");
+    p.target = Binding::Everywhere;
     p.rows[0] = Row {
         key: F1_ACTION,
         ms: 9,
@@ -578,5 +580,28 @@ fn input_refusals_require_a_streak_and_clear_on_success() {
         s.0 += 1;
         e.tick(&mut s, 1000);
         assert_eq!(e.blocked(), i == 3);
+    }
+}
+
+#[test]
+fn delete_each_slot_preserves_surviving_selections() {
+    let mut base = Config::default();
+    assert_eq!(base.active().check(), Err(Issue::NoTarget));
+    for i in 1..SLOTS {
+        base.put(Profile::new(&i.to_string()), false).unwrap();
+    }
+    for p in base.profiles.iter_mut().flatten() {
+        p.target = Binding::Manual("same.exe".into());
+    }
+    for slot in 0..SLOTS {
+        let mut c = base.clone();
+        c.current = slot;
+        let mut pins = std::array::from_fn::<_, SLOTS, _>(Some);
+        let mut next = c.clone();
+        next.delete();
+        c.transfer_selections(&next, &mut pins);
+        assert_eq!(pins[0], Some(usize::from(slot == 0)));
+        assert_eq!(pins[slot.max(1)], None);
+        assert_eq!(Config::decode(&next.encode()), Some(next));
     }
 }

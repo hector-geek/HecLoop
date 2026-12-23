@@ -432,7 +432,7 @@ impl Pin {
 struct BindingState {
     pin: Option<Pin>,
     checking: bool,
-    rejected: Option<(u32, u64)>,
+    rejected: Option<((u32, u64), std::time::Instant)>,
 }
 #[derive(Clone, Default)]
 pub struct Selection(Arc<Mutex<BindingState>>);
@@ -474,8 +474,13 @@ impl Selection {
         if state.checking {
             return (false, true);
         }
-        if state.rejected.take() == Some((pid, born)) {
-            return (false, false);
+        // Keep the worker's existing one-second retry alive after ambiguity.
+        // A completion message must not immediately spawn another snapshot.
+        if state
+            .rejected
+            .is_some_and(|(id, at)| retry_later(id, (pid, born), at.elapsed()))
+        {
+            return (false, true);
         }
         state.checking = true;
         let state_ref = self.0.clone();
@@ -489,14 +494,19 @@ impl Selection {
                     .flatten()
                     .filter(|(_, path)| same(&name, exe(path)))
                     .and_then(|(h, _)| Pin::new(pid, h))
-                    .filter(|p| p.born == born);
+                    .filter(|p| {
+                        p.born == born
+                            && unsafe {
+                                WaitForSingleObject(p.handle.as_raw_handle(), 0) == WAIT_TIMEOUT
+                            }
+                    });
                 if let Ok(mut s) = state_ref.lock() {
                     s.checking = false;
                     if let Some(pin) = found {
                         s.pin = Some(pin);
                         s.rejected = None
                     } else {
-                        s.rejected = Some((pid, born))
+                        s.rejected = Some(((pid, born), std::time::Instant::now()))
                     }
                 }
                 let h = OWNER.load(Ordering::Relaxed) as HWND;
@@ -509,8 +519,11 @@ impl Selection {
         if result.is_err() {
             state.checking = false;
         }
-        (false, state.checking)
+        (false, true)
     }
+}
+fn retry_later(previous: (u32, u64), candidate: (u32, u64), elapsed: std::time::Duration) -> bool {
+    previous == candidate && elapsed < std::time::Duration::from_millis(900)
 }
 fn unique_client(name: &str, pid: u32) -> bool {
     use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
@@ -704,4 +717,12 @@ fn refresh_selection_by_executable() {
     assert_eq!(selected("игра.EXE", &b), 1);
     assert_eq!(selected("игра.EXE", &b[1..]), usize::MAX);
     assert_eq!(selected("игра.EXE", &[]), usize::MAX);
+}
+
+#[test]
+fn ambiguity_cache_expires_and_is_scoped_to_creation_time() {
+    use std::time::Duration;
+    assert!(retry_later((4, 10), (4, 10), Duration::ZERO));
+    assert!(!retry_later((4, 10), (4, 11), Duration::ZERO));
+    assert!(!retry_later((4, 10), (4, 10), Duration::from_secs(1)));
 }

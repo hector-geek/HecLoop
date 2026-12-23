@@ -267,6 +267,7 @@ fn start() {
             info: None,
             updates: updates::Updates::new(),
             dirty: false,
+            save_attempt: 0,
             wheel: 0,
             track_leave: false,
             hidden: false,

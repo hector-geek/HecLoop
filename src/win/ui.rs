@@ -51,6 +51,16 @@ impl Popup {
             .saturating_sub(self.visible / 2)
             .min(self.limit());
     }
+    fn scroll_to(&mut self, top: usize) {
+        self.top = top.min(self.limit());
+        self.cursor = self.cursor.clamp(self.top, self.top + self.visible - 1);
+    }
+    fn active(&self) -> Option<usize> {
+        (self.cursor >= self.top
+            && self.cursor < self.top + self.visible
+            && self.cursor < self.filtered.len())
+        .then_some(self.cursor)
+    }
     pub fn limit(&self) -> usize {
         self.filtered.len().saturating_sub(self.visible)
     }
@@ -234,6 +244,7 @@ pub struct App {
     pub info: Option<help::Panel>,
     pub updates: updates::Updates,
     pub dirty: bool,
+    pub save_attempt: usize,
     pub wheel: i32,
     pub track_leave: bool,
     pub hidden: bool,
@@ -478,19 +489,26 @@ impl App {
         unsafe {
             KillTimer(self.h, 2);
         }
-        if self.dirty && self.store.save(&self.cfg).is_err() {
-            self.notify(self.l(
-                "Ошибка сохранения. Проверьте доступ и другие копии",
-                "Save failed. Check registry access and other instances",
-            ));
+        if self.dirty
+            && let Err(error) = self.store.save(&self.cfg)
+        {
+            if let Some(delay) = error.retry(self.save_attempt)
+                && unsafe { SetTimer(self.h, 2, delay, None) } != 0
+            {
+                self.save_attempt += 1;
+            } else {
+                self.notify(error.message(self.cfg.en));
+            }
             return false;
         }
+        self.save_attempt = 0;
         self.dirty = false;
         true
     }
     pub fn changed(&mut self) {
         self.confirm_exit = false;
         self.dirty = true;
+        self.save_attempt = 0;
         unsafe {
             if SetTimer(self.h, 2, 350, None) == 0 {
                 self.flush();
@@ -559,7 +577,9 @@ impl App {
                 KillTimer(self.h, 11);
             }
             self.end_help();
-            self.profile_dialog = None;
+            if let Some(dialog) = &mut self.profile_dialog {
+                dialog.hover = None;
+            }
             self.canvas = None;
             self.hover = None;
             self.down = None;
@@ -997,23 +1017,11 @@ impl App {
             self.notify(language::issue(i, self.cfg.en));
             return false;
         }
-        if self.store.save(&next).is_err() {
-            self.warning(
-                "Не удалось сохранить изменения. Проверьте другие копии.",
-                "Could not save changes. Check other instances.",
-            );
+        if let Err(error) = self.store.save(&next) {
+            self.notify(error.message(self.cfg.en));
             return false;
         }
-        for (i, slot) in next.profiles.iter().enumerate() {
-            if slot.as_ref().map(|p| &p.target) != self.cfg.profiles[i].as_ref().map(|p| &p.target)
-                || (i == 0
-                    && self.cfg.current == 0
-                    && next.profiles.iter().flatten().count()
-                        < self.cfg.profiles.iter().flatten().count())
-            {
-                self.pins[i] = Default::default()
-            }
-        }
+        self.cfg.transfer_selections(&next, &mut self.pins);
         self.cfg = next;
         self.reset_install();
         self.dirty = false;
@@ -1144,7 +1152,12 @@ impl App {
                 self.profile_dialog = Some(dialog);
             } else {
                 dialog.p.name = dialog.p.name.trim().to_string();
-                if !self.transaction(|c| c.put(dialog.p.clone(), dialog.action == 2)) {
+                let source = self.cfg.current;
+                if self.transaction(|c| c.put(dialog.p.clone(), dialog.action == 2)) {
+                    if dialog.action == 1 {
+                        self.pins[self.cfg.current] = self.pins[source].clone();
+                    }
+                } else {
                     dialog.move_to(dialog.p.name.len(), false);
                     dialog.positions.borrow_mut().clear();
                     self.profile_dialog = Some(dialog)
@@ -1230,9 +1243,10 @@ impl App {
             if let Some(d) = p.drag {
                 let h = p.visible as i32 * 32 - p.scroll().h;
                 if h > 0 {
-                    p.top = (((y - d - r.y - 44).clamp(0, h) as usize) * p.limit()
-                        + h as usize / 2)
-                        / h as usize;
+                    p.scroll_to(
+                        (((y - d - r.y - 44).clamp(0, h) as usize) * p.limit() + h as usize / 2)
+                            / h as usize,
+                    );
                 }
             } else if let Some(i) = p.index(x, y) {
                 p.cursor = i
@@ -1364,8 +1378,7 @@ impl App {
     }
     pub fn scroll(&mut self, n: i32) {
         if let Some(p) = self.popup.as_mut() {
-            p.top = (p.top as i32 - n).clamp(0, p.limit() as i32) as usize;
-            p.cursor = p.cursor.clamp(p.top, p.top + p.visible - 1);
+            p.scroll_to((p.top as i32 - n).clamp(0, p.limit() as i32) as usize);
             let r = p.box_;
             self.damage(r)
         }
@@ -1451,8 +1464,9 @@ impl App {
                     return;
                 }
                 VK_RETURN => {
-                    let i = p.cursor;
-                    self.select(i);
+                    if let Some(i) = p.active() {
+                        self.select(i);
+                    }
                     return;
                 }
                 VK_UP => p.step(-1),
@@ -1786,5 +1800,24 @@ fn management_separators_and_disabled_delete_are_not_targets() {
     menu.disable_delete = false;
     menu.step(1);
     assert_eq!(menu.cursor, 5);
-    assert_eq!(menu.index(30, point), Some(5))
+    assert_eq!(menu.index(30, point), Some(5));
+    menu.list = List::Processes;
+    menu.all.extend((6..100).map(|id| Choice {
+        id,
+        name: id.to_string(),
+    }));
+    menu.rebuild();
+    menu.scroll_to(usize::MAX);
+    assert_eq!(menu.active(), Some(92));
+    menu.step(100);
+    assert_eq!(menu.active(), Some(99));
+    menu.scroll_to(0);
+    assert_eq!(menu.active(), Some(7));
+    menu.search = "no result".into();
+    menu.rebuild();
+    menu.scroll_to(50);
+    assert_eq!(menu.active(), None);
+    menu.search = "99".into();
+    menu.rebuild();
+    assert_eq!(menu.filtered[menu.active().unwrap()], 99);
 }

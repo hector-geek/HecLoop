@@ -129,6 +129,29 @@ impl Config {
     pub fn can_delete(&self) -> bool {
         self.profiles.iter().flatten().nth(1).is_some()
     }
+    /// Commit runtime selections only after the corresponding snapshot was saved.
+    pub fn transfer_selections<T: Default>(&self, next: &Self, pins: &mut [T; SLOTS]) {
+        let moved = (self.current == 0)
+            .then(|| {
+                (1..SLOTS).find(|&i| {
+                    self.profiles[i].is_some()
+                        && next.profiles[i].is_none()
+                        && self.profiles[i] == next.profiles[0]
+                })
+            })
+            .flatten();
+        if let Some(i) = moved {
+            pins[0] = std::mem::take(&mut pins[i]);
+        }
+        for (i, pin) in pins.iter_mut().enumerate() {
+            if !(i == 0 && moved.is_some())
+                && self.profiles[i].as_ref().map(|p| &p.target)
+                    != next.profiles[i].as_ref().map(|p| &p.target)
+            {
+                *pin = T::default();
+            }
+        }
+    }
     pub fn delete(&mut self) {
         if !self.can_delete() {
             return;
@@ -251,7 +274,7 @@ impl Profile {
     pub fn new(name: &str) -> Self {
         Self {
             name: name.into(),
-            target: Binding::Everywhere,
+            target: Binding::Unselected,
             hot: 106,
             rows: [1, 2, 3, 4, 5, 6, 26, 59, 111, 112].map(|key| Row {
                 key,
