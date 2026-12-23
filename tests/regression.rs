@@ -189,7 +189,14 @@ fn dpi_layout() {
                 let en = l.at(Control::Lang(true));
                 assert_eq!(ru.x + ru.w, en.x);
                 assert_eq!(ru.w, en.w);
-                assert!(l.at(Control::Manage).x + 130 < l.at(Control::Theme).x);
+                let light = l.at(Control::Theme(false));
+                let dark = l.at(Control::Theme(true));
+                assert!(l.at(Control::Manage).x + 48 <= light.x);
+                assert_eq!(
+                    (light.w, light.h, dark.x, dark.x + dark.w + 8),
+                    (ru.w, ru.h, light.x + ru.w, ru.x)
+                );
+                assert_eq!(l.at(Control::Process).w, l.at(Control::Hot).w);
                 for i in 0..7 {
                     assert!(l.at(Control::Setting(i)).h >= 34);
                 }

@@ -257,6 +257,7 @@ fn start() {
             startup: registry::startup(),
             processes: Vec::new(),
             scan: None,
+            rescan: false,
             file_job: None,
             confirm_exit: false,
             pins: std::array::from_fn(|_| Default::default()),

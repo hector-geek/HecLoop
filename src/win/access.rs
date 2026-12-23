@@ -132,6 +132,8 @@ impl App {
         let row = |i: usize, name: &str| format!("{} {}. {name}", l("Строка", "Row"), i + 1);
         use Control::*;
         Some(match c {
+            Theme(dark) => Focus::check(language::tip(c, en), self.cfg.dark == dark),
+            Lang(english) => Focus::check(language::tip(c, en), self.cfg.en == english),
             Setting(i) => Focus::check(language::setting(i, en), self.option(i)),
             On(i) => Focus::check(&row(i, l("Включить", "Enable")), profile.rows[i].on),
             Hold(i) => Focus::check(&row(i, l("Удержание", "Hold")), profile.rows[i].hold),

@@ -25,19 +25,12 @@ fn sun(g: &Canvas, x: i32, y: i32, c: u32, bg: u32) {
     }
 }
 pub(super) fn theme_glyph(g: &Canvas, x: i32, y: i32, fg: u32, face: u32, dark: bool) {
-    if dark {
+    if !dark {
         sun(g, x, y, fg, face);
     } else {
         g.fill(rect(x - 10, y - 10, 20, 20), 10, fg);
         g.fill(rect(x - 4, y - 13, 18, 18), 9, face);
     }
-}
-fn refresh(g: &Canvas, x: i32, y: i32, fg: u32, bg: u32) {
-    g.fill(rect(x - 9, y - 9, 18, 18), 9, fg);
-    g.fill(rect(x - 7, y - 7, 14, 14), 7, bg);
-    g.fill(rect(x + 5, y - 4, 6, 7), 0, bg);
-    g.line((x + 2, y - 3), (x + 9, y - 3), 2, fg);
-    g.line((x + 8, y - 3), (x + 8, y - 10), 2, fg);
 }
 pub(super) fn action_color(running: bool, hover: bool) -> u32 {
     match (running, hover) {
@@ -141,17 +134,19 @@ impl App {
             g.icon(self.tray.icon(1, 42, l.scale), rect(22, 15, 42, 42));
             g.label(rect(74, 14, 134, 44), NAME, 27, t.fg, true, false);
             g.fill(rect(l.w - 169, 20, 1, 32), 0, t.outline);
-            let mut lang = l.at(Lang(false));
-            lang.w *= 2;
-            let mark = match if self.keyboard {
+            let mark = if self.keyboard {
                 self.focus
             } else {
                 self.hover
-            } {
-                Some(Lang(en)) => Some(en),
-                _ => None,
             };
-            segments(self, g, lang, &t, mark, self.keyboard);
+            for (first, pos) in [
+                (Theme(false), level(Part::Palette, self.cfg.dark)),
+                (Lang(false), self.lang_position()),
+            ] {
+                let mut d = l.at(first);
+                d.w *= 2;
+                segments(g, d, &t, first, pos, mark, self.keyboard);
+            }
         }
         let k = l.compact * 3 / 5;
         let j = l.compact / 4;
@@ -344,7 +339,7 @@ impl App {
                     );
                     chevron(g, d.x + d.w - 17, cy, t.dim, arrow);
                 }
-                Lang(_) => {}
+                Lang(_) | Theme(_) => {}
                 Minimize | Maximize | Close => {
                     let hot = if focus || self.down == Some(c) {
                         1.
@@ -371,23 +366,8 @@ impl App {
                         _ => g.border(rect(cx - 7, cy - 7, 14, 14), 2, ink, face),
                     }
                 }
-                Manage | Theme | Refresh | Info => {
-                    let pressed = self.down == Some(c)
-                        || c == Refresh
-                            && self.focus == Some(Refresh)
-                            && self
-                                .popup
-                                .as_ref()
-                                .is_some_and(|p| p.list == List::Processes);
-                    let face = blend(
-                        blend(t.card, t.hover, heat),
-                        t.soft,
-                        if pressed && self.down != Some(c) {
-                            1.
-                        } else {
-                            pressure
-                        },
-                    );
+                Manage | Info => {
+                    let face = blend(blend(t.card, t.hover, heat), t.soft, pressure);
                     g.border(d, 9, edge, face);
                     match c {
                         Manage => {
@@ -402,14 +382,7 @@ impl App {
                                 g.fill(rect(d.x + d.w - 12, d.y + 5, 7, 7), 4, t.green);
                             }
                         }
-                        Refresh => refresh(
-                            g,
-                            cx,
-                            cy + pressed as i32,
-                            if pressed { t.accent } else { fg },
-                            face,
-                        ),
-                        _ => theme_glyph(g, cx, cy, fg, face, self.cfg.dark),
+                        _ => unreachable!(),
                     }
                 }
                 Start => {
@@ -588,11 +561,7 @@ impl App {
             && g.visible(d)
         {
             let f = (start.elapsed().as_secs_f32() / 0.125).min(1.);
-            let base = if self.hover == Some(Refresh) {
-                t.card
-            } else {
-                t.bg
-            };
+            let base = t.bg;
             let f = hecloop::motion::ease(f);
             let tip = d;
             g.border(tip, 7, blend(base, t.outline, f), blend(base, t.hover, f));
@@ -791,16 +760,22 @@ pub(super) fn blend(from: u32, to: u32, f: f32) -> u32 {
     channel(0) | channel(8) | channel(16)
 }
 pub(super) fn segments(
-    a: &App,
     g: &Canvas,
     d: Rect,
     t: &Theme,
-    mark: Option<bool>,
+    first: Control,
+    pos: f32,
+    focus: Option<Control>,
     keyboard: bool,
 ) {
     let width = d.w / 2;
     g.border(d, 9, t.outline, t.field);
-    let pos = a.lang_position();
+    let theme = matches!(first, Control::Theme(_));
+    let mark = match (first, focus) {
+        (Control::Theme(_), Some(Control::Theme(i)))
+        | (Control::Lang(_), Some(Control::Lang(i))) => Some(i),
+        _ => None,
+    };
     let part = |en: bool| rect(d.x + width * en as i32, d.y, width, d.h);
     if let Some(en) = mark {
         g.fill(part(en).inset(3), 7, t.hover)
@@ -820,7 +795,18 @@ pub(super) fn segments(
         } else {
             t.dim
         };
-        g.label(r, label, 14, ink, active, true);
+        if theme {
+            let face = if active {
+                0x3568d6
+            } else if mark == Some(en) {
+                t.hover
+            } else {
+                t.field
+            };
+            theme_glyph(g, r.x + r.w / 2, r.y + r.h / 2, ink, face, en);
+        } else {
+            g.label(r, label, 14, ink, active, true);
+        }
         if keyboard && mark == Some(en) {
             g.fill(rect(r.x + 14, r.y + r.h - 7, width - 28, 2), 1, ink)
         }

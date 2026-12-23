@@ -233,6 +233,7 @@ pub struct App {
     pub state: usize,
     pub startup: bool,
     pub processes: Vec<processes::Process>,
+    pub rescan: bool,
     pub scan: Option<std::sync::mpsc::Receiver<Vec<processes::Process>>>,
     pub file_job: Option<std::sync::mpsc::Receiver<files::Transfer>>,
     pub confirm_exit: bool,
@@ -294,7 +295,7 @@ impl App {
         if self.running {
             return matches!(
                 c,
-                Start | Setting(3) | Info | Minimize | Maximize | Close | Theme | Lang(_)
+                Start | Setting(3) | Info | Minimize | Maximize | Close | Theme(_) | Lang(_)
             );
         }
         match c {
@@ -827,10 +828,13 @@ impl App {
                 };
                 PostMessageW(self.h, WM_SYSCOMMAND, cmd as usize, 0);
             },
-            Theme | Lang(_) => {
-                if c == Theme {
-                    self.cfg.dark = !self.cfg.dark;
-                    self.transition(Part::Palette, self.cfg.dark, 200);
+            Theme(_) | Lang(_) => {
+                if let Theme(dark) = c {
+                    if dark == self.cfg.dark {
+                        return;
+                    }
+                    self.cfg.dark = dark;
+                    self.transition(Part::Palette, dark, 150);
                     self.apply_theme();
                 } else if let Lang(en) = c {
                     if self.cfg.en == en {
@@ -860,17 +864,30 @@ impl App {
     }
     pub fn complete_io(&mut self) {
         use files::Transfer;
-        if let Some(rx) = &self.scan
-            && let Ok(items) = rx.try_recv()
-        {
-            self.scan = None;
-            if self
-                .popup
-                .as_ref()
-                .is_some_and(|m| m.list == List::Processes)
-            {
-                self.processes = items;
-                self.build_menu(Process);
+        use std::sync::mpsc::TryRecvError;
+        if let Some(rx) = &self.scan {
+            let result = rx.try_recv();
+            if !matches!(result, Err(TryRecvError::Empty)) {
+                self.scan = None;
+                let stale = std::mem::take(&mut self.rescan);
+                if self
+                    .popup
+                    .as_ref()
+                    .is_some_and(|m| m.list == List::Processes)
+                {
+                    if stale {
+                        self.open(Process);
+                    } else if let Ok(items) = result {
+                        self.processes = items;
+                        self.build_menu(Process);
+                    } else {
+                        self.close_popup();
+                        self.warning(
+                            "Не удалось обновить список окон",
+                            "Could not refresh windows",
+                        );
+                    }
+                }
             }
         }
         if let Some(rx) = &self.file_job
@@ -890,7 +907,9 @@ impl App {
         }
     }
     fn open(&mut self, c: Control) {
-        if matches!(c, Process | Refresh) && self.scan.is_none() {
+        if c == Process && self.scan.is_some() {
+            self.rescan = true;
+        } else if c == Process {
             self.scan = files::background(self.h, processes::list);
             if self.scan.is_none() {
                 self.warning(
@@ -903,7 +922,7 @@ impl App {
         self.build_menu(c);
     }
     fn build_menu(&mut self, c: Control) {
-        let a = self.layout.at(if c == Refresh { Process } else { c });
+        let a = self.layout.at(c);
         let mut all = Vec::new();
         let mut add = |id, name: &str| {
             all.push(Choice {
@@ -954,8 +973,8 @@ impl App {
                 }
                 (List::Manage, usize::MAX, 278)
             }
-            Process | Refresh if self.scan.is_some() => (List::Processes, usize::MAX, 510),
-            Process | Refresh => {
+            Process if self.scan.is_some() => (List::Processes, usize::MAX, 510),
+            Process => {
                 add(0, self.l("Снять привязку", "Clear selection"));
                 let sel = if matches!(p.target, Binding::Manual(_) | Binding::Unselected) {
                     self.pins[self.cfg.current].selected(p.target.manual(), &self.processes)
@@ -974,11 +993,7 @@ impl App {
         };
         let visible = all.len().clamp(1, 8);
         let h = 52 + 32 * visible as i32;
-        let x = if c == Process || c == Refresh {
-            a.x + a.w - w
-        } else {
-            a.x
-        };
+        let x = if c == Process { a.x + a.w - w } else { a.x };
         let y = if a.y + a.h + 6 + h < self.layout.h {
             a.y + a.h + 6
         } else {
@@ -1115,7 +1130,7 @@ impl App {
                     self.cfg.edit().target = Binding::Manual(self.processes[id - 1].exe.clone());
                     self.changed();
                 } else {
-                    self.notify(self.l("Обновите список процессов", "Refresh the process list"))
+                    self.notify(self.l("Откройте список окон снова", "Reopen the window list"))
                 }
                 self.reset_install();
             }
@@ -1529,8 +1544,14 @@ impl App {
         if let Some(c) = self.focus
             && self.available(c)
         {
-            if matches!(c, Lang(_)) && matches!(key, VK_LEFT | VK_RIGHT) {
-                self.click(Lang(key == VK_RIGHT));
+            if matches!(c, Lang(_) | Theme(_)) && matches!(key, VK_LEFT | VK_RIGHT) {
+                let next = if matches!(c, Theme(_)) {
+                    Theme(key == VK_RIGHT)
+                } else {
+                    Lang(key == VK_RIGHT)
+                };
+                self.focus = Some(next);
+                self.click(next);
             } else if let Interval(i) = c {
                 match key {
                     VK_UP | VK_DOWN => {
@@ -1654,11 +1675,10 @@ impl App {
         let label = match c {
             Profile => self.l("Выбрать профиль", "Select profile"),
             Manage => self.l("Управление профилями", "Manage profiles"),
-            Theme => self.l("Сменить тему", "Switch theme"),
+            c @ Theme(_) => language::tip(c, self.cfg.en),
             Lang(false) => "Русский",
             Lang(true) => "English",
             Info => self.l("Справка", "Help"),
-            Refresh => self.l("Обновить список процессов", "Refresh process list"),
             Minimize => self.l("Свернуть в трей", "Minimize to tray"),
             Maximize if unsafe { IsZoomed(self.h) } != 0 => self.l("Восстановить", "Restore"),
             Maximize => self.l("Развернуть", "Maximize"),

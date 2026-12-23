@@ -32,7 +32,7 @@ impl Rect {
 pub enum Control {
     Profile,
     Manage,
-    Theme,
+    Theme(bool),
     Lang(bool),
     Minimize,
     Maximize,
@@ -44,7 +44,6 @@ pub enum Control {
     Start,
     Hot,
     Process,
-    Refresh,
     Setting(usize),
     Info,
 }
@@ -76,7 +75,6 @@ impl Layout {
         let left = rect(x, y + 92, cw - rw - 64, ch - 146);
         let right = rect(x + cw - rw - 48, y + 92, rw, ch - 146);
         let r = right.x;
-        let end = r + rw;
         let step = (left.h - 94) / 10;
         // Recover vertical space from card margins before shrinking a switch.
         let compact = (768 - ch).clamp(0, 68);
@@ -86,7 +84,8 @@ impl Layout {
         let mut items = vec![
             (Profile, profile),
             (Manage, rect(profile.x + profile.w + 8, 16, 40, 40)),
-            (Theme, rect(w - 384, 16, 42, 40)),
+            (Theme(false), rect(w - 442, 16, 50, 40)),
+            (Theme(true), rect(w - 392, 16, 50, 40)),
             (Lang(false), rect(w - 334, 16, 50, 40)),
             (Lang(true), rect(w - 284, 16, 50, 40)),
             (Info, rect(w - 226, 16, 42, 40)),
@@ -109,11 +108,7 @@ impl Layout {
             (Hot, rect(r + 20, y + 236 - k, rw - 40, 36)),
             (
                 Process,
-                rect(r + 20, y + 355 - k - j - compact / 13, rw - 88, 38),
-            ),
-            (
-                Refresh,
-                rect(end - 60, y + 355 - k - j - compact / 13, 40, 38),
+                rect(r + 20, y + 355 - k - j - compact / 13, rw - 40, 38),
             ),
         ]);
         let gap = (ch - 530 + compact) / 7;

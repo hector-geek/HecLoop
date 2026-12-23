@@ -71,18 +71,12 @@ pub fn tip(c: Control, en: bool) -> &'static str {
             "Выбор EXE выключает три режима. Нажатия получит только активное окно этого процесса.",
             "Selecting an EXE turns off the three switches. Only a matching foreground window receives input.",
         ],
-        Refresh => [
-            "Обновляет список доступных окон, сохраняя привязку профиля.",
-            "Refreshes available windows without changing the profile’s target.",
-        ],
         Hot => [
             "Одно нажатие запускает действия, следующее останавливает их. Работает и в трее.",
             "Press once to start and again to stop, even when the app is in the tray.",
         ],
-        Theme => [
-            "Меняет светлое и тёмное оформление окна и меню трея.",
-            "Switches the window and tray menu between light and dark themes.",
-        ],
+        Theme(false) => ["Светлая тема", "Light theme"],
+        Theme(true) => ["Тёмная тема", "Dark theme"],
         Lang(false) => [
             "Устанавливает русский язык интерфейса.",
             "Switches the interface to Russian.",
