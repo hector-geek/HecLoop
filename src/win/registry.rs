@@ -186,7 +186,7 @@ impl Drop for WriteLock {
     }
 }
 fn recover(current: Option<&[u8]>, previous: Option<&[u8]>) -> Result<Config, ()> {
-    if current.is_some_and(|b| b.starts_with(b"TKC3") && b.get(4).is_some_and(|v| *v > 2)) {
+    if current.is_some_and(|b| b.starts_with(b"TKC3") && b.get(4).is_some_and(|v| *v > 3)) {
         return Err(());
     }
     previous.and_then(Config::decode).ok_or(())
@@ -313,7 +313,7 @@ impl Store {
             .map_err(|_| SaveError::Storage)?;
         if current != self.base {
             return Err(match current.as_deref() {
-                Some(b) if b.starts_with(b"TKC3") && b.get(4).is_some_and(|v| *v > 2) => {
+                Some(b) if b.starts_with(b"TKC3") && b.get(4).is_some_and(|v| *v > 3) => {
                     SaveError::Unsupported
                 }
                 Some(b) if Config::decode(b).is_none() => SaveError::Corrupt,
@@ -510,7 +510,7 @@ fn isolated_migration_backup_and_conflict() {
         assert!(r.warning);
         assert_eq!(c.active(), &p);
         assert_eq!(k.get("Profile00", REG_BINARY).unwrap().unwrap(), b"bad");
-        r.key.set("Current", REG_BINARY, b"TKC3\x03\0\0\0").unwrap();
+        r.key.set("Current", REG_BINARY, b"TKC3\x04\0\0\0").unwrap();
         assert!(Store::read(&now, &format!(r"{old}\Missing"), &old).is_err());
     }
     unsafe {
@@ -550,6 +550,34 @@ pub(super) mod migration_tests {
                 RegDeleteTreeW(HKEY_CURRENT_USER, wide(&self.0).as_ptr());
             }
         }
+    }
+    #[test]
+    fn wheel_snapshots_recover_without_changing_older_settings() {
+        let site = Sandbox::new();
+        let (mut db, mut cfg) = site.read().unwrap();
+        cfg.edit().hot = 66;
+        cfg.edit().rows[4].key = 115;
+        db.save(&cfg).unwrap();
+        let original = cfg.encode();
+        assert_eq!(original[4], 2);
+        cfg.edit().hot = 109;
+        db.save(&cfg).unwrap();
+        let wheel = cfg.encode();
+        assert_eq!(wheel[4], 3);
+        assert_eq!(
+            db.key.get("Previous", REG_BINARY).unwrap().unwrap(),
+            original
+        );
+        cfg.edit().hot = 110;
+        db.save(&cfg).unwrap();
+        assert_eq!(site.read().unwrap().1, cfg);
+        db.key.set("Current", REG_BINARY, b"broken").unwrap();
+        let (mut recovered, mut previous) = site.read().unwrap();
+        assert!(recovered.warning);
+        assert_eq!(previous.encode(), wheel);
+        previous.edit().hot = 66;
+        recovered.save(&previous).unwrap();
+        assert_eq!(site.read().unwrap().1.encode(), original);
     }
     #[test]
     fn transfer_all_slots_once() {

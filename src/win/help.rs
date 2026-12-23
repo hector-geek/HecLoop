@@ -472,40 +472,12 @@ fn glyph(g: &Canvas, x: i32, y: i32, id: usize, t: &Theme) {
     }
 }
 fn hot_name(i: usize, en: bool) -> &'static str {
-    match HOT.get(i) {
-        Some((_, 4)) => {
-            if en {
-                "Middle mouse button"
-            } else {
-                "Средняя кнопка мыши"
-            }
-        }
-        Some((_, 5)) => {
-            if en {
-                "Side button 1 (G4)"
-            } else {
-                "Боковая кнопка мыши 1 (G4)"
-            }
-        }
-        Some((_, 6)) => {
-            if en {
-                "Side button 2 (G5)"
-            } else {
-                "Боковая кнопка мыши 2 (G5)"
-            }
-        }
-        Some(("Space", _)) if !en => "Пробел",
-        Some(("PgUp", _)) => "Page Up",
-        Some(("PgDn", _)) => "Page Down",
-        Some(("PrintScreen", _)) => "Print Screen",
-        Some((name, _)) => name,
-        None => {
-            if en {
-                "Start / Stop"
-            } else {
-                "Старт / Стоп"
-            }
-        }
+    if Catalog::Activation.supports(i) {
+        Catalog::Activation.name(i, en)
+    } else if en {
+        "Choose a shortcut"
+    } else {
+        "Выберите клавишу"
     }
 }
 fn advice(
@@ -517,6 +489,23 @@ fn advice(
 ) -> String {
     use processes::Presence::*;
     let l = |ru: &'static str, english: &'static str| if en { english } else { ru };
+    if let Err(issue) = profile.assignments() {
+        if let Issue::UnsupportedAction(i) = issue {
+            let name = Catalog::Action.name(profile.rows[i].key, en);
+            return if en {
+                format!(
+                    "Row {} ({name}) is unsupported. Replace the key or disable the row.",
+                    i + 1
+                )
+            } else {
+                format!(
+                    "Строка {} ({name}) не поддерживается. Замените клавишу или отключите строку.",
+                    i + 1
+                )
+            };
+        }
+        return language::issue(issue, en).into();
+    }
     if !profile.rows.iter().any(|r| r.on) {
         return l(
             "Включите хотя бы одну строку и назначьте клавишу.",
@@ -533,6 +522,10 @@ fn advice(
         .into();
     }
     if !running {
+        if matches!(profile.hot, WHEEL_UP | WHEEL_DOWN) {
+            return l("Прокрутите колесо в выбранном направлении вне HecLoop. Прокрутку также может получить активное окно.",
+            "Scroll in the selected direction outside HecLoop. The active app may also receive the scroll.").into();
+        }
         let hot = hot_name(profile.hot, en);
         return if en {
             format!("Stopped. Close Help and click Start or use your shortcut ({hot}).")
@@ -656,10 +649,53 @@ impl App {
         g.fill(at(24, 55, 852, 1), 0, t.edge);
         let profile = self.cfg.active();
         let hot = hot_name(profile.hot, self.cfg.en);
-        let start = if self.cfg.en {
-            format!("Click Start or use the shortcut ({hot}).")
+        let (start, stop) = if !Catalog::Activation.supports(profile.hot) {
+            (
+                l(
+                    "Старая клавиша не поддерживается.",
+                    "Your previous shortcut is unsupported.",
+                )
+                .to_owned(),
+                l(
+                    "Выберите новую клавишу активации.",
+                    "Choose another activation key.",
+                ),
+            )
+        } else if !self.hot.available() {
+            (
+                l(
+                    "Клавиша активации недоступна.",
+                    "The activation key is unavailable.",
+                )
+                .to_owned(),
+                l("Выберите другую клавишу.", "Choose another key."),
+            )
+        } else if matches!(profile.hot, WHEEL_UP | WHEEL_DOWN) {
+            let first = if self.cfg.en {
+                format!("{hot} outside HecLoop to start or stop.")
+            } else {
+                format!("{hot} вне HecLoop — запуск и остановка.")
+            };
+            (
+                first,
+                l(
+                    "Непрерывная прокрутка — один жест.",
+                    "Continuous scrolling counts as one gesture.",
+                ),
+            )
         } else {
-            format!("«Старт» или «{hot}».")
+            let first = if self.cfg.en {
+                format!("Click Start or use the shortcut ({hot}).")
+            } else {
+                format!("«Старт» или «{hot}».")
+            };
+            (
+                first,
+                l(
+                    "Нажмите ещё раз или выберите «Стоп».",
+                    "Use the same shortcut again or click Stop.",
+                ),
+            )
         };
         let rows = [
             (
@@ -704,10 +740,7 @@ impl App {
             (
                 l("Запуск и остановка", "Start and stop"),
                 start.as_str(),
-                l(
-                    "Нажмите ещё раз или выберите «Стоп».",
-                    "Use the same shortcut again or click Stop.",
-                ),
+                stop,
                 "",
                 "",
             ),
@@ -888,6 +921,9 @@ impl App {
                         "Could not release a key or button. Retrying.",
                     )
                     .into(),
+                    _ if Catalog::Activation.supports(profile.hot) && !self.hot.available() => {
+                        language::issue(Issue::Unavailable, self.cfg.en).into()
+                    }
                     _ => advice(
                         profile,
                         self.cfg.en,

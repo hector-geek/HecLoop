@@ -137,7 +137,11 @@ impl App {
             Setting(i) => Focus::check(language::setting(i, en), self.option(i)),
             On(i) => Focus::check(&row(i, l("Включить", "Enable")), profile.rows[i].on),
             Hold(i) => Focus::check(&row(i, l("Удержание", "Hold")), profile.rows[i].hold),
-            Key(i) => Focus(row(i, KEYS[profile.rows[i].key].0), ROLE_SYSTEM_COMBOBOX, 0),
+            Key(i) => Focus(
+                row(i, &Catalog::Action.label(profile.rows[i].key, en)),
+                ROLE_SYSTEM_COMBOBOX,
+                0,
+            ),
             Interval(i) => Focus(
                 row(
                     i,
@@ -157,7 +161,7 @@ impl App {
                 format!(
                     "{} {}",
                     l("Клавиша активации", "Activation key"),
-                    HOT[profile.hot].0
+                    Catalog::Activation.label(profile.hot, en)
                 ),
                 ROLE_SYSTEM_COMBOBOX,
                 0,

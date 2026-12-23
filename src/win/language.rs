@@ -25,8 +25,24 @@ pub fn issue(i: Issue, en: bool) -> &'static str {
             "Cannot hold a wheel action",
         ],
         Issue::Conflict => [
-            "Клавиша запуска уже используется в строке",
-            "Activation key is in use",
+            "Эта клавиша используется для запуска и остановки.",
+            "This key is used to start and stop automation.",
+        ],
+        Issue::HotConflict => [
+            "Эта клавиша уже назначена активному действию.",
+            "This key is already assigned to an enabled action.",
+        ],
+        Issue::UnsupportedAction(_) => [
+            "В профиле обнаружена неподдерживаемая клавиша. Выберите замену или отключите соответствующее действие.",
+            "This profile contains an unsupported key. Choose a replacement or disable the affected action.",
+        ],
+        Issue::UnsupportedHot => [
+            "Для продолжения выберите поддерживаемую клавишу активации.",
+            "Choose a supported activation key to continue.",
+        ],
+        Issue::Unavailable => [
+            "Выбранная клавиша активации недоступна. Выберите другую клавишу.",
+            "The selected activation key is unavailable. Choose another key.",
         ],
         Issue::Duplicate => [
             "Повтор названия или конфликт удержания",
@@ -72,8 +88,8 @@ pub fn tip(c: Control, en: bool) -> &'static str {
             "Selecting an EXE turns off the three switches. Only a matching foreground window receives input.",
         ],
         Hot => [
-            "Одно нажатие запускает действия, следующее останавливает их. Работает и в трее.",
-            "Press once to start and again to stop, even when the app is in the tray.",
+            "Нажмите клавишу или прокрутите колесо вне HecLoop. Прокрутка также может передаваться активному окну.",
+            "Press the key or scroll outside HecLoop. The active app can also receive the scroll.",
         ],
         Theme(false) => ["Светлая тема", "Light theme"],
         Theme(true) => ["Тёмная тема", "Dark theme"],

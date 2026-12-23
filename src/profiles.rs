@@ -1,5 +1,5 @@
 // Disk and registry encodings are explicit little endian, never Rust struct dumps.
-use crate::keys::{HOT, KEYS};
+use crate::keys::{self, Catalog, HOT, KEYS};
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub enum Binding {
     #[default]
@@ -86,6 +86,10 @@ impl Default for Config {
 pub enum Issue {
     Invalid,
     Conflict,
+    HotConflict,
+    UnsupportedAction(usize),
+    UnsupportedHot,
+    Unavailable,
     Duplicate,
     Wheel,
     Empty,
@@ -168,6 +172,16 @@ impl Config {
     }
     pub fn encode(&self) -> Vec<u8> {
         let mut out = b"TKC3\x02\0\0\0".to_vec();
+        // Older clients would mistake a new hotkey ID for corruption and
+        // overwrite Current with Previous. Their newer-version guard prevents it.
+        if self
+            .profiles
+            .iter()
+            .flatten()
+            .any(|p| matches!(p.hot, keys::WHEEL_UP | keys::WHEEL_DOWN))
+        {
+            out[4] = 3;
+        }
         out.extend([
             self.current as u8,
             self.dark as u8,
@@ -196,6 +210,8 @@ impl Config {
             data,
             if v1 {
                 b"TKC3\x01\0\0\0"
+            } else if data.get(4) == Some(&3) {
+                b"TKC3\x03\0\0\0"
             } else {
                 b"TKC3\x02\0\0\0"
             },
@@ -275,7 +291,7 @@ impl Profile {
         Self {
             name: name.into(),
             target: Binding::Unselected,
-            hot: 106,
+            hot: keys::MIDDLE,
             rows: [1, 2, 3, 4, 5, 6, 26, 59, 111, 112].map(|key| Row {
                 key,
                 ms: 100,
@@ -301,29 +317,63 @@ impl Profile {
                 .iter()
                 .all(|r| r.key < KEYS.len() && (1..=MAX_MS).contains(&r.ms))
     }
+    // Invalid legacy assignments stay editable. Check only the row being edited
+    // so a separate unresolved row cannot prevent incremental repairs.
+    pub fn check_row(&self, i: usize, r: Row) -> Result<(), Issue> {
+        let Some(old) = self.rows.get(i) else {
+            return Err(Issue::Invalid);
+        };
+        if old.on && !r.on {
+            return Ok(());
+        }
+        if r.on && !Catalog::Action.supports(r.key) {
+            return Err(Issue::UnsupportedAction(i));
+        }
+        if r.on && keys::conflicts(r.key, self.hot) {
+            return Err(Issue::Conflict);
+        }
+        if r.hold && keys::is_wheel(r.key) {
+            return Err(Issue::Wheel);
+        }
+        if r.on
+            && self
+                .rows
+                .iter()
+                .enumerate()
+                .any(|(j, s)| j != i && s.on && s.key == r.key && (s.hold || r.hold))
+        {
+            return Err(Issue::Duplicate);
+        }
+        Ok(())
+    }
+    pub fn check_hot(&self, id: usize) -> Result<(), Issue> {
+        if !Catalog::Activation.supports(id) {
+            return Err(Issue::UnsupportedHot);
+        }
+        if self.rows.iter().any(|r| r.on && keys::conflicts(r.key, id)) {
+            return Err(Issue::HotConflict);
+        }
+        Ok(())
+    }
+    pub fn assignments(&self) -> Result<(), Issue> {
+        if !Catalog::Activation.supports(self.hot) {
+            return Err(Issue::UnsupportedHot);
+        }
+        for (i, &r) in self.rows.iter().enumerate().filter(|(_, r)| r.on) {
+            self.check_row(i, r)?;
+        }
+        Ok(())
+    }
     pub fn check(&self) -> Result<(), Issue> {
         if !self.valid() {
             return Err(Issue::Invalid);
         }
+        self.assignments()?;
         if self.target == Binding::Unselected {
             return Err(Issue::NoTarget);
         }
         if !self.rows.iter().any(|r| r.on) {
             return Err(Issue::Empty);
-        }
-        for (i, r) in self.rows.iter().enumerate().filter(|(_, r)| r.on) {
-            if KEYS[r.key].1 == HOT[self.hot].1 {
-                return Err(Issue::Conflict);
-            }
-            if r.hold && crate::keys::is_wheel(r.key) {
-                return Err(Issue::Wheel);
-            }
-            if self.rows[..i]
-                .iter()
-                .any(|s| s.on && s.key == r.key && (s.hold || r.hold))
-            {
-                return Err(Issue::Duplicate);
-            }
         }
         Ok(())
     }

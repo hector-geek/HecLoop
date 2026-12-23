@@ -635,3 +635,207 @@ fn delete_each_slot_preserves_surviving_selections() {
         assert_eq!(Config::decode(&next.encode()), Some(next));
     }
 }
+
+// Freeze names and Windows VK codes in the exact order used by 3.2.4.
+// Include a terminator per name so adjacent names cannot be ambiguous.
+#[test]
+fn assignment_tables_keep_every_persisted_id() {
+    let fingerprint = |table: &[(&str, u16)]| {
+        let mut bytes = Vec::new();
+        for (name, vk) in table {
+            bytes.extend(name.as_bytes());
+            bytes.push(0);
+            bytes.extend(vk.to_le_bytes());
+        }
+        hecloop::update::digest(&bytes)
+    };
+    assert_eq!(
+        fingerprint(&KEYS),
+        "703f8628e95d863a9aed18c14ee3b71e87e8199ddca2368fcd9a159577940d50"
+    );
+    assert_eq!(
+        fingerprint(&HOT[..109]),
+        "d3c4c2301443545a43f6d959f15256027113c659a0c0fdeca83691be12f03cf5"
+    );
+    assert_eq!(HOT.len(), 111);
+    for (id, name) in [
+        (0, "F1"),
+        (10, "F11"),
+        (11, "F12"),
+        (66, "ScrollLock"),
+        (68, "Pause"),
+        (106, "MButton"),
+        (109, "WheelUp"),
+        (110, "WheelDown"),
+    ] {
+        assert_eq!(HOT[id].0, name);
+    }
+    assert_eq!(KEYS[118].0, "F1");
+    assert_eq!(Profile::new("General").hot, 106);
+}
+
+#[test]
+fn exact_menus_search_and_unique_physical_sources() {
+    use Catalog::*;
+    use std::collections::HashSet;
+    assert_eq!(ACTIONS.len(), 97);
+    assert_eq!(ACTIVATIONS.len(), 37);
+    let mut ids: Vec<usize> = (0..119)
+        .filter(|i| !matches!(i,47..=58|67|78..=84|114|115))
+        .collect();
+    ids.pop();
+    ids.insert(36, 118);
+    assert_eq!(ACTIONS.as_slice(), ids);
+    let hot: Vec<_> = [106, 109, 110]
+        .into_iter()
+        .chain(0..11)
+        .chain(70..76)
+        .chain(80..95)
+        .chain([68, 66])
+        .collect();
+    assert_eq!(ACTIVATIONS.as_slice(), hot);
+    for cat in [Action, Activation] {
+        let mut sources = HashSet::new();
+        for &id in cat.ids() {
+            assert!(sources.insert(cat.source(id).unwrap()));
+            for en in [true, false] {
+                let name = cat.name(id, en);
+                assert!(cat.matches(id, &name.to_lowercase()));
+                assert!(!name.contains("XButton"));
+            }
+        }
+        for name in [
+            "xbutton",
+            "g4",
+            "g5",
+            "f13",
+            "f24",
+            "capslock",
+            "numlock",
+            "printscreen",
+        ] {
+            assert!(!cat.ids().iter().any(|&id| cat.matches(id, name)));
+        }
+        for name in [
+            "mbutton",
+            "middle mouse",
+            "средняя кнопка",
+            "wheelup",
+            "колесо вниз",
+            "pgup",
+            "page down",
+            "numpad0",
+            "numpad 9",
+        ] {
+            assert_eq!(
+                cat.ids()
+                    .iter()
+                    .filter(|&&id| cat.matches(id, name))
+                    .count(),
+                1
+            );
+        }
+    }
+    for name in ["Pause", "Scroll Lock"] {
+        assert!(
+            ACTIVATIONS
+                .iter()
+                .any(|&i| Activation.name(i, true) == name)
+        );
+        assert!(!ACTIONS.iter().any(|&i| Action.name(i, true) == name));
+    }
+    assert!(Action.supports(46));
+    assert!(!Activation.supports(11));
+}
+
+#[test]
+fn conflict_matrix_on_edit_restore_import_and_start() {
+    let mut p = Profile::new("Example");
+    p.target = Binding::Everywhere;
+    p.rows[0].on = true;
+    for &hot in &ACTIVATIONS {
+        p.hot = hot;
+        for &key in &ACTIONS {
+            p.rows[0].key = key;
+            let same = HOT[hot].0 == KEYS[key].0;
+            assert_eq!(
+                p.check_hot(hot),
+                if same {
+                    Err(Issue::HotConflict)
+                } else {
+                    Ok(())
+                }
+            );
+            assert_eq!(p.check(), if same { Err(Issue::Conflict) } else { Ok(()) });
+        }
+    }
+    for (hot, key) in [
+        (0, 118),
+        (106, 113),
+        (109, 116),
+        (110, 117),
+        (109, 117),
+        (110, 116),
+    ] {
+        p.rows[0].key = key;
+        p.hot = hot;
+        let imported = Profile::import(&p.export()).unwrap();
+        let mut cfg = Config::default();
+        cfg.put(imported, false).unwrap();
+        let back = Config::decode(&cfg.encode()).unwrap();
+        assert_eq!(back.active(), &p);
+        assert_eq!(back.active().check().is_err(), HOT[hot].0 == KEYS[key].0);
+        assert_eq!(back.encode()[4], if hot >= 109 { 3 } else { 2 });
+    }
+    p.hot = MIDDLE;
+    p.rows[0].hold = true;
+    for key in [116, 117] {
+        p.rows[0].key = key;
+        assert_eq!(p.check(), Err(Issue::Wheel));
+    }
+    p.hot = 0;
+    for key in [111, 112, 113] {
+        p.rows[0].key = key;
+        assert!(p.check().is_ok());
+    }
+}
+
+#[test]
+fn known_legacy_choices_are_repairable_and_unknown_ids_fail_closed() {
+    let mut c = Config::default();
+    c.edit().target = Binding::Everywhere;
+    c.edit().rows[0].on = true;
+    for key in 0..119 {
+        c.edit().rows[4].key = key;
+        let p = Profile::import(&c.active().export()).unwrap();
+        assert_eq!(p, c.active().clone());
+        assert_eq!(p.check(), Ok(()));
+        if !Catalog::Action.supports(key) {
+            assert!(!Catalog::Action.matches(key, ""));
+            assert!(Catalog::Action.label(key, true).contains("Unsupported"));
+            let mut enabled = p.clone();
+            enabled.rows[4].on = true;
+            assert_eq!(enabled.check(), Err(Issue::UnsupportedAction(4)));
+        }
+    }
+    for hot in 0..109 {
+        c.edit().hot = hot;
+        let cfg = Config::decode(&c.encode()).unwrap();
+        assert_eq!(cfg, c);
+        assert_eq!(
+            cfg.active().check(),
+            if Catalog::Activation.supports(hot) {
+                Ok(())
+            } else {
+                Err(Issue::UnsupportedHot)
+            }
+        );
+        assert_eq!(Profile::import(&c.active().export()).unwrap(), *c.active());
+    }
+    for (hot, key) in [(111, 1), (0, 119), (u32::MAX as usize, 0)] {
+        c.edit().hot = hot;
+        c.edit().rows[0].key = key;
+        assert!(Config::decode(&c.encode()).is_none());
+        assert!(Profile::import(&c.active().export()).is_none());
+    }
+}

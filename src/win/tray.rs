@@ -921,10 +921,11 @@ fn draw(a: &App, g: &Canvas) {
         line(x, 134, x, 136);
     }
     line(22, 139, 30, 139);
+    let activation = paint::field_label(g, Catalog::Activation, profile.hot, a.cfg.en, w - 140, 13);
     for (n, (title, value)) in [
         (a.l("Профиль", "Profile"), &profile.name[..]),
         (a.l("Процесс", "Process"), &process),
-        (a.l("Активация", "Activation"), HOT[profile.hot].0),
+        (a.l("Активация", "Activation"), activation.as_ref()),
     ]
     .into_iter()
     .enumerate()

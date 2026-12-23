@@ -128,7 +128,7 @@ pub const fn is_mouse(key: usize) -> bool {
 pub const fn is_wheel(key: usize) -> bool {
     matches!(key, 116 | 117)
 }
-pub const HOT: [(&str, u16); 109] = [
+pub const HOT: [(&str, u16); 111] = [
     ("F1", 112),
     ("F2", 113),
     ("F3", 114),
@@ -238,4 +238,157 @@ pub const HOT: [(&str, u16); 109] = [
     ("MButton", 4),
     ("XButton1 / G4", 5),
     ("XButton2 / G5", 6),
+    ("WheelUp", 0),
+    ("WheelDown", 0),
 ];
+
+pub const MIDDLE: usize = 106;
+pub const WHEEL_UP: usize = 109;
+pub const WHEEL_DOWN: usize = 110;
+
+// Menu positions are never serialized. Each entry indexes its original table.
+pub const ACTIONS: [usize; 97] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+    26, 27, 28, 29, 30, 31, 32, 33, 34, 35, F1_ACTION, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46,
+    59, 60, 61, 62, 63, 64, 65, 66, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 85, 86, 87, 88, 89, 90,
+    91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111,
+    112, 113, 116, 117,
+];
+pub const ACTIVATIONS: [usize; 37] = [
+    MIDDLE, WHEEL_UP, WHEEL_DOWN, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 70, 71, 72, 73, 74, 75, 80, 81,
+    82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 68, 66,
+];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum Source {
+    Keyboard(u16),
+    Button(u16),
+    WheelUp,
+    WheelDown,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Catalog {
+    Action,
+    Activation,
+}
+impl Catalog {
+    pub fn ids(self) -> &'static [usize] {
+        match self {
+            Self::Action => &ACTIONS,
+            Self::Activation => &ACTIVATIONS,
+        }
+    }
+    pub fn supports(self, id: usize) -> bool {
+        self.ids().contains(&id)
+    }
+    fn entry(self, id: usize) -> Option<(&'static str, u16)> {
+        match self {
+            Self::Action => KEYS.get(id),
+            Self::Activation => HOT.get(id),
+        }
+        .copied()
+    }
+    pub fn source(self, id: usize) -> Option<Source> {
+        let (_, vk) = self.entry(id)?;
+        Some(match (self, id) {
+            (Self::Action, 116) | (Self::Activation, WHEEL_UP) => Source::WheelUp,
+            (Self::Action, 117) | (Self::Activation, WHEEL_DOWN) => Source::WheelDown,
+            _ if vk <= 6 => Source::Button(vk),
+            _ => Source::Keyboard(vk),
+        })
+    }
+    pub fn name(self, id: usize, en: bool) -> &'static str {
+        let Some((name, vk)) = self.entry(id) else {
+            return "—";
+        };
+        match name {
+            "LButton" => {
+                if en {
+                    "Left mouse"
+                } else {
+                    "Левая кнопка мыши"
+                }
+            }
+            "RButton" => {
+                if en {
+                    "Right mouse"
+                } else {
+                    "Правая кнопка мыши"
+                }
+            }
+            "MButton" => {
+                if en {
+                    "Middle mouse"
+                } else {
+                    "Средняя кнопка мыши"
+                }
+            }
+            "WheelUp" => {
+                if en {
+                    "Wheel up"
+                } else {
+                    "Колесо вверх"
+                }
+            }
+            "WheelDown" => {
+                if en {
+                    "Wheel down"
+                } else {
+                    "Колесо вниз"
+                }
+            }
+            "XButton1 / G4" => "XButton1",
+            "XButton2 / G5" => "XButton2",
+            "PgUp" => "Page Up",
+            "PgDn" => "Page Down",
+            "ScrollLock" => "Scroll Lock",
+            "NumLock" => "Num Lock",
+            "CapsLock" => "Caps Lock",
+            "PrintScreen" => "Print Screen",
+            _ if (96..=111).contains(&vk) => [
+                "Numpad 0",
+                "Numpad 1",
+                "Numpad 2",
+                "Numpad 3",
+                "Numpad 4",
+                "Numpad 5",
+                "Numpad 6",
+                "Numpad 7",
+                "Numpad 8",
+                "Numpad 9",
+                "Numpad *",
+                "Numpad +",
+                "Separator",
+                "Numpad -",
+                "Numpad .",
+                "Numpad /",
+            ][usize::from(vk - 96)],
+            _ => name,
+        }
+    }
+    pub fn label(self, id: usize, en: bool) -> std::borrow::Cow<'static, str> {
+        let name = self.name(id, en);
+        if self.supports(id) {
+            return name.into();
+        }
+        let reason = if en {
+            "Unsupported"
+        } else {
+            "Не поддерживается"
+        };
+        format!("{name} — {reason}").into()
+    }
+    pub fn matches(self, id: usize, lowercase: &str) -> bool {
+        self.supports(id)
+            && self.entry(id).is_some_and(|(technical, _)| {
+                [technical, self.name(id, true), self.name(id, false)]
+                    .iter()
+                    .any(|s| s.to_lowercase().contains(lowercase))
+            })
+    }
+}
+pub fn conflicts(action: usize, hot: usize) -> bool {
+    Catalog::Action
+        .source(action)
+        .is_some_and(|s| Some(s) == Catalog::Activation.source(hot))
+}

@@ -102,6 +102,14 @@ fn file_roundtrip() {
     let mut q = Profile::new("Second");
     q.rows[9].ms = 1;
     export(path.clone(), &q).unwrap();
-    assert_eq!(import(path.clone()), Some(q));
+    assert_eq!(import(path.clone()), Some(q.clone()));
+    for hot in [66, 68, 106, 107, 108, 109, 110] {
+        q.hot = hot;
+        q.rows[7].key = 114;
+        export(path.clone(), &q).unwrap();
+        let imported = import(path.clone()).unwrap();
+        assert_eq!(imported, q);
+        assert_eq!(imported.export(), std::fs::read(&path).unwrap());
+    }
     std::fs::remove_file(path).unwrap();
 }

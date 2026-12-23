@@ -9,6 +9,15 @@ pub enum List {
     Profiles,
     Manage,
 }
+impl List {
+    pub fn catalog(self) -> Option<Catalog> {
+        match self {
+            Self::Actions(_) => Some(Catalog::Action),
+            Self::Hotkeys => Some(Catalog::Activation),
+            _ => None,
+        }
+    }
+}
 pub struct Choice {
     pub id: usize,
     pub name: String,
@@ -33,7 +42,14 @@ impl Popup {
             .all
             .iter()
             .enumerate()
-            .filter_map(|(i, c)| c.name.to_lowercase().contains(&s).then_some(i))
+            .filter_map(|(i, c)| {
+                let found = s.is_empty()
+                    || match self.list.catalog() {
+                        Some(catalog) => catalog.matches(c.id, &s),
+                        None => c.name.to_lowercase().contains(&s),
+                    };
+                found.then_some(i)
+            })
             .collect();
         self.visible = self.filtered.len().clamp(1, 8);
         self.box_.h = if self.list == List::Manage {
@@ -300,6 +316,10 @@ impl App {
         }
         match c {
             Interval(i) => !self.cfg.active().rows[i].hold,
+            Hold(i) => {
+                let row = self.cfg.active().rows[i];
+                row.hold || !is_wheel(row.key)
+            }
             _ => true,
         }
     }
@@ -716,8 +736,11 @@ impl App {
             self.state = 0;
         } else {
             if let Err(e) = self.cfg.active().check() {
-                let msg = language::issue(e, self.cfg.en);
-                self.notify(msg);
+                self.assignment_warning(e);
+                return;
+            }
+            if !self.hot.available() {
+                self.assignment_warning(Issue::Unavailable);
                 return;
             }
             if !self.flush() {
@@ -740,8 +763,38 @@ impl App {
     pub fn sync_tray(&mut self) {
         self.tray.update(self.h, self.state, self.cfg.en);
     }
+    fn assignment_warning(&mut self, issue: Issue) {
+        if let Issue::UnsupportedAction(i) = issue {
+            self.notify(&format!(
+                "{} {}. {}",
+                self.l("Строка", "Row"),
+                i + 1,
+                language::issue(issue, self.cfg.en)
+            ));
+        } else {
+            self.notify(language::issue(issue, self.cfg.en));
+        }
+    }
     pub fn rebind(&mut self) {
+        if self.suspended {
+            return;
+        }
         self.hot.set(self.h, self.cfg.active().hot);
+        if let Err(issue) = self.cfg.active().assignments() {
+            self.assignment_warning(issue);
+        } else if !self.hot.available() {
+            self.assignment_warning(Issue::Unavailable);
+        }
+        self.tray.repaint();
+    }
+    fn commit_row(&mut self, i: usize, r: Row) -> bool {
+        if let Err(issue) = self.cfg.active().check_row(i, r) {
+            self.assignment_warning(issue);
+            return false;
+        }
+        self.cfg.edit().rows[i] = r;
+        self.changed();
+        true
     }
     pub fn option_click(&mut self, i: usize) {
         let before: [bool; 7] = std::array::from_fn(|k| self.option(k));
@@ -794,23 +847,27 @@ impl App {
         self.focus = Some(c);
         match c {
             On(i) => {
-                let r = &mut self.cfg.edit().rows[i];
+                let mut r = self.cfg.active().rows[i];
                 r.on = !r.on;
+                if !self.commit_row(i, r) {
+                    return;
+                }
                 self.motion
                     .animate(Part::Toggle(c), r.on, 120, std::time::Instant::now());
                 self.schedule_motion();
-                self.changed();
                 self.damage_control(c);
                 let a = self.layout.left;
                 self.damage(rect(a.x + a.w - 92, a.y + 10, 86, 38))
             }
             Hold(i) => {
-                let r = &mut self.cfg.edit().rows[i];
+                let mut r = self.cfg.active().rows[i];
                 r.hold = !r.hold;
+                if !self.commit_row(i, r) {
+                    return;
+                }
                 self.motion
                     .animate(Part::Toggle(c), r.hold, 120, std::time::Instant::now());
                 self.schedule_motion();
-                self.changed();
                 self.damage_control(c)
             }
             Interval(i) => {
@@ -933,21 +990,16 @@ impl App {
         let p = self.cfg.active();
         let (list, selected, w) = match c {
             Key(i) => {
-                for (j, k) in KEYS.iter().enumerate() {
-                    if j == 36 {
-                        add(F1_ACTION, KEYS[F1_ACTION].0);
-                    }
-                    if j != F1_ACTION {
-                        add(j, k.0)
-                    }
+                for &id in &ACTIONS {
+                    add(id, Catalog::Action.name(id, self.cfg.en));
                 }
-                (List::Actions(i), p.rows[i].key, a.w.max(220))
+                (List::Actions(i), p.rows[i].key, a.w.max(260))
             }
             Hot => {
-                for (j, k) in HOT.iter().enumerate() {
-                    add(j, k.0)
+                for &id in &ACTIVATIONS {
+                    add(id, Catalog::Activation.name(id, self.cfg.en));
                 }
-                (List::Hotkeys, p.hot, a.w)
+                (List::Hotkeys, p.hot, a.w.max(260))
             }
             Profile => {
                 for (i, p) in self.cfg.profiles.iter().enumerate() {
@@ -1095,18 +1147,13 @@ impl App {
         self.hover = None;
         match menu.list {
             List::Actions(row) => {
-                self.cfg.edit().rows[row].key = id;
-                self.changed()
+                let mut r = self.cfg.active().rows[row];
+                r.key = id;
+                self.commit_row(row, r);
             }
             List::Hotkeys => {
-                if self
-                    .cfg
-                    .active()
-                    .rows
-                    .iter()
-                    .any(|r| r.on && KEYS[r.key].1 == HOT[id].1)
-                {
-                    self.notify(language::issue(Issue::Conflict, self.cfg.en))
+                if let Err(issue) = self.cfg.active().check_hot(id) {
+                    self.assignment_warning(issue);
                 } else {
                     self.cfg.edit().hot = id;
                     self.rebind();
@@ -1452,7 +1499,7 @@ impl App {
             self.damage_control(Interval(i));
         }
     }
-    pub fn key(&mut self, key: u16) {
+    pub fn key(&mut self, key: u16, extended: bool) {
         self.cancel_tip();
         if self.info.is_some() {
             self.help_key(key);
@@ -1498,7 +1545,7 @@ impl App {
         }
         // The raw-input path owns this key. Do not also invoke a focused
         // button through WM_KEYDOWN (notably Space and Return).
-        if HOT[self.cfg.active().hot].1 == key && self.interval.is_none() {
+        if self.hot.owns_key(key, extended) && self.interval.is_none() {
             return;
         }
         if key == VK_TAB {
@@ -1840,4 +1887,64 @@ fn management_separators_and_disabled_delete_are_not_targets() {
     menu.search = "99".into();
     menu.rebuild();
     assert_eq!(menu.filtered[menu.active().unwrap()], 99);
+}
+
+#[test]
+fn picker_filters_both_languages_and_preserves_persistent_ids() {
+    for list in [List::Hotkeys, List::Actions(0)] {
+        let catalog = list.catalog().unwrap();
+        let mut menu = Popup {
+            list,
+            box_: rect(0, 0, 280, 0),
+            all: catalog
+                .ids()
+                .iter()
+                .map(|&id| Choice {
+                    id,
+                    name: catalog.name(id, false).into(),
+                })
+                .collect(),
+            filtered: vec![],
+            top: 0,
+            cursor: 0,
+            selected: usize::MAX,
+            search: String::new(),
+            visible: 0,
+            drag: None,
+            disable_delete: false,
+        };
+        let current = |m: &Popup| m.active().map(|i| m.all[m.filtered[i]].id);
+        menu.rebuild();
+        assert_eq!(
+            menu.filtered.len(),
+            if list == List::Hotkeys { 37 } else { 97 }
+        );
+        menu.step(120);
+        assert_eq!(current(&menu), catalog.ids().last().copied());
+        menu.step(-120);
+        assert_eq!(current(&menu), catalog.ids().first().copied());
+        for (key, expected) in [
+            ("WhEeLuP", "Wheel up"),
+            ("кОЛесо ВН", "Wheel down"),
+            ("СрЕдН", "Middle mouse"),
+            ("mBUTTON", "Middle mouse"),
+            ("Page Up", "Page Up"),
+        ] {
+            menu.search = key.into();
+            menu.rebuild();
+            assert_eq!(menu.filtered.len(), 1);
+            assert_eq!(catalog.name(current(&menu).unwrap(), true), expected);
+        }
+        for key in ["XButton", "G4", "F13", "F24"] {
+            menu.search = key.into();
+            menu.rebuild();
+            assert_eq!(current(&menu), None);
+        }
+        menu.search = "Scroll Lock".into();
+        menu.rebuild();
+        assert_eq!(current(&menu), (list == List::Hotkeys).then_some(66));
+        menu.search = "Pause".into();
+        menu.rebuild();
+        assert_eq!(current(&menu), (list == List::Hotkeys).then_some(68));
+    }
 }

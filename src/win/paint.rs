@@ -2,6 +2,55 @@ use super::*;
 use Control::*;
 use renderer::Canvas;
 use theme::Theme;
+pub(super) fn field_label(
+    g: &Canvas,
+    catalog: Catalog,
+    id: usize,
+    en: bool,
+    width: i32,
+    size: i32,
+) -> std::borrow::Cow<'static, str> {
+    // Reserve the mouse glyph and chevron at the minimum window width.
+    if catalog == Catalog::Action && !en && width < 205 && (111..=113).contains(&id) {
+        return KEYS[id].0.into();
+    }
+    let label = catalog.label(id, en);
+    if !catalog.supports(id) && g.width(&label, size) > width {
+        let name = catalog.name(id, en);
+        let reason = if en { "legacy" } else { "устар." };
+        return format!("{name} · {reason}").into();
+    }
+    label
+}
+// A 20-pixel design grid, scaled by the same canvas as the text.
+fn mouse_icon(g: &Canvas, src: Source, x: i32, y: i32, c: u32, bg: u32) {
+    g.border(rect(x - 7, y - 9, 15, 19), 7, c, bg);
+    g.line((x - 6, y), (x + 6, y), 1, c);
+    match src {
+        Source::Button(vk) => {
+            g.line((x, y - 8), (x, y), 1, c);
+            let offset = match vk {
+                1 => -5,
+                2 => 2,
+                _ => -1,
+            };
+            g.fill(
+                rect(x + offset, y - 6, if vk == 4 { 3 } else { 4 }, 5),
+                2,
+                c,
+            );
+        }
+        Source::WheelUp | Source::WheelDown => {
+            let dy = if src == Source::WheelUp { -1 } else { 1 };
+            g.fill(rect(x - 4, y - 7, 9, 14), 3, bg);
+            g.line((x, y - 4 * dy), (x, y + 5 * dy), 2, c);
+            for side in [-1, 1] {
+                g.line((x + side * 3, y + dy), (x, y + 5 * dy), 2, c);
+            }
+        }
+        _ => {}
+    }
+}
 fn chevron(g: &Canvas, x: i32, y: i32, c: u32, open: f32) {
     let dy = (2. - 4. * open).round() as i32;
     g.line((x - 4, y - dy), (x, y + dy), 2, c);
@@ -282,9 +331,17 @@ impl App {
             } else {
                 0.
             };
-            let box_ = |s: &str| {
+            let box_ = |s: &str, src: Option<Source>| {
                 g.border(d, 8, edge, bg);
-                g.txt(rect(d.x + 13, d.y, d.w - 42, d.h), s, 15, fg);
+                let mut inset = 13;
+                if let Some(
+                    icon @ (Source::Button(1 | 2 | 4) | Source::WheelUp | Source::WheelDown),
+                ) = src
+                {
+                    mouse_icon(g, icon, d.x + 20, cy, fg, bg);
+                    inset = 38;
+                }
+                g.txt(rect(d.x + inset, d.y, d.w - inset - 29, d.h), s, 15, fg);
                 chevron(g, d.x + d.w - 17, cy, t.dim, arrow);
             };
             match c {
@@ -306,7 +363,13 @@ impl App {
                         g.fill(rect(x - 10, cy + 13, 20, 2), 1, t.accent)
                     }
                 }
-                Key(i) => box_(KEYS[p.rows[i].key].0),
+                Key(i) => {
+                    let id = p.rows[i].key;
+                    box_(
+                        &field_label(g, Catalog::Action, id, self.cfg.en, d.w - 42, 15),
+                        Catalog::Action.source(id),
+                    )
+                }
                 Interval(i) => {
                     g.border(d, 8, edge, bg);
                     let s = if p.rows[i].hold {
@@ -404,8 +467,11 @@ impl App {
                     );
                     play(g, cx - 37, cy, self.running, 0xffffff);
                 }
-                Hot => box_(HOT[p.hot].0),
-                Process => box_(self.target_name()),
+                Hot => box_(
+                    &field_label(g, Catalog::Activation, p.hot, self.cfg.en, d.w - 42, 15),
+                    Catalog::Activation.source(p.hot),
+                ),
+                Process => box_(self.target_name(), None),
                 Setting(i) => {
                     let on = self.option(i);
                     let face = if focus {
@@ -542,6 +608,17 @@ impl App {
                     x += 26;
                 }
                 let col = if row.id == p.selected { t.accent } else { t.fg };
+                if let Some(icon @ (Source::Button(_) | Source::WheelUp | Source::WheelDown)) =
+                    p.list.catalog().and_then(|c| c.source(row.id))
+                {
+                    let bg = if j == p.cursor {
+                        blend(t.card, t.soft, open)
+                    } else {
+                        t.card
+                    };
+                    mouse_icon(g, icon, x + 8, y + 16, col, bg);
+                    x += 26;
+                }
                 g.txt(rect(x, y, d.x + d.w - x - 40, 32), &row.name, 14, col);
                 if row.id == p.selected {
                     check(g, d.x + d.w - 29, y + 16, t.accent)

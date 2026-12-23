@@ -777,7 +777,7 @@ impl App {
                     } else if k == b'V' as u16 && GetKeyState(VK_CONTROL as i32) < 0 {
                         self.paste();
                     } else if l & (1 << 30) == 0 || !matches!(k, VK_SPACE | VK_RETURN) {
-                        self.key(k);
+                        self.key(k, l & (1 << 24) != 0);
                     }
                 }
                 WM_CHAR => {
@@ -802,17 +802,28 @@ impl App {
                     }
                 }
                 WM_INPUT => {
-                    if self.hot.raw(l)
+                    let editing = self.tray.open()
+                        || self.info.is_some()
+                        || self.interval.is_some()
+                        || self.popup.is_some()
+                        || self.profile_dialog.is_some()
+                        || self.file_job.is_some();
+                    if self.hot.raw(l, editing)
                         && !self.reserved()
                         && self.popup.is_none()
                         && self.profile_dialog.is_none()
                     {
-                        PostMessageW(h, TOGGLE, 0, 0);
+                        // Discard queued edges after a profile or shortcut change.
+                        PostMessageW(h, TOGGLE, self.cfg.active().hot, self.cfg.current as isize);
                     }
                     return None;
                 }
                 TOGGLE => {
-                    if self.interval.is_none() || HOT[self.cfg.active().hot].1 <= 6 {
+                    if w == self.cfg.active().hot
+                        && l as usize == self.cfg.current
+                        && (self.interval.is_none() || w == MIDDLE)
+                        && !self.suspended
+                    {
                         self.toggle()
                     }
                 }
@@ -867,6 +878,7 @@ impl App {
                     if suspend != self.suspended {
                         self.suspended = suspend;
                         if suspend {
+                            self.hot.clear(h);
                             self.reset_motion();
                             self.pause_updates();
                             if self.running {
@@ -876,6 +888,7 @@ impl App {
                                 self.sync_tray();
                             }
                         } else {
+                            self.rebind();
                             if self.running {
                                 self.worker.send(worker::Command::Start(
                                     self.cfg.active().clone(),
