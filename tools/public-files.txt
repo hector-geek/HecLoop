@@ -46,10 +46,15 @@ docs/releases/3.2.0.md
 docs/releases/3.2.3.md
 docs/releases/3.2.4.md
 docs/releases/3.2.5.md
+docs/releases/3.2.6.md
+docs/screenshots/action-dark-ru.png
+docs/screenshots/activation-light-en.png
 docs/screenshots/help-dark-ru.png
 docs/screenshots/help-light-en.png
 docs/screenshots/main-dark-ru.png
 docs/screenshots/main-light-en.png
+docs/screenshots/process-light-en.png
+docs/screenshots/profiles-dark-ru.png
 examples/meter.rs
 rust-toolchain.toml
 src/engine.rs

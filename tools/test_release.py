@@ -39,6 +39,17 @@ class Notes(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_notes(file, "3.2.5", "v3.2.5")
 
+    def test_search_notes_require_seven_pairs(self):
+        file = self.file.with_name("3.2.6.md")
+        source = Path(__file__).resolve().parents[1] / "docs/releases" / file.name
+        notes = source.read_text(encoding="utf-8")
+        for start, end in [("Smart Search", "Keyboard & Mouse Categories"),
+                           ("Умный поиск", "Категории клавиатуры и мыши")]:
+            notes = notes[:notes.index("### " + start)] + notes[notes.index("### " + end):]
+        file.write_text(notes, encoding="utf-8")
+        with self.assertRaises(ValueError):
+            check_notes(file, "3.2.6", "v3.2.6")
+
     def test_omit_empty_pairs(self):
         self.assertNotIn("Improvements", self.body)
         self.assertNotIn("Улучшения", self.body)

@@ -1,6 +1,6 @@
 <img src="assets/HecLoop.png" width="84" alt="HecLoop">
 
-# HecLoop 3.2.5
+# HecLoop 3.2.6
 
 [English](README.md) | [Русский](README.ru.md)
 
@@ -27,6 +27,18 @@ Choose from **97 actions** for the ten rows and **37 activation options** for st
 - Scroll one step in the selected direction outside HecLoop to start. After a pause of at least 200 ms, scroll again to stop. A continuous scroll toggles once. The active app can still scroll.
 - An enabled action cannot use the activation key. Opposite wheel directions are distinct. Wheel actions cannot be held.
 - Older profiles retain saved assignments, including side buttons (G4/G5), F13–F24 and other retired keys. Replace an unsupported activation before starting. Replace an unsupported action or switch its row off. See [device and profile limitations](docs/LIMITATIONS.md).
+
+## Searching lists
+
+Open a list and type immediately. Action and activation searches understand English and Russian names, groups, shortcuts and technical labels. For example, “СКМ”, “MMB” and “MButton” find the middle mouse button. If you forgot to switch layouts, “ызфсу” finds Space. Your query stays as typed.
+
+- Use Ctrl+A, Ctrl+C, Ctrl+V and Ctrl+X. Select text by dragging or holding Shift. Ctrl with Left or Right moves by word. Ctrl with Backspace or Delete removes a word.
+- Use ↑ and ↓ to navigate results, Page Up and Page Down to move by page, and Tab or Shift+Tab to move focus. Home and End go to the boundaries of the field or list. Enter confirms a visible row. Esc clears the query, then closes the list. The field’s × clears only the text.
+- Across eight action groups and four activation groups, the check mark identifies the saved assignment. The current group heading stays below the search field as you scroll.
+- **Window / process** searches executables, titles and PIDs. Check the PID if several copies are open. Clear selection stays below the results for any filter.
+- Find profiles by name, mode, game or executable. The second line shows the actual setting. Names such as D4 and PoE2 can change the icon in the header, list and tray while keeping your assignments and target. The profile selector aligns with the left edge of the actions panel on wide windows.
+
+Search runs locally. Closing a list discards the query. See [limitations](docs/LIMITATIONS.md).
 
 ## Download and run
 
@@ -68,7 +80,17 @@ Close TenKeyClicker 3.0.1 before starting HecLoop. The first launch copies suppo
     <td width="50%" align="center"><strong>Help · Dark Theme</strong><br><a href="docs/screenshots/help-dark-ru.png"><img src="docs/screenshots/help-dark-ru.png" alt="HecLoop help center, dark theme, Russian interface" width="100%"></a></td>
     <td width="50%" align="center"><strong>Help · Light Theme</strong><br><a href="docs/screenshots/help-light-en.png"><img src="docs/screenshots/help-light-en.png" alt="HecLoop help center, light theme, English interface" width="100%"></a></td>
   </tr>
+  <tr>
+    <td width="50%" align="center"><strong>Action categories</strong><br><a href="docs/screenshots/action-dark-ru.png"><img src="docs/screenshots/action-dark-ru.png" alt="Action categories" width="100%"></a></td>
+    <td width="50%" align="center"><strong>Activation keys</strong><br><a href="docs/screenshots/activation-light-en.png"><img src="docs/screenshots/activation-light-en.png" alt="Activation keys" width="100%"></a></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center"><strong>Profile modes and icons</strong><br><a href="docs/screenshots/profiles-dark-ru.png"><img src="docs/screenshots/profiles-dark-ru.png" alt="Profile modes and icons" width="100%"></a></td>
+    <td width="50%" align="center"><strong>Process selection by PID</strong><br><a href="docs/screenshots/process-light-en.png"><img src="docs/screenshots/process-light-en.png" alt="Process selection by PID" width="100%"></a></td>
+  </tr>
 </table>
+
+HecLoop 3.2.6 running in Wine with sample profiles and two test processes.
 
 ## Build and test on Windows
 

@@ -4,6 +4,11 @@
 
 ## English
 
+### 3.2.6
+
+- Edit and filter actions, activation options, windows and profiles from the keyboard. Search understands aliases and the other keyboard layout.
+- Browse grouped assignments, identify windows by PID and see profile modes alongside game icons. The profile selector adapts to the window width. See the [release notes](docs/releases/3.2.6.md).
+
 ### 3.2.5
 
 - Choose from 97 actions and 37 activation options, including Pause and Scroll Lock for activation only.
@@ -67,6 +72,11 @@
 - Rebuilt the interface with Win32, Direct2D, and DirectWrite.
 
 ## Русский
+
+### 3.2.6
+
+- Редактируйте запросы и отбирайте действия, клавиши активации, окна и профили с клавиатуры. Поиск учитывает синонимы и другую раскладку.
+- Назначения сгруппированы, у окон виден PID, у профилей — режим и игровая иконка. Поле профиля подстраивается под ширину окна. См. [описание выпуска](docs/releases/3.2.6.md).
 
 ### 3.2.5
 

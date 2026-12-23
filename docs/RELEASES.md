@@ -30,3 +30,5 @@ Stable releases use tags of the form `vMAJOR.MINOR.PATCH`. A push or tag alone c
 [Build and test](BUILD.md) · [Updates](UPDATES.md) · [Security](../SECURITY.md)
 
 From 3.2.4, write release notes in `docs/releases/X.Y.Z.md`, English first, then Russian. Use the [3.2.4 sections](releases/3.2.4.md) by default. For [3.2.5](releases/3.2.5.md), use all five assignment and activation sections in order. Pair each bullet with its translation. The unsigned owner test artifact contains only HecLoop.exe and SHA256.txt. Signing requires an exact match with the approved build and a separate production review.
+
+For [3.2.6](releases/3.2.6.md), keep all seven bilingual sections in the order enforced by the release check. The title is **HecLoop 3.2.6 — Smart Search & Interface Refinements**.

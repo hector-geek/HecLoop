@@ -13,10 +13,10 @@ fn fixture() {
     let bytes = read(&path).unwrap();
     let marker = &bytes[bytes.len() - 5..];
     if kind == "old" {
-        assert_eq!(marker, b"3.2.4");
+        assert_eq!(marker, b"3.2.5");
         return;
     }
-    assert_eq!(marker, b"3.2.5");
+    assert_eq!(marker, b"3.2.6");
     let parent = env::var("HECLOOP_PARENT_ID").unwrap().parse().unwrap();
     match kind.as_str() {
         "exit" => std::process::exit(2),
@@ -59,8 +59,8 @@ fn windows_replace_restart_and_recover() {
     let live = folder.0.join(EXE);
     let mut old = read(&env::current_exe().unwrap()).unwrap();
     let mut new = old.clone();
-    old.extend(b"3.2.4");
-    new.extend(b"3.2.5");
+    old.extend(b"3.2.5");
+    new.extend(b"3.2.6");
     new_file(&live, &[&old]).unwrap();
     let db = Sandbox::new();
     let (mut store, mut cfg) = db.read().unwrap();

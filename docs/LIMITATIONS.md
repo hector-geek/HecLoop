@@ -20,3 +20,9 @@ A very short windowless process can run between snapshots. Renamed clients can r
 - Num Lock, keyboard layout, remapping software and remote sessions can change the codes Windows delivers. HecLoop uses the extended key flag to distinguish dedicated navigation keys from the numeric keypad. Test both Num Lock states on your device.
 - Wheel activation needs vertical Raw Input. Some touchpads only send scrolling messages. Free-spinning wheels, partial steps and driver acceleration can change how many gestures reach HecLoop. A gap of 200 ms starts a new gesture. The target can receive the same scroll.
 - Version 3.2.4 cannot read wheel activation. Before returning to it, choose a compatible activation such as Middle mouse in **every** affected profile, resolve conflicts and save with 3.2.5. Export any profiles you need after replacing those assignments.
+
+## Search and icons
+
+- Queries are single-line and limited to 128 Unicode scalar values. Alternate layout matching covers US QWERTY and Russian ЙЦУКЕН, with no fuzzy spelling correction. A single letter is searched literally.
+- The window list is a snapshot of up to 256 accessible visible processes with titles. Windows from the same PID share an entry. Reopen the list to refresh. A title containing a recognizable local path can be omitted.
+- Profile icons use a local dictionary. For example, P2 and PoE3 are series hints only. An icon never adds game support, selects a running client or changes the saved target. An exact game mode or known manual executable takes precedence over a name.
