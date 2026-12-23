@@ -877,13 +877,25 @@ impl App {
         if p.height >= 28 {
             g.label(
                 at(36, y + 39, 828, 24),
-                &advice(
-                    profile,
-                    self.cfg.en,
-                    self.running,
-                    self.state == 2,
-                    p.presence,
-                ),
+                &match self.state {
+                    4 => l(
+                        "Ввод заблокирован. Windows не приняла несколько попыток ввода.",
+                        "Input blocked. Windows rejected several input attempts.",
+                    )
+                    .into(),
+                    5 => l(
+                        "Не удалось отпустить клавишу или кнопку. Повторяем попытку.",
+                        "Could not release a key or button. Retrying.",
+                    )
+                    .into(),
+                    _ => advice(
+                        profile,
+                        self.cfg.en,
+                        self.running,
+                        self.state == 2,
+                        p.presence,
+                    ),
+                },
                 15,
                 t.fg,
                 true,

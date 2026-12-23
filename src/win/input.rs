@@ -44,10 +44,10 @@ impl Sink for processes::Target {
     fn eligible(&mut self, mouse: bool) -> bool {
         self.accepts(mouse)
     }
+    fn attempt(&mut self, key: usize, kind: Kind) -> Option<u32> {
+        self.accepts(is_mouse(key)).then(|| self.send(key, kind))
+    }
     fn send(&mut self, key: usize, kind: Kind) -> u32 {
-        if kind != Kind::Up && !self.accepts(is_mouse(key)) {
-            return 0;
-        }
         let inputs = [event(key, kind == Kind::Up), event(key, true)];
         unsafe {
             let wanted = if kind == Kind::Pair { 2 } else { 1 };

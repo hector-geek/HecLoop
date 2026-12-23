@@ -140,7 +140,17 @@ impl Worker {
                             sink.refresh();
                         }
                         let (active, mut deadline) = if must_release && !engine.release(&mut sink) {
-                            (false, Some(counter() + hz / 50))
+                            (
+                                false,
+                                Some(
+                                    counter()
+                                        + if engine.release_error() {
+                                            hz / 5
+                                        } else {
+                                            hz / 50
+                                        },
+                                ),
+                            )
                         } else {
                             must_release = false;
                             engine.tick(&mut sink, hz)
@@ -154,7 +164,11 @@ impl Worker {
                             preparing = false;
                             PostMessageW(window as HWND, RELEASED, 0, 0);
                         }
-                        let status = if !engine.enabled && engine.clean() {
+                        let status = if engine.release_error() {
+                            5
+                        } else if active && engine.blocked() {
+                            4
+                        } else if !engine.enabled && engine.clean() {
                             0
                         } else if active {
                             1
@@ -201,7 +215,10 @@ impl Worker {
                             PostMessageW(window as HWND, STATE, 3, 0);
                             break;
                         }
-                        refresh = r as usize != timed_index || !active || fallback;
+                        refresh = r as usize != timed_index
+                            || !active
+                            || fallback
+                            || !engine.clean() && sink.focus_changed();
                     }
                     engine.enabled = false;
                     for _ in 0..12 {

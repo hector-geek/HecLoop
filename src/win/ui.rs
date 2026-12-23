@@ -241,6 +241,8 @@ pub struct App {
     pub taskmsg: u32,
     pub restoremsg: u32,
     pub suspended: bool,
+    pub asleep: bool,
+    pub locked_session: bool,
     pub high: u16,
     pub tip: Option<(Rect, &'static str, Option<std::time::Instant>)>,
     pub slide: Option<(std::time::Instant, f32)>,
@@ -250,11 +252,7 @@ impl App {
         if self.cfg.en { en } else { ru }
     }
     pub fn status(&self) -> &'static str {
-        match self.state {
-            1 => self.l("Работает", "Running"),
-            2 => self.l("Ожидание окна", "Waiting for window"),
-            _ => self.l("Остановлен", "Stopped"),
-        }
+        tray::tray_status(self.state, self.cfg.en)
     }
     pub fn start_text(&self) -> &'static str {
         if self.running {

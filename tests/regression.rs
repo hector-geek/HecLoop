@@ -512,3 +512,71 @@ fn patch_upgrade_discards_only_the_previous_clients_offer() {
         assert_eq!(latest(response.to_string().as_bytes()), Ok(None));
     }
 }
+
+#[test]
+fn hold_deadline_covers_missed_focus_and_does_not_delay_repeats() {
+    let mut p = Profile::new("Hold");
+    p.rows[0].on = true;
+    p.rows[0].hold = true;
+    let mut e = Engine::default();
+    let mut s = Mock {
+        focus: true,
+        ..Default::default()
+    };
+    e.start(p.rows, 1000, 0);
+    assert_eq!(e.tick(&mut s, 1000), (true, Some(200)));
+    s.focus = false;
+    s.t = 200;
+    assert_eq!(e.tick(&mut s, 1000), (false, None));
+    assert!(e.clean());
+    assert_eq!(s.sent, [(1, Kind::Down), (1, Kind::Up)]);
+    p.rows[1].on = true;
+    p.rows[1].ms = 5;
+    s.focus = true;
+    e.start(p.rows, 1000, 200);
+    assert_eq!(e.tick(&mut s, 1000).1, Some(205));
+    s.focus = false;
+    s.fail = true;
+    for _ in 0..3 {
+        e.tick(&mut s, 1000);
+    }
+    assert!(e.release_error());
+    let old = s.sent.len();
+    s.focus = true;
+    e.tick(&mut s, 1000);
+    assert_eq!(&s.sent[old..], &[(1, Kind::Up)]);
+    s.fail = false;
+    e.tick(&mut s, 1000);
+    assert!(!e.release_error());
+    assert_eq!(s.sent[old + 1..], [(1, Kind::Up), (1, Kind::Down)]);
+}
+
+#[test]
+fn input_refusals_require_a_streak_and_clear_on_success() {
+    struct Denied(i64, bool);
+    impl Sink for Denied {
+        fn eligible(&mut self, _: bool) -> bool {
+            true
+        }
+        fn send(&mut self, _: usize, _: Kind) -> u32 {
+            if self.1 { 0 } else { 2 }
+        }
+        fn now(&self) -> i64 {
+            self.0
+        }
+    }
+    let mut p = Profile::new("Input");
+    p.rows[0].on = true;
+    let mut e = Engine::default();
+    e.start(p.rows, 1000, 0);
+    let mut s = Denied(0, true);
+    for i in 1..=4 {
+        s.0 = i * 100;
+        s.1 = i != 4;
+        e.tick(&mut s, 1000);
+        assert_eq!(e.blocked(), i == 3);
+        s.0 += 1;
+        e.tick(&mut s, 1000);
+        assert_eq!(e.blocked(), i == 3);
+    }
+}

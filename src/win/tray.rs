@@ -8,7 +8,12 @@ pub struct Tray {
     pub explorer: u32,
     pub restore: u32,
 }
-fn tray_status(state: usize, en: bool) -> &'static str {
+pub(super) fn tray_status(state: usize, en: bool) -> &'static str {
+    match state {
+        4 => return ["Ввод заблокирован", "Input blocked"][en as usize],
+        5 => return ["Сбой отпускания", "Release failed"][en as usize],
+        _ => {}
+    }
     [
         ["Остановлен", "Stopped"],
         ["Работает", "Running"],
@@ -56,7 +61,7 @@ impl Tray {
         self.repaint();
         unsafe {
             let dpi = GetDpiForWindow(h).max(96);
-            let key = (state.min(2), en, dpi);
+            let key = (state, en, dpi);
             if self.shown && self.last == Some(key) {
                 return true;
             }

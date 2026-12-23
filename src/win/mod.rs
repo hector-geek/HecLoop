@@ -275,6 +275,8 @@ fn start() {
             restoremsg: tray.restore,
             tray,
             suspended: false,
+            asleep: false,
+            locked_session: false,
             high: 0,
             tip: None,
             slide: None,
@@ -324,6 +326,7 @@ fn start() {
             );
             UpdateWindow(hwnd);
         }
+        windows_sys::Win32::System::RemoteDesktop::WTSRegisterSessionNotification(hwnd, 0);
         boot.ready();
         let mut msg = zeroed();
         let access = access::service();
@@ -451,6 +454,7 @@ unsafe extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESU
             return 0;
         }
         if m == WM_DESTROY {
+            windows_sys::Win32::System::RemoteDesktop::WTSUnRegisterSessionNotification(h);
             PostQuitMessage(0);
             return 0;
         }
@@ -844,8 +848,11 @@ impl App {
                             "Timer failure. Restart the app.",
                         );
                         self.redraw()
-                    } else if self.running && w != 0 {
-                        self.state = w;
+                    } else if (self.running && w != 0 && !self.suspended)
+                        || w == 5
+                        || (self.state == 5 && w == 0)
+                    {
+                        self.state = if w == 0 && self.running { 2 } else { w };
                         self.refresh_help();
                         self.sync_tray();
                         let d = self.layout.right;
@@ -854,10 +861,24 @@ impl App {
                         self.refresh_help();
                     }
                 }
-                WM_POWERBROADCAST => {
-                    match w as u32 {
-                        PBT_APMSUSPEND => {
-                            self.suspended = true;
+                WM_WTSSESSION_CHANGE | WM_POWERBROADCAST => {
+                    match (m, w as u32) {
+                        (WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK) => self.locked_session = true,
+                        (WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK) => self.locked_session = false,
+                        (WM_POWERBROADCAST, PBT_APMSUSPEND) => self.asleep = true,
+                        (
+                            WM_POWERBROADCAST,
+                            PBT_APMRESUMEAUTOMATIC
+                            | PBT_APMRESUMESUSPEND
+                            | PBT_APMRESUMECRITICAL
+                            | PBT_APMRESUMESTANDBY,
+                        ) => self.asleep = false,
+                        _ => return None,
+                    }
+                    let suspend = self.locked_session || self.asleep;
+                    if suspend != self.suspended {
+                        self.suspended = suspend;
+                        if suspend {
                             self.reset_motion();
                             self.pause_updates();
                             if self.running {
@@ -866,24 +887,18 @@ impl App {
                                 self.refresh_help();
                                 self.sync_tray();
                             }
-                        }
-                        PBT_APMRESUMEAUTOMATIC
-                        | PBT_APMRESUMESUSPEND
-                        | PBT_APMRESUMECRITICAL
-                        | PBT_APMRESUMESTANDBY => {
-                            if self.suspended && self.running {
+                        } else {
+                            if self.running {
                                 self.worker.send(worker::Command::Start(
                                     self.cfg.active().clone(),
                                     self.pins[self.cfg.current].clone(),
-                                ))
+                                ));
                             }
-                            self.suspended = false;
                             self.resume_updates();
                             self.tray.resume(h, self.state, self.cfg.en);
                             self.worker.changed();
-                            self.redraw();
                         }
-                        _ => {}
+                        self.redraw();
                     }
                     return Some(1);
                 }
