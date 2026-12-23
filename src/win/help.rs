@@ -44,7 +44,7 @@ pub struct Panel {
     failed_link: Option<usize>,
 }
 // Win32 takes ownership of the movable allocation only on a successful copy.
-fn copy_link(h: HWND, s: &'static str) -> bool {
+pub(super) fn copy_text(h: HWND, s: &str) -> bool {
     use windows_sys::Win32::System::{DataExchange::*, Memory::*};
     unsafe {
         let words = wide(s);
@@ -246,7 +246,7 @@ impl App {
             }
             Address => {
                 if let Some(i) = p.failed_link {
-                    p.copied = Some(copy_link(self.h, LINKS[i]));
+                    p.copied = Some(copy_text(self.h, LINKS[i]));
                     p.failed_link = None;
                     p.focus = Menu;
                 }
@@ -714,11 +714,11 @@ impl App {
             (
                 l("Клавиши и интервалы", "Keys and intervals"),
                 l(
-                    "Включите строку и выберите клавишу или кнопку",
-                    "Enable a row and choose a key or mouse button.",
+                    "Включите строку. Найдите клавишу или кнопку",
+                    "Enable a row. Search for a key or mouse button.",
                 ),
                 l(
-                    "мыши. 500 мс — это повтор каждые полсекунды.",
+                    "мыши по названию. 500 мс — полсекунды.",
                     "At 500 ms, input repeats every half second.",
                 ),
                 "",

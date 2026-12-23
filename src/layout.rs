@@ -57,6 +57,7 @@ pub struct Layout {
     pub right: Rect,
     pub step: i32,
     pub compact: i32,
+    pub brand_measured: bool,
     pub items: Vec<(Control, Rect)>,
 }
 impl Layout {
@@ -80,10 +81,10 @@ impl Layout {
         let compact = (768 - ch).clamp(0, 68);
         let k = compact * 3 / 5;
         let j = compact / 4;
-        let profile = rect(205, 16, (w - 729).clamp(216, 350), 40);
+        let profile = Rect::default();
         let mut items = vec![
             (Profile, profile),
-            (Manage, rect(profile.x + profile.w + 8, 16, 40, 40)),
+            (Manage, Rect::default()),
             (Theme(false), rect(w - 442, 16, 50, 40)),
             (Theme(true), rect(w - 392, 16, 50, 40)),
             (Lang(false), rect(w - 334, 16, 50, 40)),
@@ -118,7 +119,8 @@ impl Layout {
                 rect(r + 16, y + 467 - compact + i as i32 * gap, rw - 32, gap),
             ))
         }
-        Self {
+        let mut layout = Self {
+            brand_measured: false,
             scale,
             w,
             h,
@@ -127,7 +129,23 @@ impl Layout {
             step,
             compact,
             items,
+        };
+        layout.align_profile(114);
+        layout.brand_measured = false;
+        layout
+    }
+    pub fn align_profile(&mut self, brand_width: i32) {
+        let x = self.left.x.max(74 + brand_width + 32);
+        let room = self.at(Theme(false)).x - x - 48 - 40;
+        let width = room.clamp(1, 350);
+        for (control, r) in &mut self.items {
+            match *control {
+                Profile => *r = rect(x, 16, width, 40),
+                Manage => *r = rect(x + width + 8, 16, 40, 40),
+                _ => (),
+            }
         }
+        self.brand_measured = true
     }
     pub fn at(&self, c: Control) -> Rect {
         self.items.iter().find(|(a, _)| *a == c).unwrap().1

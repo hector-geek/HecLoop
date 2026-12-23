@@ -99,6 +99,21 @@ impl App {
             });
         }
         if let Some(p) = &self.popup {
+            if p.focus == FocusPart::Edit {
+                return Some(Focus(
+                    format!(
+                        "{} {} ({})",
+                        p.placeholder(self.cfg.en),
+                        p.editor.text,
+                        p.filtered.len()
+                    ),
+                    ROLE_SYSTEM_TEXT,
+                    0,
+                ));
+            }
+            if p.focus == FocusPart::Clear {
+                return Some(Focus::button(l("Снять привязку", "Clear selection")));
+            }
             let value = p
                 .filtered
                 .get(p.cursor)
@@ -107,7 +122,14 @@ impl App {
             return Some(Focus(
                 value.into(),
                 ROLE_SYSTEM_LISTITEM,
-                STATE_SYSTEM_SELECTED,
+                if p.filtered
+                    .get(p.cursor)
+                    .is_some_and(|&i| p.all[i].id == p.selected)
+                {
+                    STATE_SYSTEM_SELECTED
+                } else {
+                    0
+                },
             ));
         }
         if let Some(dialog) = &self.profile_dialog {

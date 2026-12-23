@@ -22,6 +22,9 @@ const AUTHOR: &str = env!("CARGO_PKG_AUTHORS");
 mod resources;
 use resources::*;
 mod access;
+mod dropdown;
+use dropdown::*;
+use hecloop::search::Badge;
 mod files;
 mod guard;
 mod help;
@@ -248,6 +251,7 @@ fn start() {
             confirm_exit: false,
             pins: std::array::from_fn(|_| Default::default()),
             popup: None,
+            badge: Badge::Neutral,
             profile_dialog: None,
             interval: None,
             notice: String::new(),
@@ -581,7 +585,7 @@ impl App {
                 WM_NCHITTEST => return Some(self.hit_frame(l) as isize),
                 WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if w == HTMAXBUTTON as usize => {
                     let r = self.layout.at(Control::Maximize);
-                    self.press(r.x + 1, r.y + 1)
+                    self.press(r.x + 1, r.y + 1, false)
                 }
                 UPDATE => self.update_event(),
                 WM_TIMECHANGE => self.scheduled_check(),
@@ -648,7 +652,7 @@ impl App {
                 },
                 WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                     let (x, y) = self.point(l);
-                    self.press(x, y)
+                    self.press(x, y, m == WM_LBUTTONDBLCLK)
                 }
                 WM_LBUTTONUP => {
                     let (x, y) = self.point(l);
@@ -664,7 +668,22 @@ impl App {
                     }
                     if let Some(p) = &mut self.popup {
                         p.drag = None;
+                        p.editor.dragging = false;
                     }
+                }
+                WM_SETCURSOR if l as u16 == HTCLIENT as u16 && self.popup.is_some() => {
+                    let p = self.popup.as_ref()?;
+                    let mut pt = zeroed();
+                    if GetCursorPos(&mut pt) != 0
+                        && ScreenToClient(h, &mut pt) != 0
+                        && p.list != List::Manage
+                        && p.field().scaled(self.layout.scale).has(pt.x, pt.y)
+                        && !p.erase().scaled(self.layout.scale).has(pt.x, pt.y)
+                    {
+                        SetCursor(LoadCursorW(null_mut(), IDC_IBEAM));
+                        return Some(1);
+                    }
+                    return None;
                 }
                 WM_SETCURSOR if l as u16 == HTCLIENT as u16 && self.info.is_some() => {
                     let mut cursor: POINT = zeroed();
@@ -766,7 +785,11 @@ impl App {
                         }
                         return Some(0);
                     }
-                    if k == b'A' as u16 && GetKeyState(VK_CONTROL as i32) < 0 {
+                    if self.popup.is_some() {
+                        if l & (1 << 30) == 0 || !matches!(k, VK_ESCAPE | VK_RETURN | VK_TAB) {
+                            self.key(k, l & (1 << 24) != 0)
+                        }
+                    } else if k == b'A' as u16 && GetKeyState(VK_CONTROL as i32) < 0 {
                         if let Some(n) = &mut self.profile_dialog {
                             n.select_all();
                             self.redraw()
@@ -987,7 +1010,13 @@ impl App {
                     if let Some(n) = self.profile_dialog.as_mut() {
                         n.insert(s.trim());
                         self.damage(self.modal());
-                    } else if self.popup.is_some() || s.trim().chars().all(|c| c.is_ascii_digit()) {
+                    } else if let Some(menu) = &mut self.popup {
+                        if menu.list != List::Manage {
+                            let old = menu.box_;
+                            menu.insert(&s);
+                            self.repaint_menu(old);
+                        }
+                    } else if s.trim().chars().all(|c| c.is_ascii_digit()) {
                         for c in s.trim().chars().filter(|c| !c.is_control()) {
                             self.character(c);
                         }

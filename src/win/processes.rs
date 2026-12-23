@@ -108,13 +108,17 @@ unsafe extern "system" fn collect(h: HWND, data: LPARAM) -> i32 {
         (all.len() < 256) as i32
     }
 }
-pub fn list() -> Vec<Process> {
+pub fn list() -> Option<Vec<Process>> {
     let mut items = Vec::<Process>::new();
     unsafe {
-        EnumWindows(Some(collect), (&mut items as *mut Vec<Process>) as isize);
+        if EnumWindows(Some(collect), (&mut items as *mut Vec<Process>) as isize) == 0
+            && items.len() < 256
+        {
+            return None;
+        }
     }
     items.sort_by_cached_key(|p| p.exe.to_lowercase());
-    items
+    Some(items)
 }
 
 use hecloop::games;

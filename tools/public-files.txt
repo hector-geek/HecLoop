@@ -66,6 +66,7 @@ src/semver.rs
 src/update.rs
 src/update_policy.rs
 src/win/access.rs
+src/win/dropdown.rs
 src/win/files.rs
 src/win/guard.rs
 src/win/help.rs

@@ -912,8 +912,7 @@ fn draw(a: &App, g: &Canvas) {
         _ => a.target_name().to_owned(),
     };
     let line = |x, y, u, v| g.line((x, y), (u, v), 1, t.dim);
-    g.border(rect(22, 83, 8, 8), 4, t.dim, t.card);
-    g.border(rect(19, 92, 14, 6), 3, t.dim, t.card);
+    paint::profile_icon(g, a.badge, 26, 91, t.dim, t.card);
     g.border(rect(18, 107, 16, 13), 2, t.dim, t.card);
     line(19, 111, 33, 111);
     g.border(rect(17, 131, 18, 12), 2, t.dim, t.card);

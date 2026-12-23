@@ -499,10 +499,13 @@ impl Canvas {
         }
     }
     pub fn width(&self, value: &str, size: i32) -> i32 {
+        self.text_width(value, size, false)
+    }
+    pub fn text_width(&self, value: &str, size: i32, bold: bool) -> i32 {
         if value.is_empty() {
             return 0;
         }
-        let style = ((size as f32 * self.scale).round() as i32, false, false);
+        let style = ((size as f32 * self.scale).round() as i32, bold, false);
         let b: Vec<_> = value.encode_utf16().collect();
         unsafe {
             if let Some(d) = &self.d

@@ -18,110 +18,8 @@ impl List {
         }
     }
 }
-pub struct Choice {
-    pub id: usize,
-    pub name: String,
-}
-pub struct Popup {
-    pub list: List,
-    pub box_: Rect,
-    pub all: Vec<Choice>,
-    pub filtered: Vec<usize>,
-    pub top: usize,
-    pub cursor: usize,
-    pub selected: usize,
-    pub search: String,
-    pub visible: usize,
-    pub drag: Option<i32>,
-    pub disable_delete: bool,
-}
-impl Popup {
-    pub fn rebuild(&mut self) {
-        let s = self.search.to_lowercase();
-        self.filtered = self
-            .all
-            .iter()
-            .enumerate()
-            .filter_map(|(i, c)| {
-                let found = s.is_empty()
-                    || match self.list.catalog() {
-                        Some(catalog) => catalog.matches(c.id, &s),
-                        None => c.name.to_lowercase().contains(&s),
-                    };
-                found.then_some(i)
-            })
-            .collect();
-        self.visible = self.filtered.len().clamp(1, 8);
-        self.box_.h = if self.list == List::Manage {
-            264
-        } else {
-            52 + self.visible as i32 * 32
-        };
-        self.cursor = self
-            .filtered
-            .iter()
-            .position(|&k| self.all[k].id == self.selected)
-            .unwrap_or(0);
-        self.top = self
-            .cursor
-            .saturating_sub(self.visible / 2)
-            .min(self.limit());
-    }
-    fn scroll_to(&mut self, top: usize) {
-        self.top = top.min(self.limit());
-        self.cursor = self.cursor.clamp(self.top, self.top + self.visible - 1);
-    }
-    fn active(&self) -> Option<usize> {
-        (self.cursor >= self.top
-            && self.cursor < self.top + self.visible
-            && self.cursor < self.filtered.len())
-        .then_some(self.cursor)
-    }
-    pub fn limit(&self) -> usize {
-        self.filtered.len().saturating_sub(self.visible)
-    }
-    pub fn scroll(&self) -> Rect {
-        let len = self.visible * 32;
-        let size = (len * self.visible / self.filtered.len().max(1)).clamp(24, len);
-        rect(
-            self.box_.x + self.box_.w - 10,
-            self.box_.y + 44 + ((len - size) * self.top / self.limit().max(1)) as i32,
-            5,
-            size as i32,
-        )
-    }
-    pub fn action(&self, i: usize) -> Rect {
-        let d = self.box_;
-        rect(
-            d.x + 7,
-            d.y + 8 + 38 * i as i32 + 10 * (i >= 3) as i32 + 10 * (i >= 5) as i32,
-            d.w - 14,
-            38,
-        )
-    }
-    pub fn index(&self, x: i32, y: i32) -> Option<usize> {
-        if self.list == List::Manage {
-            return (0..6).find(|&i| (i != 5 || !self.disable_delete) && self.action(i).has(x, y));
-        }
-        if !self.box_.has(x, y) || y < self.box_.y + 44 {
-            return None;
-        }
-        let j = ((y - self.box_.y - 44) / 32) as usize;
-        (j < self.visible && self.top + j < self.filtered.len()).then_some(j + self.top)
-    }
-    pub fn step(&mut self, delta: i32) {
-        self.cursor = (self.cursor as i32 + delta)
-            .clamp(0, self.filtered.len().saturating_sub(1) as i32) as usize;
-        if self.list == List::Manage && self.disable_delete {
-            self.cursor = self.cursor.min(4)
-        }
-        self.top = self
-            .top
-            .min(self.cursor)
-            .max((self.cursor + 1).saturating_sub(self.visible));
-    }
-}
 pub struct ProfileDialog {
+    pub badge: Badge,
     pub p: super::Profile,
     pub action: usize,
     pub focus: usize,
@@ -133,9 +31,10 @@ pub struct ProfileDialog {
     pub positions: std::cell::RefCell<Vec<(usize, i32)>>,
 }
 impl ProfileDialog {
-    fn new(p: super::Profile, action: usize) -> Self {
+    pub(super) fn new(p: super::Profile, action: usize) -> Self {
         let cursor = p.name.len();
         Self {
+            badge: Badge::for_profile(&p.target, &p.name),
             p,
             action,
             focus: (action == 5) as usize,
@@ -191,6 +90,7 @@ impl ProfileDialog {
         }
         self.overflow = false;
         self.p.name.replace_range(a..b, value);
+        self.badge = Badge::for_profile(&self.p.target, &self.p.name);
         self.move_to(a + value.len(), false);
         self.positions.borrow_mut().clear();
     }
@@ -250,11 +150,12 @@ pub struct App {
     pub startup: bool,
     pub processes: Vec<processes::Process>,
     pub rescan: bool,
-    pub scan: Option<std::sync::mpsc::Receiver<Vec<processes::Process>>>,
+    pub scan: Option<std::sync::mpsc::Receiver<Option<Vec<processes::Process>>>>,
     pub file_job: Option<std::sync::mpsc::Receiver<files::Transfer>>,
     pub confirm_exit: bool,
     pub pins: [processes::Selection; SLOTS],
     pub popup: Option<Popup>,
+    pub badge: Badge,
     pub profile_dialog: Option<ProfileDialog>,
     pub interval: Option<(usize, String)>,
     pub notice: String,
@@ -480,6 +381,12 @@ impl App {
     }
     pub fn leave(&mut self) {
         self.cancel_tip();
+        if let Some(p) = &mut self.popup
+            && p.hover.take().is_some()
+        {
+            let r = p.box_;
+            self.repaint_menu(r)
+        }
         self.track_leave = false;
         if let Some(dialog) = &mut self.profile_dialog
             && dialog.hover.take().is_some()
@@ -525,6 +432,10 @@ impl App {
         self.save_attempt = 0;
         self.dirty = false;
         true
+    }
+    fn refresh_badge(&mut self) {
+        let p = self.cfg.active();
+        self.badge = Badge::for_profile(&p.target, &p.name);
     }
     pub fn changed(&mut self) {
         self.confirm_exit = false;
@@ -671,8 +582,12 @@ impl App {
             }
             let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(self.h).max(96);
             self.layout = Layout::new(r.right, r.bottom, dpi);
-            self.popup = None;
-            self.processes.clear();
+            if self.popup.is_some() {
+                self.close_popup()
+            }
+            if let Some(dialog) = &mut self.profile_dialog {
+                dialog.positions.get_mut().clear()
+            }
             self.hover = None;
             self.refresh_help();
         }
@@ -776,6 +691,7 @@ impl App {
         }
     }
     pub fn rebind(&mut self) {
+        self.refresh_badge();
         if self.suspended {
             return;
         }
@@ -822,6 +738,7 @@ impl App {
             _ => return,
         }
         if i < 3 {
+            self.refresh_badge();
             self.pins[self.cfg.current] = Default::default();
             self.reset_install();
         }
@@ -915,6 +832,12 @@ impl App {
         }
     }
     pub fn close_popup(&mut self) {
+        if self.popup.is_some() && unsafe { GetCapture() == self.h } {
+            unsafe {
+                ReleaseCapture();
+            }
+        }
+        self.high = 0;
         self.popup = None;
         self.processes.clear();
         self.redraw()
@@ -933,16 +856,9 @@ impl App {
                     .is_some_and(|m| m.list == List::Processes)
                 {
                     if stale {
-                        self.open(Process);
-                    } else if let Ok(items) = result {
-                        self.processes = items;
-                        self.build_menu(Process);
+                        self.start_scan()
                     } else {
-                        self.close_popup();
-                        self.warning(
-                            "Не удалось обновить список окон",
-                            "Could not refresh windows",
-                        );
+                        self.finish_scan(result.ok().flatten())
                     }
                 }
             }
@@ -963,51 +879,70 @@ impl App {
             self.redraw()
         }
     }
-    fn open(&mut self, c: Control) {
-        if c == Process && self.scan.is_some() {
+    fn start_scan(&mut self) {
+        if self.scan.is_some() {
             self.rescan = true;
-        } else if c == Process {
-            self.scan = files::background(self.h, processes::list);
-            if self.scan.is_none() {
-                self.warning(
-                    "Не удалось обновить список окон",
-                    "Could not refresh windows",
-                );
-                return;
-            }
+            return;
         }
-        self.build_menu(c);
+        self.scan = files::background(self.h, processes::list);
+        if self.scan.is_none() {
+            self.finish_scan(None)
+        }
     }
-    fn build_menu(&mut self, c: Control) {
-        let a = self.layout.at(c);
-        let mut all = Vec::new();
-        let mut add = |id, name: &str| {
-            all.push(Choice {
-                id,
-                name: name.into(),
-            })
+    fn finish_scan(&mut self, items: Option<Vec<processes::Process>>) {
+        let Some(menu) = &mut self.popup else { return };
+        let old = menu.box_;
+        menu.loading = false;
+        menu.error = items.is_none();
+        self.processes = items.unwrap_or_default();
+        let target = &self.cfg.active().target;
+        menu.selected = if matches!(target, Binding::Manual(_)) {
+            self.pins[self.cfg.current].selected(target.manual(), &self.processes)
+        } else {
+            usize::MAX
         };
+        menu.all = self
+            .processes
+            .iter()
+            .enumerate()
+            .map(|(i, p)| Choice::process(i, p))
+            .collect();
+        menu.rebuild();
+        self.repaint_menu(old);
+    }
+    pub fn repaint_menu(&self, old: Rect) {
+        if let Some(menu) = &self.popup
+            && let Some(tip) = menu.last_tip.take()
+        {
+            self.damage(tip)
+        }
+        self.damage(old.inset(-5));
+        if let Some(m) = &self.popup
+            && m.box_ != old
+        {
+            self.damage(m.box_.inset(-5))
+        }
+    }
+    fn open(&mut self, c: Control) {
+        let a = self.layout.at(c);
         let p = self.cfg.active();
-        let (list, selected, w) = match c {
+        let mut all = Vec::new();
+        let (list, selected) = match c {
             Key(i) => {
-                for &id in &ACTIONS {
-                    add(id, Catalog::Action.name(id, self.cfg.en));
-                }
-                (List::Actions(i), p.rows[i].key, a.w.max(260))
+                all = Choice::keys(Catalog::Action, self.cfg.en);
+                (List::Actions(i), p.rows[i].key)
             }
             Hot => {
-                for &id in &ACTIVATIONS {
-                    add(id, Catalog::Activation.name(id, self.cfg.en));
-                }
-                (List::Hotkeys, p.hot, a.w.max(260))
+                all = Choice::keys(Catalog::Activation, self.cfg.en);
+                (List::Hotkeys, p.hot)
             }
             Profile => {
                 for (i, p) in self.cfg.profiles.iter().enumerate() {
                     if let Some(p) = p {
-                        add(i, &p.name)
+                        all.push(Choice::profile(i, p, self.cfg.en))
                     }
                 }
-                (List::Profiles, self.cfg.current, a.w.max(270))
+                (List::Profiles, self.cfg.current)
             }
             Manage => {
                 for (i, n) in [
@@ -1021,60 +956,28 @@ impl App {
                 .iter()
                 .enumerate()
                 {
-                    add(i, n)
+                    all.push(Choice {
+                        id: i,
+                        name: (*n).into(),
+                        ..Default::default()
+                    })
                 }
-                (List::Manage, usize::MAX, 278)
+                (List::Manage, usize::MAX)
             }
-            Process if self.scan.is_some() => (List::Processes, usize::MAX, 510),
-            Process => {
-                add(0, self.l("Снять привязку", "Clear selection"));
-                let sel = if matches!(p.target, Binding::Manual(_) | Binding::Unselected) {
-                    self.pins[self.cfg.current].selected(p.target.manual(), &self.processes)
-                } else {
-                    usize::MAX
-                };
-                for (i, proc) in self.processes.iter().enumerate() {
-                    add(
-                        i + 1,
-                        &format!("{}   ·   {}   ·   {}", proc.exe, proc.pid, proc.title),
-                    );
-                }
-                (List::Processes, sel, 510)
-            }
+            Process => (List::Processes, usize::MAX),
             _ => return,
         };
-        let visible = all.len().clamp(1, 8);
-        let h = 52 + 32 * visible as i32;
-        let x = if c == Process { a.x + a.w - w } else { a.x };
-        let y = if a.y + a.h + 6 + h < self.layout.h {
-            a.y + a.h + 6
-        } else {
-            a.y - h - 6
-        };
-        let mut popup = Popup {
-            list,
-            box_: rect(x.clamp(8, self.layout.w - w - 8), y.max(4), w, h),
-            all,
-            filtered: Vec::new(),
-            cursor: 0,
-            top: 0,
-            selected,
-            search: String::new(),
-            visible,
-            drag: None,
-            disable_delete: !self.cfg.can_delete(),
-        };
-        if list == List::Processes
-            && let Some(previous) = &self.popup
-        {
-            popup.search = previous.search.clone();
-        }
-        popup.rebuild();
+        let mut popup = Popup::new(list, a, &self.layout, all, selected, !self.cfg.can_delete());
+        popup.loading = list == List::Processes;
+        self.high = 0;
         self.reset_motion();
         self.motion
             .animate(Part::Menu, true, 140, std::time::Instant::now());
         self.schedule_motion();
         self.popup = Some(popup);
+        if list == List::Processes {
+            self.start_scan()
+        }
         self.wheel = 0;
         self.redraw()
     }
@@ -1131,6 +1034,14 @@ impl App {
             _ => {}
         }
     }
+    fn unpin(&mut self) {
+        self.pins[self.cfg.current] = Default::default();
+        self.cfg.edit().target = Binding::Unselected;
+        self.refresh_badge();
+        self.changed();
+        self.reset_install();
+        self.close_popup()
+    }
     pub fn select(&mut self, i: usize) {
         let Some(menu) = self.popup.take() else {
             return;
@@ -1168,16 +1079,25 @@ impl App {
             }
             List::Manage => self.manage(id),
             List::Processes => {
-                if id == 0 {
-                    self.pins[self.cfg.current] = Default::default();
-                    self.cfg.edit().target = Binding::Unselected;
-                    self.changed()
-                } else if let Some(pin) = self.processes[id - 1].pin() {
+                if let Some(pin) = self.processes[id - 1].pin() {
                     self.pins[self.cfg.current] = pin;
                     self.cfg.edit().target = Binding::Manual(self.processes[id - 1].exe.clone());
+                    self.refresh_badge();
                     self.changed();
                 } else {
-                    self.notify(self.l("Откройте список окон снова", "Reopen the window list"))
+                    let mut menu = menu;
+                    menu.loading = true;
+                    menu.all.clear();
+                    menu.rebuild();
+                    self.popup = Some(menu);
+                    self.processes.clear();
+                    self.warning(
+                        "Окно уже закрыто. Обновляем список…",
+                        "Window closed. Refreshing the list…",
+                    );
+                    self.redraw();
+                    self.start_scan();
+                    return;
                 }
                 self.reset_install();
             }
@@ -1301,20 +1221,31 @@ impl App {
         }
         if let Some(p) = self.popup.as_mut() {
             let r = p.box_;
-            let prev = (p.top, p.cursor);
-            if let Some(d) = p.drag {
-                let h = p.visible as i32 * 32 - p.scroll().h;
+            let prev = (p.top, p.cursor, p.hover, p.editor.caret);
+            if p.editor.dragging {
+                p.editor.hit(x, true, false)
+            } else if let Some(d) = p.drag {
+                let h = p.track().h - p.scroll().h;
                 if h > 0 {
                     p.scroll_to(
-                        (((y - d - r.y - 44).clamp(0, h) as usize) * p.limit() + h as usize / 2)
+                        (((y - d - p.track().y).clamp(0, h) as usize) * p.limit() + h as usize / 2)
                             / h as usize,
-                    );
+                    )
                 }
-            } else if let Some(i) = p.index(x, y) {
-                p.cursor = i
+            } else {
+                p.hover = p.index(x, y);
+                if p.list == List::Manage
+                    && let Some(i) = p.hover
+                {
+                    p.cursor = i
+                }
             }
-            if prev != (p.top, p.cursor) {
-                self.damage(r);
+            if prev != (p.top, p.cursor, p.hover, p.editor.caret) {
+                if p.hover.is_some() && matches!(p.list, List::Processes | List::Profiles) {
+                    let side = p.detail_area(&self.layout);
+                    self.damage(side)
+                }
+                self.repaint_menu(r)
             }
             return;
         }
@@ -1350,7 +1281,7 @@ impl App {
             }
         }
     }
-    pub fn press(&mut self, x: i32, y: i32) {
+    pub fn press(&mut self, x: i32, y: i32, double: bool) {
         self.cancel_tip();
         if self.info.is_some() {
             self.help_press(x, y);
@@ -1380,7 +1311,25 @@ impl App {
                 self.close_popup();
                 return;
             }
-            if p.limit() > 0 && x >= p.box_.x + p.box_.w - 16 {
+            if p.list != List::Manage && p.field().has(x, y) {
+                let old = p.box_;
+                if !p.editor.text.is_empty() && p.erase().has(x, y) {
+                    p.clear()
+                } else {
+                    p.focus = FocusPart::Edit;
+                    p.editor
+                        .hit(x, unsafe { GetKeyState(VK_SHIFT as i32) < 0 }, double);
+                    if !double {
+                        p.editor.dragging = true;
+                        unsafe {
+                            SetCapture(self.h);
+                        }
+                    }
+                }
+                self.repaint_menu(old);
+            } else if p.list == List::Processes && p.footer().has(x, y) {
+                self.unpin()
+            } else if p.limit() > 0 && p.track().has(x, y) {
                 let r = p.scroll();
                 if y >= r.y && y < r.y + r.h {
                     p.drag = Some(y - r.y);
@@ -1423,6 +1372,7 @@ impl App {
         }
         if let Some(m) = self.popup.as_mut() {
             m.drag = None;
+            m.editor.dragging = false;
         }
         let down = self.down.take();
         unsafe {
@@ -1439,10 +1389,12 @@ impl App {
         }
     }
     pub fn scroll(&mut self, n: i32) {
-        if let Some(p) = self.popup.as_mut() {
+        if let Some(p) = self.popup.as_mut()
+            && p.list != List::Manage
+        {
             p.scroll_to((p.top as i32 - n).clamp(0, p.limit() as i32) as usize);
             let r = p.box_;
-            self.damage(r)
+            self.repaint_menu(r)
         }
     }
     pub fn character(&mut self, ch: char) {
@@ -1465,16 +1417,11 @@ impl App {
             return;
         }
         if let Some(p) = self.popup.as_mut() {
-            if p.list == List::Manage {
-                return;
+            if p.list != List::Manage && !ch.is_control() {
+                let old = p.box_;
+                p.insert(ch.encode_utf8(&mut [0; 4]));
+                self.repaint_menu(old)
             }
-            if ch == '\x08' {
-                p.search.pop();
-            } else if p.search.len() < 64 {
-                p.search.push(ch)
-            }
-            p.rebuild();
-            self.redraw();
             return;
         }
         if self.info.is_some() || self.running {
@@ -1521,22 +1468,73 @@ impl App {
         }
         if let Some(p) = self.popup.as_mut() {
             match key {
-                VK_ESCAPE | VK_TAB => {
+                VK_ESCAPE => {
+                    let old = p.box_;
+                    if p.escape() {
+                        self.close_popup()
+                    } else {
+                        self.repaint_menu(old)
+                    }
+                    return;
+                }
+                VK_TAB if p.list == List::Manage => {
                     self.close_popup();
                     return;
                 }
+                VK_TAB => p.tab(unsafe { GetKeyState(VK_SHIFT as i32) < 0 }),
                 VK_RETURN => {
-                    if let Some(i) = p.active() {
-                        self.select(i);
+                    if p.focus == FocusPart::Clear {
+                        self.unpin()
+                    } else if let Some(i) = p.active() {
+                        self.select(i)
                     }
                     return;
                 }
                 VK_UP => p.step(-1),
                 VK_DOWN => p.step(1),
-                VK_HOME => p.step(-1000),
-                VK_END => p.step(1000),
-                VK_PRIOR => p.step(-(p.visible as i32)),
-                VK_NEXT => p.step(p.visible as i32),
+                VK_PRIOR => p.step(-(p.rows.len().max(1) as i32)),
+                VK_NEXT => p.step(p.rows.len().max(1) as i32),
+                VK_HOME | VK_END if p.focus == FocusPart::Results => {
+                    p.step(if key == VK_HOME { -1000 } else { 1000 })
+                }
+                _ if p.list != List::Manage => {
+                    let old = p.box_;
+                    let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) < 0 };
+                    let shift = unsafe { GetKeyState(VK_SHIFT as i32) < 0 };
+                    let edit = &mut p.editor;
+                    match key {
+                        VK_A if ctrl => {
+                            edit.anchor = 0;
+                            edit.caret = edit.text.len()
+                        }
+                        VK_V if ctrl => {
+                            self.paste();
+                            return;
+                        }
+                        VK_C | VK_X if ctrl => {
+                            let r = edit.range();
+                            if !r.is_empty()
+                                && help::copy_text(self.h, &edit.text[r])
+                                && key == VK_X
+                            {
+                                edit.replace("");
+                                p.rebuild()
+                            }
+                        }
+                        VK_BACK | VK_DELETE => {
+                            edit.delete(key == VK_DELETE, ctrl);
+                            p.rebuild()
+                        }
+                        VK_LEFT | VK_RIGHT => edit.arrow(key == VK_RIGHT, ctrl, shift),
+                        VK_HOME | VK_END => {
+                            edit.move_to(if key == VK_HOME { 0 } else { edit.text.len() }, shift)
+                        }
+                        _ => return,
+                    }
+                    p.focus = FocusPart::Edit;
+                    self.repaint_menu(old);
+                    return;
+                }
                 _ => return,
             }
             let r = p.box_;
@@ -1838,25 +1836,20 @@ fn profile_editor_tracks_unicode_selection_and_validation() {
 }
 #[test]
 fn management_separators_and_disabled_delete_are_not_targets() {
-    let mut menu = Popup {
-        list: List::Manage,
-        box_: rect(0, 0, 278, 0),
-        all: (0..6)
+    let layout = Layout::new(1080, 754, 96);
+    let mut menu = Popup::new(
+        List::Manage,
+        rect(0, 0, 278, 40),
+        &layout,
+        (0..6)
             .map(|id| Choice {
                 id,
-                name: String::new(),
+                ..Default::default()
             })
             .collect(),
-        filtered: Vec::new(),
-        cursor: 0,
-        selected: usize::MAX,
-        search: String::new(),
-        top: 0,
-        visible: 0,
-        drag: None,
-        disable_delete: true,
-    };
-    menu.rebuild();
+        usize::MAX,
+        true,
+    );
     menu.step(100);
     assert_eq!(menu.cursor, 4);
     for index in [3, 5] {
@@ -1868,23 +1861,32 @@ fn management_separators_and_disabled_delete_are_not_targets() {
     menu.step(1);
     assert_eq!(menu.cursor, 5);
     assert_eq!(menu.index(30, point), Some(5));
-    menu.list = List::Processes;
-    menu.all.extend((6..100).map(|id| Choice {
-        id,
-        name: id.to_string(),
-    }));
-    menu.rebuild();
+    let mut menu = Popup::new(
+        List::Processes,
+        rect(0, 0, 278, 40),
+        &layout,
+        (0..100)
+            .map(|id| Choice {
+                id,
+                name: id.to_string(),
+                index: hecloop::search::Index::process("app.exe", "", id as u32),
+                ..Default::default()
+            })
+            .collect(),
+        usize::MAX,
+        false,
+    );
     menu.scroll_to(usize::MAX);
-    assert_eq!(menu.active(), Some(92));
+    assert_eq!(menu.active(), Some(100 - menu.rows.len()));
     menu.step(100);
     assert_eq!(menu.active(), Some(99));
     menu.scroll_to(0);
-    assert_eq!(menu.active(), Some(7));
-    menu.search = "no result".into();
+    assert_eq!(menu.active(), Some(menu.rows.len() - 1));
+    menu.editor.text = "no result".into();
     menu.rebuild();
     menu.scroll_to(50);
     assert_eq!(menu.active(), None);
-    menu.search = "99".into();
+    menu.editor.text = "99".into();
     menu.rebuild();
     assert_eq!(menu.filtered[menu.active().unwrap()], 99);
 }
@@ -1893,26 +1895,14 @@ fn management_separators_and_disabled_delete_are_not_targets() {
 fn picker_filters_both_languages_and_preserves_persistent_ids() {
     for list in [List::Hotkeys, List::Actions(0)] {
         let catalog = list.catalog().unwrap();
-        let mut menu = Popup {
+        let mut menu = Popup::new(
             list,
-            box_: rect(0, 0, 280, 0),
-            all: catalog
-                .ids()
-                .iter()
-                .map(|&id| Choice {
-                    id,
-                    name: catalog.name(id, false).into(),
-                })
-                .collect(),
-            filtered: vec![],
-            top: 0,
-            cursor: 0,
-            selected: usize::MAX,
-            search: String::new(),
-            visible: 0,
-            drag: None,
-            disable_delete: false,
-        };
+            rect(0, 0, 280, 40),
+            &Layout::new(1080, 754, 96),
+            Choice::keys(catalog, false),
+            usize::MAX,
+            false,
+        );
         let current = |m: &Popup| m.active().map(|i| m.all[m.filtered[i]].id);
         menu.rebuild();
         assert_eq!(
@@ -1930,20 +1920,20 @@ fn picker_filters_both_languages_and_preserves_persistent_ids() {
             ("mBUTTON", "Middle mouse"),
             ("Page Up", "Page Up"),
         ] {
-            menu.search = key.into();
+            menu.editor.text = key.into();
             menu.rebuild();
             assert_eq!(menu.filtered.len(), 1);
             assert_eq!(catalog.name(current(&menu).unwrap(), true), expected);
         }
         for key in ["XButton", "G4", "F13", "F24"] {
-            menu.search = key.into();
+            menu.editor.text = key.into();
             menu.rebuild();
             assert_eq!(current(&menu), None);
         }
-        menu.search = "Scroll Lock".into();
+        menu.editor.text = "Scroll Lock".into();
         menu.rebuild();
         assert_eq!(current(&menu), (list == List::Hotkeys).then_some(66));
-        menu.search = "Pause".into();
+        menu.editor.text = "Pause".into();
         menu.rebuild();
         assert_eq!(current(&menu), (list == List::Hotkeys).then_some(68));
     }

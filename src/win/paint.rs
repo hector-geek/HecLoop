@@ -121,6 +121,9 @@ impl App {
                 regions
             };
             let recovered = g.recover(dc);
+            if !self.layout.brand_measured || recovered {
+                self.layout.align_profile(g.text_width(NAME, 27, true));
+            }
             let was_direct = g.direct();
             g.paint_regions(dc, regions, |g| self.draw(g));
             if recovered || was_direct != g.direct() {
@@ -391,10 +394,14 @@ impl App {
                 }
                 Profile => {
                     g.border(d, 9, edge, bg);
-                    g.fill(rect(d.x + 13, cy - 5, 10, 10), 5, t.accent);
+                    if self.badge == Badge::Neutral {
+                        g.fill(rect(d.x + 13, cy - 5, 10, 10), 5, t.accent)
+                    } else {
+                        profile_icon(g, self.badge, d.x + 18, cy, t.accent, bg)
+                    }
                     g.label(
                         rect(d.x + 33, d.y, d.w - 60, d.h),
-                        &p.name,
+                        &fit(g, &p.name, 15, true, d.w - 60),
                         15,
                         fg,
                         true,
@@ -565,68 +572,7 @@ impl App {
                 }
                 return;
             }
-            let s = if !p.search.is_empty() {
-                &p.search
-            } else if p.list == List::Processes && self.scan.is_some() {
-                self.l("Обновление списка окон…", "Refreshing windows…")
-            } else if p.list == List::Processes && p.selected == usize::MAX {
-                self.l(
-                    "Процесс не найден. Привязка сохранена. Введите для поиска…",
-                    "Process not found. Binding kept. Type to search…",
-                )
-            } else {
-                self.l("Введите для поиска…", "Type to search…")
-            };
-            g.txt(rect(d.x + 16, d.y + 3, d.w - 30, 36), s, 14, t.dim);
-            g.fill(rect(d.x + 10, d.y + 40, d.w - 20, 1), 0, t.edge);
-            if p.list == List::Processes && self.scan.is_some() {
-                return;
-            }
-            if p.filtered.is_empty() {
-                g.txt(
-                    rect(d.x + 16, d.y + 44, d.w - 30, 32),
-                    self.l("Нет совпадений", "No matches"),
-                    14,
-                    t.dim,
-                )
-            }
-            for (j, &idx) in p.filtered.iter().enumerate().skip(p.top).take(p.visible) {
-                let row = &p.all[idx];
-                let y = d.y + 44 + (j - p.top) as i32 * 32;
-                if j == p.cursor {
-                    g.fill(
-                        rect(d.x + 6, y, d.w - 20, 32),
-                        6,
-                        blend(t.card, t.soft, open),
-                    );
-                }
-                let mut x = d.x + 16;
-                if p.list == List::Processes && row.id > 0 {
-                    if let Some(icon) = &self.processes[row.id - 1].icon {
-                        g.icon(icon.0, rect(x, y + 7, 18, 18))
-                    }
-                    x += 26;
-                }
-                let col = if row.id == p.selected { t.accent } else { t.fg };
-                if let Some(icon @ (Source::Button(_) | Source::WheelUp | Source::WheelDown)) =
-                    p.list.catalog().and_then(|c| c.source(row.id))
-                {
-                    let bg = if j == p.cursor {
-                        blend(t.card, t.soft, open)
-                    } else {
-                        t.card
-                    };
-                    mouse_icon(g, icon, x + 8, y + 16, col, bg);
-                    x += 26;
-                }
-                g.txt(rect(x, y, d.x + d.w - x - 40, 32), &row.name, 14, col);
-                if row.id == p.selected {
-                    check(g, d.x + d.w - 29, y + 16, t.accent)
-                }
-            }
-            if p.limit() > 0 {
-                g.fill(p.scroll(), 3, t.dim);
-            }
+            self.draw_picker(g, p, &t);
         }
         if let Some(panel) = &self.info {
             self.draw_help(g, panel, &t);
@@ -711,51 +657,30 @@ impl App {
                 if n.focus == 0 { t.accent } else { t.outline },
                 t.field,
             );
-            let label = rect(field.x + 12, field.y, field.w - 24, field.h);
+            profile_icon(
+                g,
+                n.badge,
+                field.x + 20,
+                field.y + field.h / 2,
+                t.dim,
+                t.field,
+            );
+            let label = rect(field.x + 39, field.y, field.w - 51, field.h);
             let value = &n.p.name;
-            let mut points = n.positions.borrow_mut();
-            points.clear();
-            for index in value.char_indices().map(|(i, _)| i).chain([value.len()]) {
-                points.push((index, g.width(&value[..index], 16)));
-            }
-            let caret = points.iter().position(|&(i, _)| i == n.cursor).unwrap_or(0);
-            let begin = points
-                .iter()
-                .position(|&(_, px)| points[caret].1 - px <= label.w - 3)
-                .unwrap_or(0);
-            let shift = label.x - points[begin].1;
-            for (_, px) in points.iter_mut() {
-                *px += shift
-            }
-            let end = points
-                .iter()
-                .rposition(|&(_, px)| px <= label.x + label.w - 2)
-                .unwrap_or(begin);
-            let cx = points[caret].1;
-            if n.focus == 0 && n.cursor != n.anchor {
-                let ax = points
-                    .iter()
-                    .find(|&&(i, _)| i == n.anchor)
-                    .map_or(cx, |&(_, px)| px.clamp(label.x, label.x + label.w));
-                g.fill(
-                    rect(ax.min(cx), label.y + 10, (ax - cx).abs(), label.h - 20),
-                    2,
-                    t.soft,
-                );
-            }
-            if value.is_empty() {
-                g.txt(
-                    label,
-                    self.l("Введите название профиля…", "Enter a profile name…"),
-                    16,
-                    t.dim,
-                );
-            } else {
-                g.txt(label, &value[points[begin].0..points[end].0], 16, t.fg)
-            }
-            if n.focus == 0 {
-                g.fill(rect(cx, field.y + 10, 1, 24), 0, t.fg)
-            }
+            draw_edit(
+                g,
+                t,
+                label,
+                EditView {
+                    value,
+                    points: &n.positions,
+                    caret: n.cursor,
+                    anchor: n.anchor,
+                    focused: n.focus == 0,
+                    placeholder: self.l("Введите название профиля…", "Enter a profile name…"),
+                    size: 16,
+                },
+            );
             g.mid(
                 rect(x + 338, y + 17, 80, 30),
                 &format!("{} / 40", value.encode_utf16().count()),
@@ -926,6 +851,397 @@ fn action_icon(g: &Canvas, i: usize, x: i32, y: i32, ink: u32, face: u32) {
             line(-3, -9, 3, -9);
             line(-2, -2, -2, 6);
             line(3, -2, 3, 6)
+        }
+    }
+}
+
+pub(super) fn profile_icon(g: &Canvas, badge: Badge, x: i32, y: i32, c: u32, bg: u32) {
+    match badge {
+        Badge::Neutral => {
+            g.border(rect(x - 4, y - 8, 8, 8), 4, c, bg);
+            g.border(rect(x - 7, y + 1, 14, 6), 3, c, bg);
+        }
+        _ => tray::glyph(
+            g,
+            tray::FIRST_SETTING + if badge == Badge::Poe { 1 } else { 2 },
+            x,
+            y,
+            c,
+            bg,
+        ),
+    }
+}
+
+struct EditView<'a> {
+    value: &'a str,
+    points: &'a RefCell<Vec<(usize, i32)>>,
+    caret: usize,
+    anchor: usize,
+    focused: bool,
+    placeholder: &'a str,
+    size: i32,
+}
+fn draw_edit(g: &Canvas, t: &Theme, label: Rect, v: EditView<'_>) {
+    let mut points = v.points.borrow_mut();
+    if points.is_empty() {
+        for i in v
+            .value
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain([v.value.len()])
+        {
+            points.push((i, g.width(&v.value[..i], v.size)));
+        }
+    }
+    let caret = points.iter().position(|&(i, _)| i == v.caret).unwrap_or(0);
+    let begin = points
+        .iter()
+        .position(|&(_, px)| points[caret].1 - px <= label.w - 3)
+        .unwrap_or(0);
+    let shift = label.x - points[begin].1;
+    for (_, px) in points.iter_mut() {
+        *px += shift
+    }
+    let end = points
+        .iter()
+        .rposition(|&(_, px)| px <= label.x + label.w - 2)
+        .unwrap_or(begin);
+    let cx = points[caret].1;
+    let h = v.size + 5;
+    let y = label.y + (label.h - h) / 2;
+    if v.focused && v.caret != v.anchor {
+        let ax = points
+            .iter()
+            .find(|&&(i, _)| i == v.anchor)
+            .map_or(cx, |&(_, px)| px.clamp(label.x, label.x + label.w));
+        g.fill(rect(ax.min(cx), y, (ax - cx).abs(), h), 2, t.soft);
+    }
+    if v.value.is_empty() {
+        g.txt(label, v.placeholder, v.size, t.dim)
+    } else {
+        g.txt(
+            label,
+            &v.value[points[begin].0..points[end].0],
+            v.size,
+            t.fg,
+        )
+    }
+    if v.focused {
+        g.fill(rect(cx, y, 1, h), 0, t.fg)
+    }
+}
+
+fn category_icon(g: &Canvas, group: hecloop::search::Category, x: i32, y: i32, t: &Theme) {
+    use hecloop::search::Category::*;
+    let c = t.dim;
+    let line = |a, b, d, e| g.line((x + a, y + b), (x + d, y + e), 1, c);
+    match group {
+        Mouse => {
+            g.border(rect(x - 6, y - 8, 13, 17), 6, c, t.card);
+            line(-5, 0, 5, 0);
+            line(0, -7, 0, 0)
+        }
+        Controls => {
+            g.border(rect(x - 11, y - 7, 23, 15), 3, c, t.card);
+            g.label(rect(x - 10, y - 7, 21, 15), "Ctrl", 10, c, true, true)
+        }
+        Numbers | Letters | Symbols => {
+            let label = match group {
+                Numbers => "123",
+                Letters => "ABC",
+                _ => "#",
+            };
+            g.label(rect(x - 13, y - 10, 26, 20), label, 11, c, true, true)
+        }
+        Functions => {
+            g.border(rect(x - 9, y - 6, 19, 13), 2, c, t.card);
+            for k in [-6, -2, 2, 6] {
+                line(k, -3, k, -1)
+            }
+            line(-4, 3, 4, 3)
+        }
+        Navigation | System => {
+            for s in [-1, 1] {
+                line(0, 0, 8 * s, 0);
+                line(0, 0, 0, 8 * s);
+                for v in [-3, 3] {
+                    line(8 * s, 0, 5 * s, v);
+                    line(0, 8 * s, v, 5 * s)
+                }
+            }
+        }
+        Numpad => {
+            for i in [-5, 0, 5] {
+                for j in [-5, 0, 5] {
+                    g.fill(rect(x + i - 1, y + j - 1, 3, 3), 1, c)
+                }
+            }
+        }
+    }
+}
+
+// GDI and DirectWrite must elide at the same character boundary.
+fn fitting_prefix(g: &Canvas, s: &str, size: i32, bold: bool, w: i32) -> usize {
+    if g.text_width(s, size, bold) <= w {
+        return s.len();
+    }
+    let mut lo = 0;
+    let mut hi = s.len();
+    while lo < hi {
+        let mut mid = (lo + hi).div_ceil(2);
+        while !s.is_char_boundary(mid) {
+            mid -= 1
+        }
+        if mid <= lo {
+            mid = lo + s[lo..].chars().next().unwrap().len_utf8()
+        }
+        if g.text_width(&s[..mid], size, bold) <= w {
+            lo = mid
+        } else {
+            hi = s[..mid].char_indices().next_back().unwrap().0
+        }
+    }
+    lo
+}
+fn fit<'a>(g: &Canvas, s: &'a str, size: i32, bold: bool, w: i32) -> std::borrow::Cow<'a, str> {
+    if g.text_width(s, size, bold) <= w {
+        return s.into();
+    }
+    let n = fitting_prefix(g, s, size, bold, w - g.text_width("…", size, bold) - 2);
+    format!("{}…", &s[..n]).into()
+}
+
+// Only accent a literal match in the visible text. Aliases need not be visible.
+fn result_text(g: &Canvas, r: Rect, value: &str, query: &str, bold: bool, t: &Theme) {
+    let plain = || g.label(r, value, 14, t.fg, bold, false);
+    if query.is_empty() {
+        return plain();
+    }
+    let lower = value.to_lowercase();
+    let Some(start) = lower.find(query) else {
+        return plain();
+    };
+    let end = start + query.len();
+    if value
+        .get(start..end)
+        .is_none_or(|s| s.to_lowercase() != query)
+        || g.text_width(value, 14, bold) > r.w
+    {
+        return plain();
+    }
+    let mut x = r.x;
+    for (part, c) in [
+        (&value[..start], t.fg),
+        (&value[start..end], t.accent),
+        (&value[end..], t.fg),
+    ] {
+        g.label(rect(x, r.y, r.x + r.w - x, r.h), part, 14, c, bold, false);
+        x += g.text_width(part, 14, bold);
+    }
+}
+
+impl App {
+    fn draw_picker(&self, g: &Canvas, p: &Popup, t: &Theme) {
+        let d = p.box_;
+        let f = p.field();
+        let focused = p.focus == FocusPart::Edit;
+        g.border(f, 7, if focused { t.accent } else { t.outline }, t.field);
+        g.border(rect(f.x + 11, f.y + 10, 12, 12), 6, t.dim, t.field);
+        g.line((f.x + 21, f.y + 20), (f.x + 26, f.y + 25), 2, t.dim);
+        let e = &p.editor;
+        let label = rect(f.x + 35, f.y, f.w - 68, f.h);
+        draw_edit(
+            g,
+            t,
+            label,
+            EditView {
+                value: &e.text,
+                points: &e.points,
+                caret: e.caret,
+                anchor: e.anchor,
+                focused,
+                placeholder: p.placeholder(self.cfg.en),
+                size: 14,
+            },
+        );
+        if !e.text.is_empty() {
+            let x = p.erase().x + 16;
+            let y = f.y + 17;
+            for s in [-5, 5] {
+                g.line((x - 5, y + s), (x + 5, y - s), 2, t.dim)
+            }
+        }
+        if p.filtered.is_empty() {
+            let (first, second) = if p.loading {
+                (self.l("Загрузка окон…", "Loading windows…"), "")
+            } else if p.error {
+                (
+                    self.l("Не удалось загрузить окна", "Could not load windows"),
+                    self.l("Откройте список ещё раз.", "Reopen the list to retry."),
+                )
+            } else {
+                match p.list {
+                    List::Processes => (
+                        if p.all.is_empty() {
+                            self.l("Нет доступных окон", "No windows available")
+                        } else {
+                            self.l("Подходящие окна не найдены", "No matching windows")
+                        },
+                        self.l(
+                            "Проверьте, запущено ли приложение.",
+                            "Check that the application is running.",
+                        ),
+                    ),
+                    List::Profiles => (
+                        self.l("Профили не найдены", "No matching profiles"),
+                        self.l("Попробуйте другой запрос.", "Try another search."),
+                    ),
+                    _ => (
+                        self.l("Клавиши не найдены", "No matching keys"),
+                        self.l("Попробуйте другое название.", "Try another key name."),
+                    ),
+                }
+            };
+            g.label(
+                rect(d.x + 16, d.y + 55, d.w - 32, 24),
+                first,
+                14,
+                t.fg,
+                true,
+                false,
+            );
+            g.txt(rect(d.x + 16, d.y + 79, d.w - 32, 22), second, 13, t.dim);
+        }
+        let query = e.text.trim().to_lowercase();
+        let mut tip = None;
+        for &(j, header, r) in &p.rows {
+            let item = &p.all[p.filtered[j]];
+            if let (Some(h), Some(group)) = (header, item.group) {
+                if j != p.top {
+                    g.fill(rect(h.x + 5, h.y, h.w - 10, 1), 0, t.edge)
+                }
+                category_icon(g, group, h.x + 19, h.y + 14, t);
+                g.label(
+                    rect(h.x + 39, h.y, h.w - 42, h.h),
+                    group.title(self.cfg.en),
+                    13,
+                    t.dim,
+                    true,
+                    false,
+                );
+            }
+            let selected = item.id == p.selected;
+            let hover = p.hover == Some(j);
+            let bg = if selected {
+                t.soft
+            } else if hover {
+                t.hover
+            } else {
+                t.card
+            };
+            if j == p.cursor && (p.focus == FocusPart::Results || !query.is_empty() && focused) {
+                g.border(r, 7, blend(bg, t.accent, 0.65), bg)
+            } else if bg != t.card {
+                g.fill(r, 7, bg)
+            }
+            let cy = r.y + r.h / 2;
+            let x = r.x + 19;
+            let right = r.x + r.w - 33;
+            let mut left = r.x + 13;
+            if matches!(p.list, List::Profiles | List::Processes) {
+                if p.list == List::Profiles {
+                    profile_icon(g, item.badge, x, cy, t.fg, bg)
+                } else if let Some(icon) = &self.processes[item.id - 1].icon {
+                    g.icon(icon.0, rect(x - 9, cy - 9, 18, 18))
+                } else {
+                    g.border(rect(x - 9, cy - 7, 18, 14), 2, t.dim, bg);
+                    g.line((x - 8, cy - 3), (x + 8, cy - 3), 1, t.dim);
+                }
+                left += 26;
+                let width = if item.pid.is_empty() {
+                    0
+                } else {
+                    g.width(&item.pid, 12) + 18
+                };
+                if width > 0 {
+                    g.fill(rect(right - width, cy - 11, width, 22), 5, t.field);
+                    g.mid(
+                        rect(right - width, cy - 11, width, 22),
+                        &item.pid,
+                        12,
+                        t.dim,
+                    )
+                }
+                let w = right - width - left - 6;
+                let y = if item.subtitle.is_empty() {
+                    cy - 11
+                } else {
+                    r.y + 4
+                };
+                let name = fit(g, &item.name, 14, true, w);
+                let subtitle = fit(g, &item.subtitle, 13, false, w);
+                result_text(g, rect(left, y, w, 22), &name, &query, true, t);
+                g.txt(rect(left, r.y + 25, w, 21), &subtitle, 13, t.dim);
+                if hover && (name != item.name || subtitle != item.subtitle) {
+                    tip = Some((item, cy))
+                }
+            } else {
+                if let Some(src @ (Source::Button(_) | Source::WheelUp | Source::WheelDown)) =
+                    p.list.catalog().and_then(|c| c.source(item.id))
+                {
+                    mouse_icon(g, src, x, cy, t.fg, bg);
+                    left += 26;
+                }
+                result_text(
+                    g,
+                    rect(left, r.y, right - left, r.h),
+                    &item.name,
+                    &query,
+                    false,
+                    t,
+                );
+            }
+            if selected {
+                check(g, r.x + r.w - 18, cy, t.accent)
+            }
+        }
+        if p.list == List::Processes {
+            let r = p.footer();
+            g.fill(rect(r.x, r.y - 4, r.w, 1), 0, t.edge);
+            if p.focus == FocusPart::Clear {
+                g.border(r, 6, t.accent, t.soft)
+            }
+            g.mid(r, self.l("Снять привязку", "Clear selection"), 14, t.accent);
+        }
+        if p.limit() > 0 {
+            g.fill(p.scroll(), 3, t.dim)
+        }
+        if let Some((item, cy)) = tip {
+            let area = p.detail_area(&self.layout);
+            let mut lines = Vec::new();
+            for mut s in [item.name.as_str(), item.subtitle.as_str()] {
+                while !s.is_empty() {
+                    let cut = fitting_prefix(g, s, 13, false, area.w - 22);
+                    if cut == 0 {
+                        break;
+                    }
+                    lines.push(&s[..cut]);
+                    s = &s[cut..]
+                }
+            }
+            let height = (lines.len() as i32 * 18 + 12).min(area.h);
+            let y = (cy - height / 2).clamp(area.y, area.y + area.h - height);
+            let r = rect(area.x, y, area.w, height);
+            p.last_tip.set(Some(r));
+            g.border(r, 6, t.outline, t.field);
+            for (i, s) in lines.iter().take(((height - 12) / 18) as usize).enumerate() {
+                g.txt(
+                    rect(r.x + 10, y + 6 + i as i32 * 18, r.w - 20, 18),
+                    s,
+                    13,
+                    t.fg,
+                )
+            }
         }
     }
 }

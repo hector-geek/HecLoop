@@ -64,8 +64,8 @@ pub fn tip(c: Control, en: bool) -> &'static str {
             "Enable or disable this row",
         ],
         Key(_) => [
-            "Выберите клавишу или кнопку мыши. В списке можно искать по названию",
-            "Choose a key or mouse button. Type to search",
+            "Поиск по названию и категории. Enter — выбрать, Esc — очистить или закрыть.",
+            "Search by name or category. Enter selects, Esc clears or closes.",
         ],
         Hold(_) => [
             "Удерживает выбранную клавишу вместо повторных нажатий. Интервал не используется.",
