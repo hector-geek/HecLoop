@@ -36,6 +36,15 @@ SECTIONS = [
 ]
 
 
+ASSIGNMENT_SECTIONS = [
+    ("What's New", "Что нового"),
+    ("Key Assignments", "Назначение клавиш"),
+    ("Mouse Wheel Activation", "Активация колесом мыши"),
+    ("Profile Compatibility", "Совместимость профилей"),
+    ("Reliability Improvements", "Улучшения стабильности"),
+]
+
+
 def render_notes(groups, categories=CATEGORIES):
     """Omit a category only if both languages are empty."""
     blocks = []
@@ -63,6 +72,8 @@ def check_notes(notes, version, tag):
     if tuple(map(int, version.split("."))) < (3, 2, 2):
         body = body.replace("### 🐛 Исправления\n", "### 🐛 Исправления ошибок\n")
     categories = SECTIONS if tuple(map(int, version.split("."))) >= (3, 2, 4) else CATEGORIES
+    if version == "3.2.5":
+        categories = ASSIGNMENT_SECTIONS
     groups = [([], []) for _ in categories]
     lang = section = -1
     for line in body.splitlines():
@@ -88,6 +99,8 @@ def check_notes(notes, version, tag):
             raise ValueError("expected release heading or list item")
     if lang != 1 or section < 0 or not groups[section][lang]:
         raise ValueError("missing language or empty section")
+    if version == "3.2.5" and any(not en or not ru for en, ru in groups):
+        raise ValueError("missing assignment release section")
     if render_notes(groups, categories).strip() != body.strip():
         raise ValueError("missing translation, empty section or incorrect Markdown spacing")
 

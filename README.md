@@ -1,6 +1,6 @@
 <img src="assets/HecLoop.png" width="84" alt="HecLoop">
 
-# HecLoop 3.2.4
+# HecLoop 3.2.5
 
 [English](README.md) | [Русский](README.ru.md)
 
@@ -19,6 +19,14 @@ Lightweight, open-source keyboard and mouse automation for Windows. HecLoop is w
 - Expand **Why isn’t input working?** in Help to see what to check first. The advice follows your current profile, activation key and target window.
 
 Synthetic input is subject to Windows `SendInput` restrictions. Windows can block input sent to an elevated application. Follow the rules of the software where you use the clicker.
+
+## Actions and activation
+
+Choose from **97 actions** for the ten rows and **37 activation options** for starting and stopping. Middle mouse (MButton) is the default. You can also choose Wheel up, Wheel down, F1–F11, Insert, Delete, Home, End, Page Up, Page Down, Numpad 0–9, the five keypad operators (including decimal), Pause or Scroll Lock. Pause and Scroll Lock are activation only. F12 is an action only.
+
+- Scroll one step in the selected direction outside HecLoop to start. After a pause of at least 200 ms, scroll again to stop. A continuous scroll toggles once. The active app can still scroll.
+- An enabled action cannot use the activation key. Opposite wheel directions are distinct. Wheel actions cannot be held.
+- Older profiles retain saved assignments, including side buttons (G4/G5), F13–F24 and other retired keys. Replace an unsupported activation before starting. Replace an unsupported action or switch its row off. See [device and profile limitations](docs/LIMITATIONS.md).
 
 ## Download and run
 

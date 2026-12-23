@@ -82,3 +82,11 @@ TKC3 and TKP3 version 2 insert one mode byte before each TKP1 record. Values 0 t
 Keyboard holds add a 200 ms upper bound to the next scheduler deadline. Focus events still wake the worker immediately. Three consecutive failed sends produce **Input blocked**. Failed releases are retried before another hold. The UI debounces snapshot writes and retries transient failures after 0.5, 1, 2 and 5 seconds. It compares the stored snapshot with its original before writing. An ambiguous client is reconsidered after a short delay using PID and creation time.
 
 The first allowed update check precedes the periodic timer. A 304 requires a cached validator. A changed response rechecks the signed manifest before reusing a package. A single cancellable guard combines process handles, window events and a half-second name snapshot during the 30-second quiet period. The main and tray theme controls use the same segment renderer as the language selector.
+
+## Assignments and activation
+
+`keys.rs` separates the 119 action IDs and 109 activation IDs from 3.2.4 from the ordered pickers (97 actions and 37 activation options). Activation IDs 66 and 68 still mean Scroll Lock and Pause. Middle mouse remains 106. Wheel up and down append IDs 109 and 110. Conflicts compare typed keyboard, mouse button and directional wheel sources. Display order and localized labels never define stored IDs.
+
+Raw Input provides signed vertical wheel deltas. The first 120 units in the selected direction toggle immediately. Reversing direction discards a partial step. A gap of at least 200 ms between message timestamps starts a new gesture. HecLoop ignores its own tagged packets and suppresses activation for gestures over its UI. No wheel timer is required. Profile changes and power transitions reset the input state.
+
+The registry snapshot uses format 3 when any profile has wheel activation. This lets 3.2.4 detect newer data before attempting recovery from an older snapshot. Other assignments retain format 2. Single-profile exports retain the existing `.tkc` layout. The reader distinguishes retired IDs from invalid data. An unsupported activation or enabled action prevents starting. A disabled legacy row can remain unchanged.

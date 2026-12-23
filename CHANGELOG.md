@@ -4,6 +4,12 @@
 
 ## English
 
+### 3.2.5
+
+- Choose from 97 actions and 37 activation options, including Pause and Scroll Lock for activation only.
+- Start or stop with one wheel gesture. Search for mouse assignments by their English, Russian or technical names.
+- Keep legacy profile IDs and identify conflicting or unsupported assignments before starting. See the [release notes](docs/releases/3.2.5.md).
+
 ### 3.2.4
 
 - Choose a theme in the title bar or tray. The process list refreshes on open. New blank profiles require a target and actions.
@@ -61,6 +67,12 @@
 - Rebuilt the interface with Win32, Direct2D, and DirectWrite.
 
 ## Русский
+
+### 3.2.5
+
+- Доступны 97 действий и 37 вариантов активации. Pause и Scroll Lock оставлены только для активации.
+- Запуск и остановка работают по одному жесту колеса. Назначения мыши можно найти по русским, английским и техническим названиям.
+- Старые идентификаторы профилей сохраняются. Перед запуском проверяются конфликты и неподдерживаемые назначения. Подробнее в [описании выпуска](docs/releases/3.2.5.md#русский).
 
 ### 3.2.4
 

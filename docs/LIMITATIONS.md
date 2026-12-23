@@ -14,3 +14,9 @@
 See the [build guide](BUILD.md) and [architecture](ARCHITECTURE.md) for supported targets and implementation details.
 
 A very short windowless process can run between snapshots. Renamed clients can require an additional metadata check. An inconclusive result delays installation. Windows may deny replacement or recovery if another program locks the EXE. See [recovery](UPDATES.md).
+
+## Input devices and older versions
+
+- Num Lock, keyboard layout, remapping software and remote sessions can change the codes Windows delivers. HecLoop uses the extended key flag to distinguish dedicated navigation keys from the numeric keypad. Test both Num Lock states on your device.
+- Wheel activation needs vertical Raw Input. Some touchpads only send scrolling messages. Free-spinning wheels, partial steps and driver acceleration can change how many gestures reach HecLoop. A gap of 200 ms starts a new gesture. The target can receive the same scroll.
+- Version 3.2.4 cannot read wheel activation. Before returning to it, choose a compatible activation such as Middle mouse in **every** affected profile, resolve conflicts and save with 3.2.5. Export any profiles you need after replacing those assignments.

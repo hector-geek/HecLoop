@@ -26,6 +26,19 @@ class Notes(unittest.TestCase):
         for notes in (root / "docs/releases").glob("*.md"):
             check_notes(notes, notes.stem, "v" + notes.stem)
 
+    def test_assignment_notes_need_all_five_pairs(self):
+        file = self.file.with_name("3.2.5.md")
+        notes = (Path(__file__).resolve().parents[1] / "docs/releases" / file.name).read_text(encoding="utf-8")
+        for block in notes.split("## Русский"):
+            for term in ("97", "37", "Pause", "Scroll Lock"):
+                self.assertIn(term, block)
+        for start, end in [("Key Assignments", "Mouse Wheel Activation"),
+                           ("Назначение клавиш", "Активация колесом мыши")]:
+            notes = notes[:notes.index("### " + start)] + notes[notes.index("### " + end):]
+        file.write_text(notes, encoding="utf-8")
+        with self.assertRaises(ValueError):
+            check_notes(file, "3.2.5", "v3.2.5")
+
     def test_omit_empty_pairs(self):
         self.assertNotIn("Improvements", self.body)
         self.assertNotIn("Улучшения", self.body)
