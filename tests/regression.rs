@@ -181,6 +181,29 @@ fn run_pause_repeat() {
 fn dpi_layout() {
     use hecloop::layout::*;
     for dpi in [96, 120, 144, 168, 192] {
+        for (w, h) in [
+            (1280, 720),
+            (1366, 768),
+            (1920, 1080),
+            (1920, 1200),
+            (2560, 1440),
+            (2560, 1600),
+            (3840, 2160),
+            (644, 455),
+            (1080, 754),
+        ] {
+            let l = Layout::new(w, h, dpi as u32);
+            let mut seen = Vec::new();
+            for (c, d) in &l.items {
+                let r = d.scaled(l.scale);
+                assert!(
+                    r.x >= 0 && r.y >= 0 && r.x + r.w <= w + 1 && r.y + r.h <= h + 1,
+                    "{c:?}"
+                );
+                assert!(seen.iter().all(|other| !r.overlaps(*other)), "{c:?}");
+                seen.push(r);
+            }
+        }
         for w in (644..=1744).step_by(50) {
             for h in (455..=1055).step_by(50) {
                 let l = Layout::new(w * dpi / 96, h * dpi / 96, dpi as u32);

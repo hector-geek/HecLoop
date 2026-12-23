@@ -164,7 +164,21 @@ pub fn request(
                     return Err(Error::RetryAfter(delay.max(1)));
                 }
                 if code != 503 {
-                    return Err(Error::RetryAfter(60));
+                    let mut seconds = 60;
+                    size = size_of_val(&value) as u32;
+                    if WinHttpQueryHeaders(
+                        req.0,
+                        WINHTTP_QUERY_CUSTOM,
+                        wide("X-RateLimit-Reset").as_ptr(),
+                        value.as_mut_ptr().cast(),
+                        &mut size,
+                        null_mut(),
+                    ) != 0
+                        && let Ok(reset) = text(&value).trim().parse::<u64>()
+                    {
+                        seconds = seconds.max(reset.saturating_sub(super::updates::now()));
+                    }
+                    return Err(Error::RetryAfter(seconds));
                 }
             }
             if code == 304 && header.is_some() {

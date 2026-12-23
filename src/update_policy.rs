@@ -33,6 +33,15 @@ pub fn valid_tag(tag: &str) -> bool {
             .all(|c| c.is_ascii_graphic() && c != b'"')
 }
 impl Schedule {
+    // On a backwards wall-clock jump keep the full cooldown, without
+    // postponing retries indefinitely until an erroneous date catches up.
+    pub fn rebase(&mut self, now: u64) -> bool {
+        if self.failed_at <= now {
+            return false;
+        }
+        self.failed_at = now;
+        true
+    }
     pub fn startup_delay(&self, enabled: bool, now: u64) -> Option<u64> {
         if self.failures != 0 {
             self.delay(enabled, now)
@@ -220,6 +229,8 @@ mod tests {
             Some(89700)
         );
         assert!(s.startup_delay(true, t - 2).unwrap() >= 90000);
+        assert!(s.rebase(100));
+        assert_eq!(s.startup_delay(true, 101), Some(89999));
     }
     #[test]
     fn backoff_keeps_last_success_and_recovers() {

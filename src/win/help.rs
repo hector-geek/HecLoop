@@ -714,12 +714,12 @@ impl App {
             (
                 l("Профили", "Profiles"),
                 l(
-                    "Автосохранение для каждой игры и персонажа.",
-                    "Profiles save changes automatically for each game",
+                    "Новый профиль пуст. Выберите цель и действия.",
+                    "New profiles need a target and enabled actions.",
                 ),
                 l(
                     "В меню «…» — создание, копирование, импорт,",
-                    "or character. Use the … menu to create, duplicate,",
+                    "Use the … menu to create, duplicate,",
                 ),
                 l(
                     "экспорт и переименование профилей.",
@@ -976,7 +976,10 @@ impl App {
         );
         g.txt(
             at(628, 464, 248, 22),
-            l("Проверка каждые 30 минут", "Check every 30 minutes"),
+            l(
+                "При запуске и каждые 30 минут",
+                "At startup and every 30 minutes",
+            ),
             13,
             t.dim,
         );

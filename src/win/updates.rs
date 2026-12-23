@@ -71,6 +71,16 @@ impl Drop for Job {
     }
 }
 
+fn resolve(
+    response: http::Response,
+    cache: &Schedule,
+) -> Result<(Option<String>, Option<Version>)> {
+    match response {
+        http::Response::Unchanged if cache.etag.is_some() => Ok((cache.etag.clone(), cache.offer)),
+        http::Response::Unchanged => Err(Error::Invalid),
+        http::Response::Body(body, tag) => Ok((tag, latest(&body)?)),
+    }
+}
 fn fetch(
     auto: bool,
     requested: Option<Version>,
@@ -85,11 +95,10 @@ fn fetch(
             Ok(())
         }
     };
-    let (tag, offer, unchanged) =
-        match http::request(LATEST, MAX_API, cache.etag.as_deref(), check)? {
-            http::Response::Unchanged => (cache.etag.clone(), cache.offer, true),
-            http::Response::Body(body, tag) => (tag, latest(&body)?, false),
-        };
+    check(0)?;
+    let response = http::request(LATEST, MAX_API, cache.etag.as_deref(), check)?;
+    let unchanged = matches!(response, http::Response::Unchanged);
+    let (tag, offer) = resolve(response, cache)?;
     check(0)?;
     notify(Message::Checked(tag, offer));
     let staged = install::staged()?;
@@ -445,6 +454,9 @@ impl App {
         if persisted.success > self.updates.schedule.success {
             self.updates.schedule = persisted
         }
+        if self.updates.schedule.rebase(now()) {
+            self.record_schedule();
+        }
         if self.updates.schedule.delay(true, now()) == Some(0) {
             self.start_check(true, None);
         } else {
@@ -469,6 +481,9 @@ impl App {
     }
     pub fn update_boot(&mut self, boot: install::Boot, first: bool) {
         self.updates.schedule = self.store.schedule();
+        if self.updates.schedule.rebase(now()) {
+            self.record_schedule();
+        }
         match boot {
             install::Boot::Normal => {
                 self.initial_check(first);
@@ -597,9 +612,6 @@ impl App {
         self.updates.state = Pending;
         self.updates.deferred = None;
         self.updates.manual = true;
-        if let Some(w) = self.updates.watch.as_mut() {
-            w.manual = true;
-        }
         self.consider_install();
         self.update_ui();
     }
@@ -890,4 +902,27 @@ fn cancellation_and_renamed_binary() {
         assert!(u.note(en, false).contains(EXE));
     }
     assert_eq!(u.label(true), "Check for updates");
+}
+
+#[test]
+fn validation_reuses_only_a_tagged_response_and_withdrawal_clears_the_offer() {
+    let mut cache = Schedule::default();
+    assert!(resolve(http::Response::Unchanged, &cache).is_err());
+    let v = version("10.0.0").unwrap();
+    cache.checked(100, Some("\"valid\"".into()), Some(v));
+    assert_eq!(
+        resolve(http::Response::Unchanged, &cache),
+        Ok((cache.etag.clone(), Some(v)))
+    );
+    let retired =
+        br#"{"draft":false,"prerelease":false,"published_at":"2026","tag_name":"v3.2.3"}"#;
+    assert_eq!(
+        resolve(http::Response::Body(retired.to_vec(), None), &cache),
+        Ok((None, None))
+    );
+    let cancelled = AtomicBool::new(true);
+    assert!(matches!(
+        fetch(true, None, &cache, &cancelled, |_| panic!()),
+        Err(Error::Cancelled)
+    ));
 }
