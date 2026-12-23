@@ -21,6 +21,11 @@ class Notes(unittest.TestCase):
         self.file.write_text(body, encoding="utf-8")
         check_notes(self.file, "3.1.0", tag)
 
+    def test_current_and_historical_notes(self):
+        root = Path(__file__).resolve().parents[1]
+        for notes in (root / "docs/releases").glob("*.md"):
+            check_notes(notes, notes.stem, "v" + notes.stem)
+
     def test_omit_empty_pairs(self):
         self.assertNotIn("Improvements", self.body)
         self.assertNotIn("Улучшения", self.body)

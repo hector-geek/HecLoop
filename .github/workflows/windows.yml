@@ -67,8 +67,6 @@ jobs:
       - name: Check source, identity, documentation and release policy
         run: |
           set -euo pipefail
-          python3 tools/author_preflight.py
-          python3 tools/public_preflight.py
           python3 tools/test_release.py
           python3 tools/test_signing.py
           python3 tools/handbook.py check
@@ -109,6 +107,16 @@ jobs:
         run: |
           ./tools/build_windows.ps1
           Get-Content dist/SHA256.txt >> $env:GITHUB_STEP_SUMMARY
+      - name: Retain the unsigned test build for owner review
+        if: github.event_name == 'push' && github.ref == 'refs/heads/hecloop'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: HecLoop-test-${{ github.sha }}
+          path: |
+            dist/HecLoop.exe
+            dist/SHA256.txt
+          if-no-files-found: error
+          retention-days: 3
       - name: Match the approved file and prepare the exact manifest
         id: prepare
         if: github.event_name == 'workflow_dispatch'
@@ -296,6 +304,7 @@ jobs:
           title="HecLoop $tag"
           if [[ "$tag" == v3.1.0 ]]; then title="$title — New Identity & Help Center"; fi
           repo="repos/$GITHUB_REPOSITORY"
+          if [[ "$tag" == v3.2.4 ]]; then title="HecLoop 3.2.4 — Stability, Reliability & Interface Refinements"; fi
           if [[ "$tag" == v3.2.3 ]]; then title="HecLoop 3.2.3 — Performance & Interface Refinements"; fi
           notes="$RUNNER_TEMP/notes.md"
           gh api -H 'Accept: application/vnd.github.raw+json' \

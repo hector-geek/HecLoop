@@ -24,12 +24,24 @@ CATEGORIES = [
 ]
 
 
-def render_notes(groups):
+SECTIONS = [
+    ("What's New", "Что нового"),
+    ("Interface", "Интерфейс"),
+    ("Performance", "Производительность"),
+    ("Reliability", "Стабильность"),
+    ("Updates", "Обновления"),
+    ("Bug Fixes", "Исправления"),
+    ("Compatibility", "Совместимость"),
+    ("Known Limitations", "Известные ограничения"),
+]
+
+
+def render_notes(groups, categories=CATEGORIES):
     """Omit a category only if both languages are empty."""
     blocks = []
     for lang, title in enumerate(("English", "Русский")):
         lines = ["## " + title]
-        for pair, headings in zip(groups, CATEGORIES, strict=True):
+        for pair, headings in zip(groups, categories, strict=True):
             if len(pair) != 2 or len(pair[0]) != len(pair[1]):
                 raise ValueError("missing translation")
             if pair[lang]:
@@ -50,7 +62,8 @@ def check_notes(notes, version, tag):
     body = notes.read_text(encoding="utf-8")
     if tuple(map(int, version.split("."))) < (3, 2, 2):
         body = body.replace("### 🐛 Исправления\n", "### 🐛 Исправления ошибок\n")
-    groups = [([], []) for _ in CATEGORIES]
+    categories = SECTIONS if tuple(map(int, version.split("."))) >= (3, 2, 4) else CATEGORIES
+    groups = [([], []) for _ in categories]
     lang = section = -1
     for line in body.splitlines():
         if not line.strip():
@@ -61,7 +74,7 @@ def check_notes(notes, version, tag):
             lang += 1
             section = -1
         elif line.startswith("### ") and lang >= 0:
-            i = [h[lang] for h in CATEGORIES].index(line[4:])
+            i = [h[lang] for h in categories].index(line[4:])
             if i <= section or (section >= 0 and not groups[section][lang]):
                 raise ValueError("empty or misplaced category")
             section = i
@@ -75,7 +88,7 @@ def check_notes(notes, version, tag):
             raise ValueError("expected release heading or list item")
     if lang != 1 or section < 0 or not groups[section][lang]:
         raise ValueError("missing language or empty section")
-    if render_notes(groups).strip() != body.strip():
+    if render_notes(groups, categories).strip() != body.strip():
         raise ValueError("missing translation, empty section or incorrect Markdown spacing")
 
 
