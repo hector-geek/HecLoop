@@ -28,3 +28,5 @@ The Ed25519 signature in `update.json.sig` covers the exact bytes of `update.jso
 Stable releases use tags of the form `vMAJOR.MINOR.PATCH`. A push or tag alone cannot publish a release. The owner reviews the Windows build, commit and checksum. A mismatch stops publication. Signing and publishing run separately. Release notes are available in English and Russian.
 
 [Build and test](BUILD.md) · [Updates](UPDATES.md) · [Security](../SECURITY.md)
+
+From 3.2.4, write release notes in `docs/releases/X.Y.Z.md`, English first, then Russian. Follow the [3.2.4 sections](releases/3.2.4.md) in order and pair each bullet with its translation. The unsigned owner test artifact contains only HecLoop.exe and SHA256.txt. Signing requires an exact match with the approved build and a separate production review.

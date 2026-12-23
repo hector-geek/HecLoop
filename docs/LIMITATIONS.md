@@ -12,3 +12,5 @@
 - The EXE has no Windows Authenticode signature. Ed25519 authenticates the update manifest.
 
 See the [build guide](BUILD.md) and [architecture](ARCHITECTURE.md) for supported targets and implementation details.
+
+A very short windowless process can run between snapshots. Renamed clients can require an additional metadata check. An inconclusive result delays installation. Windows may deny replacement or recovery if another program locks the EXE. See [recovery](UPDATES.md).

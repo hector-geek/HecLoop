@@ -4,6 +4,13 @@
 
 ## English
 
+### 3.2.4
+
+- Choose a theme in the title bar or tray. The process list refreshes on open. New blank profiles require a target and actions.
+- Preserved unfinished profile edits in the tray, window selection across deletion and visible keyboard selection after scrolling.
+- Added hold safety checks, input failure states and bounded registry retries.
+- Check on startup, respect retry delays and defer a pending update without losing the package. See the [release notes](docs/releases/3.2.4.md).
+
 ### 3.2.3
 
 - Reorganized Help around setup and target modes. Troubleshooting now suggests an action for the current profile, shortcut and window state.
@@ -54,6 +61,13 @@
 - Rebuilt the interface with Win32, Direct2D, and DirectWrite.
 
 ## Русский
+
+### 3.2.4
+
+- Тема выбирается в заголовке и трее. Список процессов обновляется при открытии. В пустом профиле нужно выбрать цель и действия.
+- Сохраняются правка профиля при сворачивании, привязка оставшегося профиля при удалении и видимое выделение после прокрутки.
+- Добавлены резервная проверка удержания, состояния ошибок ввода и ограниченные повторы записи в реестр.
+- Проверка при запуске учитывает паузы после сбоев. Установку можно отложить без потери пакета. Подробнее в [описании выпуска](docs/releases/3.2.4.md#русский).
 
 ### 3.2.3
 

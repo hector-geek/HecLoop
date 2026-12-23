@@ -26,3 +26,7 @@ python3 tools/cross_build.py /usr/x86_64-w64-mingw32/lib --runner /usr/lib/wine/
 Use an isolated graphical Wine prefix. Without `--runner` the script only builds and packages. Native and cross-build toolchains can produce different bytes. Test each new SHA-256 separately. See [release verification](RELEASES.md).
 
 Refresh the [Rust dependency notices](../assets/LICENSE-Rust.md) when updating Cargo.lock. The build embeds the notices in the EXE.
+
+## Build checks
+
+The Windows workflow runs on branch pushes, pull requests and manual dispatch. There is no scheduled run. Gitleaks and cargo-audit 0.23.0 check Git history and Cargo.lock against the RustSec database in the build. To repeat the dependency check locally, run `cargo audit` with an up-to-date database. The [Windows replacement tests](../src/win/install/tests.rs) use a temporary directory, a separate registry key and short-lived child processes. No test key is trusted by the application.

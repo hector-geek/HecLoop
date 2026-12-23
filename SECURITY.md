@@ -17,3 +17,5 @@ The updater verifies the Ed25519 signature of the manifest and checks the downlo
 ## Local data
 
 HecLoop stores settings and profiles in the current user's Windows registry. Exported profiles can contain process names and key assignments. Update checks contact GitHub. Automatic updates are off by default. See [updates and migration](docs/UPDATES.md).
+
+Dependency policy is alert-only. Enable the dependency graph and Dependabot alerts in repository settings. Keep automated security fixes, version update pull requests and auto-merge disabled. Build-time RustSec and Gitleaks checks run independently of the application's opt-in update timer.

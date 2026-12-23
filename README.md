@@ -1,6 +1,6 @@
 <img src="assets/HecLoop.png" width="84" alt="HecLoop">
 
-# HecLoop 3.2.3
+# HecLoop 3.2.4
 
 [English](README.md) | [Русский](README.ru.md)
 
@@ -26,7 +26,9 @@ Download [`HecLoop.exe`](https://github.com/hector-geek/HecLoop/releases/latest/
 
 For a first test, open an empty Notepad document and select its window in **Window / process**. Enable one row, choose an action and interval, then press **Start**. Focus the target window to send input. Use the activation key or **Stop** to stop.
 
-On a clean install, **General** and new blank profiles start with **Work everywhere** selected. Automation stays stopped until you start it. Each profile remembers one mode across restarts. Changing the name has no effect on targeting.
+On a clean install, **General** and new blank profiles have no target and all ten rows are off. Select a mode or a window before starting. The window list refreshes in the background every time you open it. Existing profiles and duplicates keep their mode.
+
+Use the sun or moon beside **RU | EN** to choose a theme in the main window or tray. Minimize while editing a profile to continue later in the same session. Esc cancels the edit.
 
 - **Work everywhere** sends input to the active application. Check the destination before starting.
 - **Auto-detect Path of Exile** and **Auto-detect Diablo** wait for a matching game window in the foreground. Launchers do not count. Right-click the tray icon to see the profile, target, activation key and status.
@@ -83,8 +85,8 @@ The script builds and verifies `dist/HecLoop.exe` and `dist/SHA256.txt` locally.
 - [Security](SECURITY.md) · [Безопасность](SECURITY.ru.md)
 - [MIT License](LICENSE)
 
-Select **? → Check for updates** at any time. Automatic updates are off by default. When enabled, HecLoop checks every 30 minutes and downloads in the background. A dot on Help marks a verified package. Choose **Install and restart** to install it manually. If automation is armed, you must confirm before HecLoop stops it.
+Select **? → Check for updates** at any time. Automatic updates are off by default. When enabled, HecLoop checks immediately at startup and every 30 minutes thereafter. It downloads in the background and respects retry delays. Cancel pending installation to defer this version until a restart or a manual command. A dot on Help marks a verified package. Choose **Install and restart** to install it manually. If automation is armed, you must confirm before HecLoop stops it.
 
-For Diablo, Path of Exile and manual targets, installation requires stopped automation and 30 seconds without a matching process. Alt+Tab and minimizing a window do not end a session. In **Work everywhere**, automatic installation waits for the next launch.
+For Diablo, Path of Exile and manual targets, installation requires stopped automation and 30 seconds without a matching process. Alt+Tab and minimizing a window do not end a session. In **Work everywhere** or without a target, automatic installation waits for the next launch.
 
 Stable publication requires Windows checks and owner approval of the version, commit and EXE hash. HecLoop verifies the signed manifest (Ed25519) and the EXE (SHA-256) again before replacement. See [updates and recovery](docs/UPDATES.md).
