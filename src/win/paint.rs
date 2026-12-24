@@ -366,10 +366,14 @@ impl App {
         {
             let alpha =
                 Reflow::deleted_alpha(now.saturating_duration_since(flow.start).as_millis() as u32);
-            if alpha > 0. {
+            let old = &flow.from;
+            let d = old.at(Key(i));
+            if alpha > 0.
+                && d.y >= a.y + 80
+                && d.y + d.h <= a.y + a.h
+                && !(0..l.count).any(|row| l.at(Key(row)).overlaps(d))
+            {
                 g.wash.set((t.card, 1. - alpha));
-                let old = &flow.from;
-                let d = old.at(Key(i));
                 g.border(d, 8, t.outline, t.field);
                 g.txt(
                     rect(d.x + 13, d.y, d.w - 30, d.h),

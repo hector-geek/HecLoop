@@ -298,20 +298,29 @@ impl Reflow {
             frame.clone_from(b);
             return;
         }
-        let cards = cubic(ms, 260);
-        let settings = cubic(ms, 280);
+        let changing = (a.split - b.split).abs() > 0.001;
+        // Fade the old column in place. Move switches across other rows
+        // only while hidden, then reveal them at their final positions.
+        let delay = if changing { 36 } else { 0 };
+        let travel = ms.saturating_sub(delay);
+        let cards = cubic(travel, 260 - delay);
+        let settings = cubic(travel, 280 - delay);
+        let switches = if changing {
+            cubic(travel, 138)
+        } else {
+            settings
+        };
         frame.left = mix(a.left, b.left, cards);
         frame.right = mix(a.right, b.right, cards);
         frame.process_card = mix(a.process_card, b.process_card, cards);
         frame.settings = mix(a.settings, b.settings, settings);
-        frame.groups = std::array::from_fn(|i| mix(a.groups[i], b.groups[i], settings));
+        frame.groups = std::array::from_fn(|i| mix(a.groups[i], b.groups[i], switches));
         frame.split = a.split + (b.split - a.split) * cards;
-        let changing = (a.split - b.split).abs() > 0.001;
         frame.content = if changing {
-            if ms < 50 {
-                a.content * (1. - cubic(ms, 50))
+            if ms < delay {
+                a.content * (1. - cubic(ms, delay))
             } else {
-                cubic(ms.saturating_sub(172), 108)
+                cubic(ms.saturating_sub(174), 106)
             }
         } else {
             a.content + (1. - a.content) * cards
@@ -328,17 +337,19 @@ impl Reflow {
                         Interval(_) => Interval(old),
                         _ => Remove(old),
                     };
-                    *r = mix(a.at(origin), *goal, cubic(ms, 220));
+                    *r = mix(a.at(origin), *goal, cubic(travel, 220 - delay));
                     frame.opacity[i] = a.opacity[old] + (1. - a.opacity[old]) * cubic(ms, 180);
                 } else {
-                    let enter = cubic(ms, 180);
+                    let enter = cubic(travel, 180 - delay);
+                    let previous = a.at(On(a.count - 1));
+                    let position = previous.y + 36 * (i + 1 - a.count) as i32 + 7;
                     *r = mix(
                         Rect {
-                            y: goal.y + 7,
+                            y: position,
                             ..*goal
                         },
                         *goal,
-                        enter,
+                        cubic(travel, 220 - delay),
                     );
                     frame.opacity[i] = enter;
                 }
@@ -353,7 +364,7 @@ impl Reflow {
                     a.at(c),
                     *goal,
                     if matches!(c, Setting(_)) {
-                        settings
+                        switches
                     } else {
                         cards
                     },

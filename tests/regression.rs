@@ -1388,6 +1388,13 @@ fn adaptive_controls_and_interruptible_reflow() {
             for elapsed in (0..=280).step_by(7) {
                 flow.sample(&mut frame, elapsed);
                 assert_eq!(frame.count, m);
+                if frame.content > 0. && (n <= 5) != (m <= 5) {
+                    for index in 0..SETTING_COUNT {
+                        let control = frame.at(Setting(index));
+                        assert!(frame.groups.iter().all(|r| !r.overlaps(control)));
+                        assert!((0..index).all(|j| !frame.at(Setting(j)).overlaps(control)));
+                    }
+                }
                 for i in 0..m {
                     let d = frame.at(Key(i));
                     if frame.interactive(Key(i)) {

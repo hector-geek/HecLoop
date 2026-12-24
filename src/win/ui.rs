@@ -376,7 +376,6 @@ impl App {
         }
     }
     pub fn tick_motion(&mut self) {
-        let mut motion = std::mem::take(&mut self.motion);
         let now = std::time::Instant::now();
         let mut rows = 0u16;
         let mut help = false;
@@ -394,6 +393,8 @@ impl App {
             full = true;
         }
         let mut details = false;
+        // Sample the layout before borrowing the fade list. Taking Motion resets enabled.
+        let mut motion = std::mem::take(&mut self.motion);
         motion.tick(now, |part| {
             if let Some(c) = part.control() {
                 if let Some(i) = row(c) {
