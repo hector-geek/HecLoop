@@ -123,7 +123,8 @@ def main() -> None:
     check()
     if "--external" in sys.argv:
         import external_links
-        external_links.check(p.read_text(encoding="utf8") for p in documents())
+        external_links.check({p.relative_to(ROOT).as_posix(): p.read_text(encoding="utf8")
+                              for p in [*documents(), *(ROOT / "assets").glob("*.md")]}, published=True)
 
 
 if __name__ == "__main__":

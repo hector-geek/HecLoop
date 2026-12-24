@@ -1,7 +1,13 @@
 """Release notes must remain bilingual and usable verbatim on GitHub."""
 from pathlib import Path
 import os
-from unittest.mock import patch
+from unittest.mock import patch, call
+from contextlib import redirect_stdout
+import io
+import json
+import socket
+import external_links as links
+import handbook
 import tempfile
 import unittest
 import hashlib
@@ -56,6 +62,8 @@ class Notes(unittest.TestCase):
                 self.assertIn("500–" + unit, body)
                 self.assertIn("1–" + unit, body)
 
+    @patch("external_links.time.sleep", lambda _: None)
+    @patch.dict(os.environ, GITHUB_STEP_SUMMARY="")
     @patch("external_links.socket.getaddrinfo", return_value=[(0,0,0,0,("8.8.8.8",443))])
     @patch("external_links.request")
     def test_network_checks(self, request, dns):
@@ -160,6 +168,153 @@ class Notes(unittest.TestCase):
     def test_wrong_order(self):
         with self.assertRaises(ValueError):
             self.validate(self.body.replace("✨ New Features", "📝 Important Notes"))
+
+
+class ExternalLinks(unittest.TestCase):
+    transport = staticmethod(links.request)
+    latest = links.REPO + '/releases/latest'
+    asset = latest + '/download/HecLoop.exe'
+
+    def setUp(self):
+        # No DNS, network, sleeping, real credentials or runner annotations.
+        self.dns = self.enterContext(patch('external_links.socket.getaddrinfo',
+                                          return_value=[(0, 0, 0, 0, ('8.8.8.8', 443))]))
+        self.http = self.enterContext(patch('external_links.request', return_value=(200, {}, b'')))
+        self.sleep = self.enterContext(patch('external_links.time.sleep'))
+        self.output = self.enterContext(redirect_stdout(io.StringIO()))
+        self.enterContext(patch.dict(os.environ, GITHUB_STEP_SUMMARY='', GH_TOKEN=''))
+
+    def test_real_documents(self):
+        docs = {p.name: p.read_text(encoding='utf8') for p in handbook.documents()}
+        urls = links.check(docs)
+        self.assertTrue({self.latest, self.asset, links.REPO + '/releases',
+                         links.REPO + '/security', 'https://github.com/hector-geek'} <= urls.keys())
+        self.assertEqual(self.http.call_count, len(urls))
+        self.assertTrue(all(c.args[1] == 'HEAD' for c in self.http.call_args_list))
+
+    def test_permanent_errors_and_multiple_sources(self):
+        for code in (404, 410):
+            self.http.reset_mock()
+            self.http.return_value = code, {}, b''
+            with self.assertRaises(ValueError):
+                links.check({'README.md': self.asset, 'README.ru.md': '\n' + self.asset})
+            self.assertEqual(self.http.call_count, 1)
+            self.assertIn('README.md:1', self.output.getvalue())
+            self.assertIn('README.ru.md:2', self.output.getvalue())
+            self.assertIn('::error::', self.output.getvalue())
+            self.assertIn(f'HTTP {code}', self.output.getvalue())
+
+    def test_retry_budget_and_recovery(self):
+        self.http.side_effect = [(429, {'Retry-After': '3'}, b''), (503, {}, b''), (200, {}, b'')]
+        self.assertEqual(links.Session().probe(self.latest), links.Result('OK', 2))
+        self.assertEqual(self.sleep.call_args_list, [call(3), call(2)])
+        self.http.side_effect = None
+        self.http.return_value = 429, {'Retry-After': '3600'}, b''
+        self.assertEqual(links.Session().probe(self.latest), links.Result('HTTP 429'))
+        self.assertEqual(self.sleep.call_count, 2)
+        self.http.return_value = 500, {}, b''
+        self.assertEqual(links.Session().probe(self.latest), links.Result('HTTP 500', 2))
+
+    def test_incomplete_run_and_summary(self):
+        with tempfile.TemporaryDirectory() as d:
+            summary = Path(d) / 'summary'
+            with patch.dict(os.environ, GITHUB_STEP_SUMMARY=str(summary)):
+                self.http.side_effect = [socket.gaierror()] * 3 + [TimeoutError()] * 3
+                links.check([self.latest, self.asset])
+            text = summary.read_text(encoding='utf8')
+        for term in ('INCOMPLETE', 'Verified: 0', 'Unconfirmed links: 2', 'DNS unavailable',
+                     'timeout', 'Broken links: 0', 'after 2 retries'):
+            self.assertIn(term, text)
+        self.assertIn('::warning::', self.output.getvalue())
+
+    def test_redirects_and_anchors_share_requests(self):
+        tag = links.REPO + '/releases/tag/v3.4.1'
+        self.http.side_effect = [(302, {'Location': tag}, b''), (200, {}, b'<div id="ok">')]
+        results = links.check([self.latest, tag + '#ok', tag + '#unknown'])
+        self.assertEqual(self.http.call_count, 2)
+        self.assertEqual(results[tag + '#ok'], 'OK')
+        self.assertEqual(results[tag + '#unknown'], 'unconfirmed anchor')
+        host = 'https://release-assets.githubusercontent.com/'
+        self.http.side_effect = [(302, {'Location': host + str(i)}, b'') for i in range(6)]
+        self.assertEqual(links.probe(self.asset), 'too many redirects')
+        self.http.side_effect = [(302, {'Location': host + 'file'}, b''), (302, {'Location': self.asset}, b'')]
+        self.assertEqual(links.probe(self.asset), 'redirect loop')
+
+    def test_unsafe_destinations_and_redaction(self):
+        for dest in ('http://localhost', 'https://169.254.169.254/', 'https://[::1]/',
+                     'https://api.github.com/', 'https://github.com:8443/', 'https://127.0.0.1/'):
+            self.http.return_value = 302, {'Location': dest + '?sig=hidden'}, b''
+            with self.assertRaises(ValueError):
+                links.check([self.asset])
+        with self.assertRaises(ValueError):
+            links.check([self.latest + '?token=hidden', 'https://[invalid'])
+        self.assertNotIn('hidden', self.output.getvalue())
+        self.assertEqual(self.http.call_count, 6)
+
+    def test_live_notes_scanned_even_when_different(self):
+        release = dict(tag_name='v3.2.0', name='old', draft=False, body='See ' + self.asset,
+                       html_url=links.REPO + '/releases/tag/v3.2.0')
+        self.http.side_effect = [(200, {}, json.dumps([release]).encode()), (404, {}, b''), (200, {}, b'')]
+        with self.assertRaises(ValueError):
+            links.check([], published=True)
+        self.assertIn('release text differs', self.output.getvalue())
+        self.assertIn('Release v3.2.0:1', self.output.getvalue())
+        self.assertIn(call(self.asset, 'HEAD'), self.http.call_args_list)
+
+    def test_api_and_missing_asset(self):
+        self.http.return_value = 403, {'X-RateLimit-Remaining': '0'}, b''
+        links.check([], published=True)
+        self.assertIn('API limit', self.output.getvalue())
+        path = links.ROOT / 'docs/releases/3.2.0.md'
+        name, body = check_notes(path, path.stem, 'v3.2.0')
+        release = dict(tag_name='v3.2.0', name=name, draft=False, body=body, assets=[],
+                       html_url=links.REPO + '/releases/tag/v3.2.0')
+        self.http.side_effect = [(200, {}, json.dumps([release]).encode()), (200, {}, b'')]
+        with self.assertRaises(ValueError):
+            links.check([], published=True)
+        self.assertIn('missing official asset', self.output.getvalue())
+
+    def test_credential_scope_and_download_limit(self):
+        with patch.dict(os.environ, GITHUB_ACTIONS='true', GH_TOKEN='example'), \
+                patch('external_links.build_opener') as opener:
+            send = opener.return_value.open
+            response = send.return_value
+            response.status = 200
+            response.headers.get_content_type.return_value = 'application/octet-stream'
+            self.transport(links.API + '1', 'API')
+            self.assertTrue(send.call_args.args[0].has_header('Authorization'))
+            response.read.assert_called_once_with(links.MAX_JSON + 1)
+            response.read.reset_mock()
+            for url in (self.asset, 'https://release-assets.githubusercontent.com/file'):
+                self.transport(url, 'GET')
+                req = send.call_args.args[0]
+                self.assertFalse(req.has_header('Authorization'))
+                self.assertEqual(req.get_header('Range'), 'bytes=0-65535')
+            response.read.assert_not_called()
+            with self.assertRaises(ValueError):
+                self.transport(self.latest, 'API')
+
+    def test_signed_redirect_is_not_reported(self):
+        target = 'https://release-assets.githubusercontent.com/file?sig=hidden'
+        self.http.side_effect = [(302, {'Location': target}, b''), (410, {}, b'')]
+        with self.assertRaises(ValueError):
+            links.check([self.asset])
+        self.assertIn(self.asset, self.output.getvalue())
+        self.assertNotIn('hidden', self.output.getvalue())
+
+    def test_external_workflow_boundaries(self):
+        text = (links.ROOT / '.github/workflows/external-links.yml').read_text(encoding='utf8')
+        self.assertIn('permissions:\n  contents: read\n\n', text)
+        self.assertEqual(text.count('permissions:'), 1)
+        for required in ("cron: '17 12 * * 1'", 'workflow_dispatch:', 'branches: [hecloop]',
+                         'timeout-minutes: 10', 'persist-credentials: false', 'concurrency:',
+                         'run: python tools/handbook.py check --external'):
+            self.assertIn(required, text)
+        self.assertRegex(text, r'uses: actions/checkout@[a-f0-9]{40} ')
+        self.assertEqual(text.count('uses:'), 1)
+        self.assertEqual(text.count('run:'), 1)
+        for forbidden in ('secrets.', 'environment:', 'production', 'write', 'pull_request', 'tags:'):
+            self.assertNotIn(forbidden, text)
 
 
 class UpdateFiles(unittest.TestCase):

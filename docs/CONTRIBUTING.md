@@ -24,7 +24,11 @@ cargo test --locked --test regression
 
 Push to your fork and open a PR against hecloop. The official attribution check may block a PR. Arrange an identity and privacy review with the maintainer before integration.
 
-Optionally run `python tools/handbook.py check --external` to check public GitHub links over HTTPS. Retry temporary network failures later. The default check works offline.
+## External links
+
+**External Links** checks public links and compares published release notes with the Markdown sources every Monday at 12:17 UTC and on relevant changes to `hecloop`. Use **Actions → External Links → Run workflow** or run `python tools/handbook.py check --external` locally. The default check works offline.
+
+Temporary network errors and differences in release text produce warnings. Confirmed broken links fail only this workflow. Windows builds and Stable publication run independently.
 
 ## Repository owner
 
