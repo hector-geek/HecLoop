@@ -181,6 +181,13 @@ impl Hotkey {
         self.registered || self.usage != 0 || self.polling
     }
     pub fn set(&mut self, h: HWND, index: usize) {
+        // Preserve held state and wheel gesture across unrelated profile edits.
+        if self.available()
+            && Catalog::Activation.supports(index)
+            && self.source == Catalog::Activation.source(index)
+        {
+            return;
+        }
         self.clear(h);
         if !Catalog::Activation.supports(index) {
             return;
@@ -461,4 +468,16 @@ mod tests {
             }
         }
     }
+}
+
+#[test]
+fn unchanged_activation_preserves_a_held_button() {
+    let mut key = Hotkey {
+        source: Catalog::Activation.source(MIDDLE),
+        usage: 2,
+        held: true,
+        ..Default::default()
+    };
+    key.set(null_mut(), MIDDLE);
+    assert!(key.held && key.available());
 }

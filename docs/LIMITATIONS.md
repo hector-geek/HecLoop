@@ -2,6 +2,7 @@
 
 [English](LIMITATIONS.md) | [Русский](LIMITATIONS.ru.md)
 
+- Cancellation takes effect between Windows network calls. A call in progress may take several seconds to return. A timed-out export may still finish in the background. Check the destination before retrying.
 - Detection uses executable names and file details. These hints cannot authenticate a program. An unrelated program with the same name may match. Renamed clients without accessible local metadata may be missed. Check the foreground window. Both Path of Exile titles can share one executable name.
 - Timing depends on Windows scheduling and system load. An interval of 1 ms can be configured, but the application cannot guarantee an input event every millisecond.
 - Manual mode keeps the selected instance for this session. After it exits, a client already running alongside it cannot take over. HecLoop can reconnect to a single newly launched instance with the saved name. After restarting HecLoop, reselect the window if the name is ambiguous. Focus may change after validation and before input reaches Windows.

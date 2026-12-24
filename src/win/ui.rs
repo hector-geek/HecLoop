@@ -37,7 +37,7 @@ impl ProfileDialog {
             badge: Badge::for_profile(&p.target, &p.name),
             p,
             action,
-            focus: (action >= 5) as usize,
+            focus: (action == 5) as usize,
             cursor,
             anchor: 0,
             hover: None,
@@ -47,7 +47,7 @@ impl ProfileDialog {
         }
     }
     pub fn deleting(&self) -> bool {
-        self.action >= 5
+        self.action == 5
     }
     pub fn select_all(&mut self) {
         if self.focus == 0 {
@@ -144,7 +144,6 @@ pub struct App {
     pub tray: tray::Tray,
     pub layout: Layout,
     pub reflow: Option<Reflow>,
-    pub removed_at: Option<std::time::Instant>,
     pub canvas: Option<renderer::Canvas>,
     pub focus: Option<Control>,
     pub hover: Option<Control>,
@@ -155,8 +154,8 @@ pub struct App {
     pub startup: bool,
     pub processes: Vec<processes::Process>,
     pub rescan: bool,
-    pub scan: Option<std::sync::mpsc::Receiver<Option<Vec<processes::Process>>>>,
-    pub file_job: Option<std::sync::mpsc::Receiver<files::Transfer>>,
+    pub scan: Option<files::Job<Option<Vec<processes::Process>>>>,
+    pub file_job: Option<files::Job<files::Transfer>>,
     pub confirm_exit: bool,
     pub pins: [processes::Selection; SLOTS],
     pub popup: Option<Popup>,
@@ -231,12 +230,15 @@ impl App {
             Setting(LOW_LOAD_SETTING) => !self.cfg.active().requires_low_load(),
             Add => self.cfg.active().rows.len() < MAX_ACTION_ROWS,
             Subtract | Remove(_) => self.cfg.active().rows.len() > MIN_ACTION_ROWS,
-            On(i) => self.cfg.active().rows[i].assigned(),
-            Interval(i) => !self.cfg.active().rows[i].hold,
-            Hold(i) => {
-                let row = self.cfg.active().rows[i];
-                row.assigned() && (row.hold || !is_wheel(row.key))
-            }
+            On(i) | Interval(i) | Hold(i) => Self::row_available(c, self.cfg.active().rows[i]),
+            _ => true,
+        }
+    }
+    pub(super) fn row_available(control: Control, row: Row) -> bool {
+        match control {
+            On(_) => row.assigned(),
+            Interval(_) => !row.hold,
+            Hold(_) => row.assigned() && (row.hold || !is_wheel(row.key)),
             _ => true,
         }
     }
@@ -287,13 +289,13 @@ impl App {
             }
             return if low {
                 self.l(
-                    "Введите целое число от 500 до 600000 мс. Esc отменяет ввод.",
-                    "Enter a whole number from 500 to 600000 ms. Esc cancels the edit.",
+                    "Введите целое число от 500 до 600 000 мс. Esc отменяет ввод.",
+                    "Enter a whole number from 500 to 600,000 ms. Esc cancels the edit.",
                 )
             } else {
                 self.l(
-                    "Введите целое число от 1 до 600000 мс. Esc отменяет ввод.",
-                    "Enter a whole number from 1 to 600000 ms. Esc cancels the edit.",
+                    "Введите целое число от 1 до 600 000 мс. Esc отменяет ввод.",
+                    "Enter a whole number from 1 to 600,000 ms. Esc cancels the edit.",
                 )
             };
         }
@@ -381,16 +383,25 @@ impl App {
         let mut help = false;
         let mut full = false;
         if let Some(flow) = &self.reflow {
+            // When the other cards don't move, only the action card needs repainting.
+            let local = flow.from.left == flow.to.left
+                && flow.from.settings == flow.to.settings
+                && flow.from.split == flow.to.split
+                && flow.from.content == 1.;
             let elapsed = now
                 .saturating_duration_since(flow.start)
                 .as_millis()
-                .min(280) as u32;
-            if elapsed >= Reflow::DURATION || !self.motion.enabled {
+                .min(u32::MAX as u128) as u32;
+            if elapsed >= flow.duration_ms() || !self.motion.enabled {
                 self.settle_rows()
             } else {
                 flow.sample(&mut self.layout, elapsed)
             }
-            full = true;
+            if local {
+                self.damage(self.layout.left)
+            } else {
+                full = true;
+            }
         }
         let mut details = false;
         // Sample the layout before borrowing the fade list. Taking Motion resets enabled.
@@ -887,22 +898,6 @@ impl App {
         self.tray.repaint();
         self.redraw()
     }
-    fn remove_row(&mut self, i: usize) -> bool {
-        if !self.available(Remove(i)) || self.running {
-            return false;
-        }
-        if !self.apply(Some(i), |cfg| {
-            if cfg.edit().remove(i) {
-                Ok(())
-            } else {
-                Err(Issue::Invalid)
-            }
-        }) {
-            return false;
-        }
-        self.removed_at = Some(std::time::Instant::now());
-        true
-    }
     pub fn click(&mut self, c: Control) {
         self.cancel_tip();
         if !self.available(c) {
@@ -923,22 +918,15 @@ impl App {
                 });
             }
             Subtract | Remove(_) => {
-                if self.removed_at.is_some_and(|t| {
-                    t.elapsed().as_millis() < u128::from(unsafe { GetDoubleClickTime() }.max(280))
-                }) {
-                    return;
-                }
-                let p = self.cfg.active();
-                let i = if let Remove(i) = c {
-                    i
-                } else {
-                    p.rows.len() - 1
+                // The down/up pair already identifies one activation. Never debounce
+                // a subsequent click or defer a configured row to the profile dialog.
+                let i = match c {
+                    Remove(i) => i,
+                    _ => self.cfg.active().rows.len() - 1,
                 };
-                if p.rows[i] != Row::EMPTY {
-                    self.show_dialog(p.clone(), 6 + i)
-                } else {
-                    self.remove_row(i);
-                }
+                self.apply(Some(i), |cfg| {
+                    cfg.edit().remove(i).then_some(()).ok_or(Issue::Invalid)
+                });
             }
             On(i) => {
                 let mut r = self.cfg.active().rows[i];
@@ -1037,10 +1025,20 @@ impl App {
                 }
             }
         }
-        if let Some(rx) = &self.file_job
-            && let Ok(result) = rx.try_recv()
-        {
+        if let Some(rx) = &self.file_job {
+            let result = rx.try_recv();
+            if matches!(result, Err(TryRecvError::Empty)) {
+                return;
+            }
             self.file_job = None;
+            let Ok(result) = result else {
+                self.warning(
+                    "Нет ответа от файловой операции. Проверьте файл.",
+                    "File operation did not respond. Check the file.",
+                );
+                self.redraw();
+                return;
+            };
             match result {
                 Transfer::Import(Some(p)) => self.show_dialog(*p, 3),
                 Transfer::Import(None) => self.warning(
@@ -1058,7 +1056,7 @@ impl App {
             self.rescan = true;
             return;
         }
-        self.scan = files::background(self.h, processes::list);
+        self.scan = files::background(self.h, files::SCAN, processes::list);
         if self.scan.is_none() {
             self.finish_scan(None)
         }
@@ -1243,7 +1241,7 @@ impl App {
             }
             3 | 4 => {
                 if let Some(path) = files::choose(self.h, n == 4) {
-                    self.file_job = files::background(self.h, move || {
+                    self.file_job = files::background(self.h, files::TRANSFER, move || {
                         if n == 3 {
                             files::Transfer::Import(files::import(path).map(Box::new))
                         } else {
@@ -1349,11 +1347,7 @@ impl App {
             let Some(mut dialog) = self.profile_dialog.take() else {
                 return;
             };
-            if dialog.action >= 6 {
-                if !self.remove_row(dialog.action - 6) && !self.running {
-                    self.profile_dialog = Some(dialog)
-                }
-            } else if dialog.deleting() {
+            if dialog.deleting() {
                 if !self.transaction(|c| {
                     c.delete();
                     Ok(())

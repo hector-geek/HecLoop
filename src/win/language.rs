@@ -14,8 +14,8 @@ pub fn setting(i: usize, en: bool) -> &'static str {
 pub fn issue(i: Issue, en: bool) -> &'static str {
     let pair = match i {
         Issue::NoTarget => [
-            "Выберите целевое окно или включите режим автоматизации.",
-            "Select a target window or enable an automation mode.",
+            "Выберите окно или режим работы перед запуском.",
+            "Select a window or target mode before starting.",
         ],
         Issue::Empty => [
             "Включите хотя бы одно действие",

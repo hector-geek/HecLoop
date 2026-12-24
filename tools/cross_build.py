@@ -51,6 +51,8 @@ def main():
               "/nodefaultlib:libvcruntime", "/nodefaultlib:libucrt"]
     flags = ["-Ctarget-feature=+crt-static", f"-Lnative={out}",
              f"--remap-path-prefix={ROOT.parent}=.", f"--remap-path-prefix={Path.home()}=rust"]
+    cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")).resolve()
+    flags.append(f"--remap-path-prefix={cargo_home}=cargo")
     flags.extend(f"-Clink-arg={arg}" for arg in linker)
     os.environ["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
     os.environ["CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER"] = "rust-lld"

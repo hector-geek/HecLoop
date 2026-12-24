@@ -10,11 +10,49 @@ pub enum Transfer {
     Import(Option<Box<Profile>>),
     Export(bool),
 }
+// A job owns a low-frequency completion fallback. Set it before spawning:
+// even a disconnected channel or a saturated message queue must wake the UI.
+pub const SCAN: usize = 20;
+pub const TRANSFER: usize = 21;
+pub const UPDATE_JOB: usize = 22;
+
+pub struct Wake(HWND, usize);
+impl Wake {
+    pub fn new(h: HWND, id: usize) -> Option<Self> {
+        if h.is_null() || unsafe { SetTimer(h, id, 750, None) } == 0 {
+            return None;
+        }
+        Some(Self(h, id))
+    }
+}
+impl Drop for Wake {
+    fn drop(&mut self) {
+        unsafe {
+            KillTimer(self.0, self.1);
+        }
+    }
+}
+pub struct Job<T> {
+    _wake: Wake,
+    rx: std::sync::mpsc::Receiver<T>,
+    started: std::time::Instant,
+}
+impl<T> Job<T> {
+    pub fn try_recv(&self) -> Result<T, std::sync::mpsc::TryRecvError> {
+        use std::sync::mpsc::TryRecvError::*;
+        match self.rx.try_recv() {
+            Err(Empty) if self.started.elapsed().as_secs() >= 120 => Err(Disconnected),
+            result => result,
+        }
+    }
+}
 // The picker stays on its owner thread. Filesystem and shell icon work do not.
 pub fn background<T: Send + 'static>(
     h: HWND,
+    id: usize,
     work: impl FnOnce() -> T + Send + 'static,
-) -> Option<std::sync::mpsc::Receiver<T>> {
+) -> Option<Job<T>> {
+    let wake = Wake::new(h, id)?;
     let (send, rx) = std::sync::mpsc::sync_channel(1);
     let owner = h as usize;
     std::thread::Builder::new()
@@ -28,12 +66,17 @@ pub fn background<T: Send + 'static>(
             }
             if send.send(result).is_ok() {
                 unsafe {
-                    PostMessageW(owner as HWND, BACKGROUND, 0, 0);
+                    // Wake remains armed if this notification is lost.
+                    let _ = PostMessageW(owner as HWND, BACKGROUND, 0, 0);
                 }
             }
         })
         .ok()?;
-    Some(rx)
+    Some(Job {
+        _wake: wake,
+        rx,
+        started: std::time::Instant::now(),
+    })
 }
 pub fn choose(h: HWND, save: bool) -> Option<PathBuf> {
     unsafe {
@@ -115,5 +158,47 @@ fn file_roundtrip() {
     q.low_load_mode_enabled = true;
     export(path.clone(), &q).unwrap();
     assert_eq!(import(path.clone()), Some(q));
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn completion_survives_lost_notice_disconnect_and_timeout() {
+    use std::sync::mpsc::{TryRecvError::*, sync_channel};
+    use std::time::{Duration, Instant};
+    assert!(Wake::new(null_mut(), TRANSFER).is_none());
+    let (tx, rx) = sync_channel(1);
+    let mut job = Job {
+        rx,
+        started: Instant::now(),
+        _wake: Wake(null_mut(), 0),
+    };
+    assert_eq!(job.try_recv(), Err(Empty));
+    tx.send(7).unwrap();
+    // The timer path receives the result even without a posted message.
+    assert_eq!(job.try_recv(), Ok(7));
+    job.started -= Duration::from_secs(121);
+    assert_eq!(job.try_recv(), Err(Disconnected));
+    job.started = Instant::now();
+    drop(tx);
+    assert_eq!(job.try_recv(), Err(Disconnected));
+}
+
+#[test]
+fn file_errors_do_not_replace_existing_data() {
+    let path = std::env::temp_dir().join(format!(
+        "hecloop-missing-{}-{}.tkc",
+        std::process::id(),
+        counter()
+    ));
+    let p = Profile::new("Тест");
+    assert!(import(path.clone()).is_none());
+    assert!(export(path.join("absent.tkc"), &p).is_err());
+    std::fs::write(&path, b"invalid").unwrap();
+    assert!(import(path.clone()).is_none());
+    let busy = path.with_extension(format!("hecloop.{}.tmp", std::process::id()));
+    std::fs::write(&busy, b"busy").unwrap();
+    assert!(export(path.clone(), &p).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"invalid");
+    std::fs::remove_file(busy).unwrap();
     std::fs::remove_file(path).unwrap();
 }

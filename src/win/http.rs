@@ -91,7 +91,7 @@ pub fn request(
             null(),
             0,
         ))?;
-        if WinHttpSetTimeouts(session.0, 5000, 5000, 8000, 10000) == 0 {
+        if WinHttpSetTimeouts(session.0, 4000, 4000, 4000, 5000) == 0 {
             return Err(Error::Offline);
         }
         let mut location = address.to_owned();
@@ -131,11 +131,36 @@ pub fn request(
             let (ptr, len) = header
                 .as_ref()
                 .map_or((null(), 0), |h| (h.as_ptr(), (h.len() - 1) as u32));
-            if WinHttpSendRequest(req.0, ptr, len, null(), 0, 0, 0) == 0
-                || WinHttpReceiveResponse(req.0, null_mut()) == 0
+            // A cancelled send must not start another blocking wait for headers.
+            let budget = || -> Result<()> {
+                let ms = remaining(start.elapsed())?;
+                if WinHttpSetTimeouts(req.0, ms.min(4000), ms.min(4000), ms.min(4000), ms) == 0 {
+                    return Err(Error::Offline);
+                }
+                Ok(())
+            };
+            // The response-header wait has its own timeout, separate from
+            // receiving body chunks. Set it before sending the request.
+            let response_ms = remaining(start.elapsed())?;
+            if WinHttpSetOption(
+                req.0,
+                WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT,
+                (&raw const response_ms).cast(),
+                size_of_val(&response_ms) as u32,
+            ) == 0
             {
                 return Err(Error::Offline);
             }
+            budget()?;
+            if WinHttpSendRequest(req.0, ptr, len, null(), 0, 0, 0) == 0 {
+                return Err(Error::Offline);
+            }
+            check(0)?;
+            budget()?;
+            if WinHttpReceiveResponse(req.0, null_mut()) == 0 {
+                return Err(Error::Offline);
+            }
+            check(0)?;
             let mut code = 0u32;
             if WinHttpQueryHeaders(
                 req.0,
@@ -219,6 +244,7 @@ pub fn request(
             let mut buf = [0u8; 32768];
             loop {
                 check(body.len())?;
+                budget()?;
                 let mut n = 0u32;
                 if WinHttpReadData(req.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut n) == 0 {
                     return Err(Error::Offline);
@@ -235,4 +261,22 @@ pub fn request(
         }
         Err(Error::Invalid)
     }
+}
+
+fn remaining(elapsed: Duration) -> Result<i32> {
+    let left = Duration::from_secs(60).saturating_sub(elapsed);
+    if left.is_zero() {
+        return Err(Error::Offline);
+    }
+    Ok(left.as_millis().clamp(1, 5000) as i32)
+}
+#[test]
+fn cancellation_before_connect_and_deadline() {
+    assert_eq!(remaining(Duration::ZERO), Ok(5000));
+    assert_eq!(remaining(Duration::from_millis(59990)), Ok(10));
+    assert_eq!(remaining(Duration::from_secs(60)), Err(Error::Offline));
+    assert!(matches!(
+        request(hecloop::update::LATEST, 1, None, |_| Err(Error::Cancelled)),
+        Err(Error::Cancelled)
+    ));
 }

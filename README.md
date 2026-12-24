@@ -1,6 +1,6 @@
 <img src="assets/HecLoop.png" width="84" alt="HecLoop">
 
-# HecLoop 3.4.0
+# HecLoop 3.4.1
 
 [English](README.md) | [Русский](README.ru.md)
 
@@ -38,7 +38,7 @@ Stop automation to change the leaf switch under **Performance** in the window or
 - Enter a new interval and press Enter or leave the field. Valid edits, such as 750 ms, persist in either mode. The range is 500–600,000 ms when enabled and 1–600,000 ms otherwise.
 - A red border marks an invalid edit. Correct it or press Esc to restore the last valid value. An invalid draft cannot start automation.
 
-See [3.4.0 release notes](docs/releases/3.4.0.md) for profile compatibility.
+See [3.4.1 release notes](docs/releases/3.4.1.md) for profile compatibility.
 
 ## Searching lists
 
@@ -58,9 +58,9 @@ Download [`HecLoop.exe`](https://github.com/hector-geek/HecLoop/releases/latest/
 
 For a first test, open an empty Notepad document and select its window in **Window / process**. Enable one row, choose an action and interval, then press **Start**. Focus the target window to send input. Use the activation key or **Stop** to stop.
 
-New profiles start with nine disabled rows for **1–5, Q, Space, left and right mouse buttons**. General uses **Work everywhere**. Names such as D4 and PoE2 choose the corresponding game series. Unrecognized or ambiguous names use Work everywhere. Renaming updates the suggested target until you explicitly select or clear one. Existing profiles keep their targets. The process list refreshes in the background when opened.
+New profiles start with nine disabled rows for **1–5, Q, Space, left and right mouse buttons**. A new General profile has no target. Names such as D4 and PoE2 choose the corresponding game series. Unrecognized or ambiguous names leave the target unset. Select a window or target mode before starting. Enable **Work everywhere** explicitly if needed. Renaming updates the suggested target until you explicitly select or clear one. Existing profiles keep their targets. The process list refreshes in the background when opened.
 
-While stopped, use **+** for a blank row, **−** for the last row, or focus or hover over a row to use its bin. Confirm removal of configured rows. The remaining rows are renumbered automatically. The counter shows enabled rows out of the total. Each profile saves its own count. Up to five rows put settings below the controls. With six or more, settings move to the right. Target mode, Performance and Application appear in the same order in the tray.
+While stopped, use **+** for a blank row, **−** for the last row, or focus or hover over a row to use its bin. Rows are removed immediately, even when configured. At least one row remains. The remaining rows are renumbered automatically. The counter shows enabled rows out of the total. Each profile saves its own count. Up to five rows put settings below the controls. With six or more, settings move to the right. Target mode, Performance and Application appear in the same order in the tray.
 
 Use the sun or moon beside **RU | EN** to choose a theme in the main window or tray. Minimize while editing a profile to continue later in the same session. Esc cancels the edit.
 
@@ -100,7 +100,7 @@ Close TenKeyClicker 3.0.1 before starting HecLoop. The first launch copies suppo
   </tr>
 </table>
 
-HecLoop 3.4.0 running under Wine with sample profiles.
+HecLoop 3.4.1 running under Wine with sample profiles.
 
 ## Build and test on Windows
 
@@ -125,7 +125,7 @@ The script builds and verifies `dist/HecLoop.exe` and `dist/SHA256.txt` locally.
 - [Security](SECURITY.md) · [Безопасность](SECURITY.ru.md)
 - [MIT License](LICENSE)
 
-Select **? → Check for updates** at any time. Automatic updates are off by default. When enabled, HecLoop checks immediately at startup and every 30 minutes thereafter. It downloads in the background and respects retry delays. Cancel pending installation to defer this version until a restart or a manual command. A dot on Help marks a verified package. Choose **Install and restart** to install it manually. If automation is armed, you must confirm before HecLoop stops it.
+Select **? → Check for updates** at any time. Automatic updates are off by default. When enabled, HecLoop checks every 30 minutes. Restarting preserves the time left until the next check. It downloads in the background and respects retry delays. Cancel pending installation to defer this version until a restart or a manual command. A dot on Help marks a verified package. Choose **Install and restart** to install it manually. If automation is armed, you must confirm before HecLoop stops it.
 
 For Diablo, Path of Exile and manual targets, installation requires stopped automation and 30 seconds without a matching process. Alt+Tab and minimizing a window do not end a session. In **Work everywhere** or without a target, automatic installation waits for the next launch.
 

@@ -42,13 +42,6 @@ impl Schedule {
         self.failed_at = now;
         true
     }
-    pub fn startup_delay(&self, enabled: bool, now: u64) -> Option<u64> {
-        if self.failures != 0 {
-            self.delay(enabled, now)
-        } else {
-            enabled.then_some(0)
-        }
-    }
     pub fn cooldown(&self, now: u64) -> u64 {
         self.retry_after
             .saturating_sub(now.saturating_sub(self.failed_at))
@@ -205,19 +198,23 @@ mod tests {
         assert_eq!(s.delay(true, 20), Some(0));
     }
     #[test]
-    fn restart_is_immediate_except_during_persisted_download_backoff() {
+    fn restart_respects_recent_success_and_persisted_download_backoff() {
         let mut s = Schedule::default();
         s.checked(100, None, None);
-        assert_eq!(s.startup_delay(true, 110), Some(0));
-        assert_eq!(s.startup_delay(false, 110), None);
+        let s2 = Schedule::decode(&s.encode());
+        for t in 100..1900 {
+            assert_eq!(s2.delay(true, t), Some(1900 - t));
+        }
+        assert_eq!(s2.delay(true, 1900), Some(0));
+        assert_eq!(s.delay(false, 110), None);
         let mut t = 110;
         let v = version("50000.0.0").unwrap();
         for retry in [60, 120, 240, 480, 960, 1800, 1800] {
             s.checked(t, Some("\"abc\"".into()), Some(v));
             s.failed(t);
             s = Schedule::decode(&s.encode());
-            assert_eq!(s.startup_delay(true, t + 10), Some(retry - 10));
-            assert_eq!(s.startup_delay(true, t + retry), Some(0));
+            assert_eq!(s.delay(true, t + 10), Some(retry - 10));
+            assert_eq!(s.delay(true, t + retry), Some(0));
             t += retry;
         }
         s.reset_retry();
@@ -225,12 +222,12 @@ mod tests {
         assert_eq!(s.delay(true, t), Some(PERIOD));
         s.fail_for(t, 90000);
         assert_eq!(
-            Schedule::decode(&s.encode()).startup_delay(true, t + 300),
+            Schedule::decode(&s.encode()).delay(true, t + 300),
             Some(89700)
         );
-        assert!(s.startup_delay(true, t - 2).unwrap() >= 90000);
+        assert!(s.delay(true, t - 2).unwrap() >= 90000);
         assert!(s.rebase(100));
-        assert_eq!(s.startup_delay(true, 101), Some(89999));
+        assert_eq!(s.delay(true, 101), Some(89999));
     }
     #[test]
     fn backoff_keeps_last_success_and_recovers() {

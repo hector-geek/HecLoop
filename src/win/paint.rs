@@ -196,8 +196,8 @@ impl App {
             } else if !error && matches!(self.motion.hint, Some(Interval(_))) && p.low_load() {
                 Some(
                     self.l(
-                        "Введите от 500 до 600000 мс. Стрелки ↑ и ↓ меняют интервал на 1 мс.",
-                        "Enter 500 to 600000 ms. Use ↑ and ↓ to adjust by 1 ms.",
+                        "Введите от 500 до 600 000 мс. Стрелки ↑ и ↓ меняют интервал на 1 мс.",
+                        "Enter 500 to 600,000 ms. Use ↑ and ↓ to adjust by 1 ms.",
                     )
                     .to_owned(),
                 )
@@ -361,60 +361,42 @@ impl App {
                 self.l("Окно / процесс", "Window / process"),
             )
         }
-        if let Some(flow) = &self.reflow
-            && let Some((i, removed)) = flow.removed
-        {
-            let alpha =
-                Reflow::deleted_alpha(now.saturating_duration_since(flow.start).as_millis() as u32);
+        // A fading row is paint data only. It has no entry in the live hit map.
+        let ghost = self.reflow.as_ref().and_then(|flow| {
+            let (i, row) = flow.removed?;
             let old = &flow.from;
             let d = old.at(Key(i));
-            if alpha > 0.
+            let alpha = old.opacity[i]
+                * Reflow::deleted_alpha(
+                    now.saturating_duration_since(flow.start).as_millis() as u32
+                );
+            (alpha > 0.
                 && d.y >= a.y + 80
                 && d.y + d.h <= a.y + a.h
-                && !(0..l.count).any(|row| l.at(Key(row)).overlaps(d))
-            {
-                g.wash.set((t.card, 1. - alpha));
-                g.border(d, 8, t.outline, t.field);
-                g.txt(
-                    rect(d.x + 13, d.y, d.w - 30, d.h),
-                    &field_label(g, Catalog::Action, removed.key, self.cfg.en, d.w - 42, 15),
-                    15,
-                    t.fg,
-                );
-                let ms = old.at(Interval(i));
-                g.border(ms, 8, t.outline, t.field);
-                g.mid(
-                    ms,
-                    &removed.effective_ms(p.low_load()).to_string(),
-                    15,
-                    t.fg,
-                );
-                for (x, on) in [
-                    (a.x + 68, removed.on),
-                    (old.at(Hold(i)).x + 40, removed.hold),
-                ] {
-                    g.border(
-                        rect(x - 10, d.y + 7, 20, 20),
-                        5,
-                        t.outline,
-                        if on { 0x4374df } else { t.field },
-                    );
-                }
-                g.wash.set((0, 0.));
-            }
-        }
-        for (i, row) in p.rows.iter().enumerate() {
-            let d = l.at(On(i));
+                && !(0..l.count).any(|k| l.at(Key(k)).overlaps(d)))
+            .then_some((i, row, old, alpha))
+        });
+        let live = p
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| (i, *row, l, l.opacity[i]));
+        for (i, row, geometry, alpha) in ghost.into_iter().chain(live) {
+            let d = geometry.at(On(i));
             let cy = d.y + 17;
             let line = rect(x + 9, d.y - 1, a.w - 18, 36);
-            if !g.visible(line) || l.opacity[i] <= 0. {
+            if !g.visible(line) || alpha <= 0. {
                 continue;
             }
-            g.wash.set((t.card, 1. - l.opacity[i]));
-            let hot = level(
-                Part::Row(i),
-                self.hover.and_then(hecloop::motion::row) == Some(i),
-            );
+            g.wash.set((t.card, 1. - alpha));
+            let hot = if std::ptr::eq(geometry, l) {
+                level(
+                    Part::Row(i),
+                    self.hover.and_then(hecloop::motion::row) == Some(i),
+                )
+            } else {
+                0.
+            };
             if hot > 0. {
                 g.fill(line, 8, blend(t.card, t.hover, hot));
             }
@@ -428,32 +410,43 @@ impl App {
             g.fill(rect(x + 18, cy - 4, 8, 8), 4, color);
             g.mid(rect(x + 28, d.y, 26, 34), &(i + 1).to_string(), 14, t.dim);
         }
-        for &(c, d) in &l.items {
-            if !g.visible(d.inset(-3))
-                || hecloop::motion::row(c).is_some_and(|i| l.opacity[i] <= 0.)
-                || matches!(c, Setting(_)) && l.content <= 0.
-            {
+        let fading = ghost.into_iter().flat_map(|(i, row, old, alpha)| {
+            [On(i), Key(i), Interval(i), Hold(i)].map(|c| (c, old.at(c), Some(row), alpha))
+        });
+        let active = l.items.iter().map(|&(c, d)| {
+            let alpha = if matches!(c, Setting(_)) {
+                l.content
+            } else {
+                hecloop::motion::row(c).map_or(1., |i| l.opacity[i])
+            };
+            (c, d, None, alpha)
+        });
+        for (c, d, removed, alpha) in fading.chain(active) {
+            if alpha <= 0. || !g.visible(d.inset(-3)) {
                 continue;
             }
-            g.wash.set((
-                t.card,
-                1. - if matches!(c, Setting(_)) {
-                    l.content
-                } else {
-                    hecloop::motion::row(c).map_or(1., |i| l.opacity[i])
-                },
-            ));
+            let live = removed.is_none();
+            let item = |i: usize| removed.unwrap_or_else(|| p.rows[i]);
+            g.wash.set((t.card, 1. - alpha));
             let locked = c == Setting(LOW_LOAD_SETTING) && p.requires_low_load();
-            let enabled = self.available(c) || locked;
-            let hover = self.hover == Some(c) && enabled;
-            let focus = self.focus == Some(c) && (self.keyboard || matches!(c, Interval(_)));
+            let enabled = removed.map_or_else(
+                || self.available(c) || locked,
+                |r| Self::row_available(c, r),
+            );
+            let hover = live && self.hover == Some(c) && enabled;
+            let focus =
+                live && self.focus == Some(c) && (self.keyboard || matches!(c, Interval(_)));
             let fg = if enabled { t.fg } else { t.dim };
-            let heat = if enabled {
+            let heat = if live && enabled {
                 level(Part::Hover(c), hover)
             } else {
                 0.
             };
-            let pressure = level(Part::Press(c), self.down == Some(c));
+            let pressure = if live {
+                level(Part::Press(c), self.down == Some(c))
+            } else {
+                0.
+            };
             let bg = blend(blend(t.field, t.hover, heat), t.soft, pressure);
             let edge = if focus {
                 t.accent
@@ -462,7 +455,7 @@ impl App {
             };
             let cx = d.x + d.w / 2;
             let cy = d.y + d.h / 2;
-            let arrow = if self.popup.is_some() && self.focus == Some(c) {
+            let arrow = if live && self.popup.is_some() && self.focus == Some(c) {
                 level(Part::Menu, true)
             } else {
                 0.
@@ -523,14 +516,14 @@ impl App {
                     }
                 }
                 On(i) | Hold(i) => {
-                    let on = if c == On(i) {
-                        p.rows[i].on
-                    } else {
-                        p.rows[i].hold
-                    };
+                    let on = if c == On(i) { item(i).on } else { item(i).hold };
                     let x = if c == On(i) { a.x + 68 } else { cx };
                     let sq = rect(x - 10, cy - 10, 20, 20);
-                    let mark = level(Part::Toggle(c), on);
+                    let mark = if live {
+                        level(Part::Toggle(c), on)
+                    } else {
+                        u8::from(on) as f32
+                    };
                     let face = blend(bg, 0x4374df, mark);
                     g.border(sq, 5, blend(edge, 0x4374df, mark), face);
                     if mark > 0. {
@@ -541,7 +534,7 @@ impl App {
                     }
                 }
                 Key(i) => {
-                    let id = p.rows[i].key;
+                    let id = item(i).key;
                     if id == UNASSIGNED {
                         box_(self.l("Выберите клавишу", "Select a key"), None);
                         continue;
@@ -552,17 +545,19 @@ impl App {
                     )
                 }
                 Interval(i) => {
-                    let invalid = self.interval_invalid
+                    let invalid = live
+                        && self.interval_invalid
                         && self.interval.as_ref().is_some_and(|(k, _)| *k == i);
                     g.border(d, 8, if invalid { t.red } else { edge }, bg);
-                    let s = if p.rows[i].hold {
+                    let s = if item(i).hold {
                         "—".into()
                     } else if let Some((k, ref s)) = self.interval
+                        && live
                         && k == i
                     {
                         format!("{s}│")
                     } else {
-                        p.rows[i].effective_ms(p.low_load()).to_string()
+                        item(i).effective_ms(p.low_load()).to_string()
                     };
                     g.label(rect(d.x + 6, d.y, d.w - 40, d.h), &s, 15, fg, false, true);
                     g.txt(
@@ -781,8 +776,7 @@ impl App {
             1 => self.l("Дублировать профиль", "Duplicate profile"),
             2 => self.l("Переименовать профиль", "Rename profile"),
             3 => self.l("Импортировать профиль", "Import profile"),
-            5 => self.l("Удалить профиль?", "Delete profile?"),
-            _ => self.l("Удалить строку?", "Delete row?"),
+            _ => self.l("Удалить профиль?", "Delete profile?"),
         };
         g.fill(
             rect(d.x - 3, d.y - 2, d.w + 6, d.h + 7),
@@ -813,45 +807,24 @@ impl App {
         let error = n.error(&self.cfg);
         if n.deleting() {
             action_icon(g, 5, x + 11, y + 33, t.red, t.card);
-            if n.action >= 6 {
-                let index = n.action - 6;
-                let r = n.p.rows[index];
-                let key = field_label(g, Catalog::Action, r.key, self.cfg.en, 280, 15);
-                g.txt(
-                    rect(x, y + 66, 460, 32),
-                    &format!("{} {} · {}", self.l("Строка", "Row"), index + 1, key),
-                    16,
-                    t.fg,
-                );
-                g.txt(
-                    rect(x, y + 103, 460, 32),
-                    self.l(
-                        "Настройки этой строки будут удалены.",
-                        "This will remove the row and its settings.",
-                    ),
-                    15,
-                    t.dim,
-                );
-            } else {
-                let mut cut = n.p.name.len();
-                while g.width(&n.p.name[..cut], 16) > 456 {
-                    cut = n.p.name[..cut]
-                        .char_indices()
-                        .next_back()
-                        .map_or(0, |(i, _)| i)
-                }
-                g.txt(rect(x, y + 60, 460, 26), &n.p.name[..cut], 16, t.fg);
-                g.txt(rect(x, y + 84, 460, 26), &n.p.name[cut..], 16, t.fg);
-                g.txt(
-                    rect(x, y + 115, 460, 30),
-                    self.l(
-                        "Профиль и его настройки будут удалены безвозвратно.",
-                        "This permanently deletes the profile and its settings.",
-                    ),
-                    15,
-                    t.dim,
-                );
+            let mut cut = n.p.name.len();
+            while g.width(&n.p.name[..cut], 16) > 456 {
+                cut = n.p.name[..cut]
+                    .char_indices()
+                    .next_back()
+                    .map_or(0, |(i, _)| i)
             }
+            g.txt(rect(x, y + 60, 460, 26), &n.p.name[..cut], 16, t.fg);
+            g.txt(rect(x, y + 84, 460, 26), &n.p.name[cut..], 16, t.fg);
+            g.txt(
+                rect(x, y + 115, 460, 30),
+                self.l(
+                    "Профиль и его настройки будут удалены безвозвратно.",
+                    "This permanently deletes the profile and its settings.",
+                ),
+                15,
+                t.dim,
+            );
         } else {
             g.border(
                 field,

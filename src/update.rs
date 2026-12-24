@@ -189,32 +189,8 @@ impl Manifest {
         Ok(())
     }
 }
-fn windows_gui(b: &[u8], v: Version) -> bool {
-    if b.len() < 512 || !b.starts_with(b"MZ") {
-        return false;
-    }
-    let p = u32::from_le_bytes(b[60..64].try_into().unwrap()) as usize;
-    let Some(h) = b.get(p..).filter(|h| h.len() >= 94) else {
-        return false;
-    };
-    if !h.starts_with(b"PE\0\0\x64\x86")
-        || h[22] & 2 == 0
-        || h[23] & 32 != 0
-        || h[24..26] != [11, 2]
-        || h[92..94] != [2, 0]
-    {
-        return false;
-    }
-    let mut fixed = vec![0xbd, 0x04, 0xef, 0xfe, 0, 0, 1, 0];
-    for x in [v.minor, v.major, 0, v.patch].repeat(2) {
-        fixed.extend((x as u16).to_le_bytes());
-    }
-    let name: Vec<u8> = format!("{EXE}\0")
-        .encode_utf16()
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    b.windows(fixed.len()).any(|a| a == fixed) && b.windows(name.len()).any(|a| a == name)
-}
+mod pe;
+use pe::windows_gui;
 
 #[cfg(test)]
 mod tests {
@@ -269,19 +245,7 @@ mod tests {
     fn signed_pe_requires_exact_bytes_architecture_and_newer_version() {
         let sk = SigningKey::from_bytes(&[17; 32]);
         let key = sk.verifying_key();
-        let mut pe = vec![0; 1024];
-        pe[..2].copy_from_slice(b"MZ");
-        pe[60] = 128;
-        pe[128..134].copy_from_slice(b"PE\0\0\x64\x86");
-        pe[150] = 2;
-        pe[152..154].copy_from_slice(&[11, 2]);
-        pe[220] = 2;
-        let mut fields = vec![0xbd, 4, 0xef, 0xfe, 0, 0, 1, 0];
-        for n in [0u16, 10, 0, 1].repeat(2) {
-            fields.extend(n.to_le_bytes());
-        }
-        fields.extend(format!("{EXE}\0").encode_utf16().flat_map(u16::to_le_bytes));
-        pe[256..256 + fields.len()].copy_from_slice(&fields);
+        let mut pe = pe::sample();
         let sign = |image: &[u8], v: &str| {
             let doc = json!({"file":EXE,"product":"HecLoop","version":v,"sha256":digest(image),"platform":"windows-x64","size":image.len()});
             let bytes = format!("{doc}\n");

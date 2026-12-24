@@ -4,6 +4,12 @@
 
 ## English
 
+### 3.4.1
+
+- Keep row controls in place across layouts. Configured rows are removed immediately. Short lists stay centered.
+- New General and ambiguous profiles require a target. Saved choices are preserved.
+- Reuse the update schedule after restart, verify Windows version resources and recover missed worker notifications. See the [release notes](docs/releases/3.4.1.md).
+
 ### 3.4.0
 
 - Profiles now store 1–15 rows. New profiles start with nine disabled assignments. A compact layout fits up to five rows. Key lists, settings and tray controls have clearer groups.
@@ -100,6 +106,12 @@ Historical baseline. No separate tag or release is present in this repository.
 - Rebuilt the interface with Win32, Direct2D, and DirectWrite.
 
 ## Русский
+
+### 3.4.1
+
+- Кнопки управления строками остаются на месте при смене компоновки. Настроенные строки удаляются сразу. Короткие списки выровнены по центру.
+- Для нового General и профилей с неоднозначным именем нужно выбрать цель. Сохранённые назначения остаются в силе.
+- После перезапуска учитывается расписание обновлений. Добавлены проверка ресурса версии Windows и обработка пропущенных уведомлений от фоновых задач. См. [описание выпуска](docs/releases/3.4.1.md).
 
 ### 3.4.0
 

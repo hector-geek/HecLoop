@@ -5,6 +5,21 @@ use windows_sys::Win32::UI::Shell::ShellExecuteW;
 
 use std::time::Instant;
 const EXTRA: i32 = 82;
+const RIGHT: [i32; 5] = [0, 56, 112, 202, 241];
+
+fn target_hint(en: bool) -> [&'static str; 2] {
+    if en {
+        [
+            "General starts without a target. Your choice",
+            "overrides any game inferred from the name.",
+        ]
+    } else {
+        [
+            "В новом General нет цели. Ручной выбор",
+            "важнее игры, определённой по имени.",
+        ]
+    }
+}
 const REPO: &str = env!("CARGO_PKG_REPOSITORY");
 const LINKS: [&str; 5] = [
     "https://github.com/hector-geek",
@@ -73,7 +88,8 @@ pub(super) fn copy_text(h: HWND, s: &str) -> bool {
 impl Panel {
     fn growth(&self, l: &Layout) -> i32 {
         let d = l.help();
-        (l.h - d.y - d.h - 10).clamp(0, self.height)
+        let clearance = (10.0 / l.scale).ceil().max(10.) as i32;
+        (l.h - d.y - d.h - clearance).clamp(0, self.height)
     }
     fn lift(&self, l: &Layout) -> i32 {
         self.height - self.growth(l)
@@ -515,11 +531,7 @@ fn advice(
     }
     let target = &profile.target;
     if *target == Binding::Unselected {
-        return l(
-            "Выберите окно в списке или включите один из режимов в настройках.",
-            "Choose a window from the list or select a mode in Settings.",
-        )
-        .into();
+        return language::issue(Issue::NoTarget, en).into();
     }
     if !running {
         if matches!(profile.hot, WHEEL_UP | WHEEL_DOWN) {
@@ -697,21 +709,19 @@ impl App {
                 ),
             )
         };
+        let [mode, priority] = target_hint(self.cfg.en);
         let rows = [
             (
                 l("Выбор приложения", "Choose an application"),
                 l(
-                    "Выберите процесс или серию игр. Потеря",
-                    "Select a process or game series. Losing focus",
+                    "Выберите окно или игру. Без фокуса — пауза.",
+                    "Choose a window or game. Losing focus pauses",
                 ),
                 l(
-                    "фокуса ставит нажатия на паузу. В режиме",
-                    "pauses input. Work everywhere sends keys",
+                    "Для нажатий в любом активном окне вручную",
+                    "input. To target any active window, turn on",
                 ),
-                l(
-                    "«Работать везде» цель — любое активное окно.",
-                    "to any foreground window.",
-                ),
+                l("включите «Работать везде».", "Work everywhere manually."),
                 "",
             ),
             (
@@ -766,19 +776,7 @@ impl App {
                 "",
                 "",
             ),
-            (
-                l("Режим работы", "Target mode"),
-                l(
-                    "Имя профиля подсказывает игру. Ручной выбор",
-                    "The profile name suggests the game. A manual",
-                ),
-                l(
-                    "важнее имени и сохраняется при переименовании.",
-                    "choice takes priority, even after renaming.",
-                ),
-                "",
-                "",
-            ),
+            (l("Режим работы", "Target mode"), mode, priority, "", ""),
             (
                 language::setting(LOW_LOAD_SETTING, self.cfg.en),
                 l(
@@ -825,14 +823,13 @@ impl App {
             g.label(at(x, 62, 390, 26), title, 17, t.fg, true, false);
             // The compact right column has one extra row. Both columns
             // share one scroll position when troubleshooting is expanded.
-            let right = [0, 56, 112, 202, 241];
-            for row in first..first + count + col {
+            for (row, right_y) in RIGHT.iter().enumerate().skip(first).take(count + col) {
                 let i = 4 * col + row;
                 let y = 94
                     + if col == 0 {
                         (row - first) as i32 * step
                     } else {
-                        right[row] - right[first]
+                        right_y - RIGHT[first]
                     };
                 let (name, a, b, c, e) = rows[i];
                 if i == 6 {
@@ -1036,10 +1033,14 @@ impl App {
         );
         g.txt(
             at(628, 464, 248, 22),
-            l(
-                "При запуске и каждые 30 минут",
-                "At startup and every 30 minutes",
-            ),
+            if self.updates.timer_failed {
+                l(
+                    "Сбой таймера. Включите заново.",
+                    "Timer failed. Re-enable updates.",
+                )
+            } else {
+                l("Проверка каждые 30 минут", "Check every 30 minutes")
+            },
             13,
             t.dim,
         );
@@ -1119,6 +1120,17 @@ impl App {
 mod tests {
     use super::*;
     #[test]
+    fn target_hint_fits_before_low_load_mode() {
+        for en in [true, false] {
+            let hint = target_hint(en);
+            assert!(
+                hint.iter()
+                    .all(|line| !line.is_empty() && line.chars().count() <= 46)
+            );
+            assert!(RIGHT[1] + 22 + 17 * hint.len() as i32 <= RIGHT[2]);
+        }
+    }
+    #[test]
     fn help_hit_targets_and_tab_order() {
         for dpi in [96, 120, 144, 168, 192] {
             for (w, h) in [(960, 700), (1920, 1080), (2800, 1900)] {
@@ -1170,7 +1182,9 @@ mod tests {
                 let bottom = header.y + header.h + height;
                 assert_eq!(panel.bounds(&layout, Exit).y, frame.y + 10);
                 assert!(bottom < panel.bounds(&layout, Update).y);
-                assert!(frame.y + frame.h + panel.growth(&layout) <= h - 10);
+                let end = frame.y + frame.h + panel.growth(&layout);
+                assert!(end <= layout.h - 10);
+                assert!((end as f32 * layout.scale).round() as i32 <= h - 10);
                 let spacing = (289 - panel.lift(&layout)) / panel.visible_rows(&layout) as i32;
                 assert!(spacing >= 65);
                 assert_eq!(

@@ -83,7 +83,7 @@ impl Layout {
         let count = count.clamp(MIN_ACTION_ROWS, MAX_ACTION_ROWS);
         let scale = (dpi as f32 / 96.)
             .min(width as f32 / 960.)
-            .min(height as f32 / Self::min_height(count) as f32)
+            .min(height as f32 / Self::min_height(MAX_ACTION_ROWS) as f32)
             .max(0.25);
         let w = (width as f32 / scale).round() as i32;
         let h = (height as f32 / scale).round() as i32;
@@ -92,7 +92,8 @@ impl Layout {
         let upper = (88 + 48 * count as i32).max(246);
         let ch = h.min(if small { upper + 446 } else { 980 });
         let x = (w - cw) / 2 + 24;
-        let y = (h - ch) / 2;
+        // Use a common canvas for every row count. Only the bottom edge grows.
+        let y = (h - h.min(980)) / 2;
         let rw = (cw * 37 / 100).clamp(342, 470);
         let top = y + 78;
         let height = ch - 126;
@@ -100,7 +101,7 @@ impl Layout {
         let controls = if small {
             (height - 260).min(upper)
         } else {
-            (154 + (ch - 700) / 4).min(200)
+            (166 + (ch - 700) / 4).min(200)
         };
         let area = if small { controls } else { height };
         let left = rect(x, top, cw - rw - 64, area);
@@ -137,15 +138,16 @@ impl Layout {
             (Subtract, rect(end - 158, top + 10, 30, 30)),
             (Add, rect(end - 46, top + 10, 30, 30)),
         ]);
-        let origin = top
-            + 82
-            + if small {
-                0
-            } else {
-                (area - 88 - step * count as i32) / 2
-            };
+        // Center the whole group between the divider and the inner bottom
+        // edge. Keep one origin in DIPs so rounding cannot accumulate per row.
+        let first = if small {
+            let group_height = 34 + (count as i32 - 1) * step;
+            top + 79 + (area - 80 - group_height).max(0) / 2
+        } else {
+            top + 82 + (area - 88 - step * count as i32) / 2 + (step - 34) / 2
+        };
         for i in 0..count {
-            let a = origin + i as i32 * step + (step - 34) / 2;
+            let a = first + i as i32 * step;
             items.extend([
                 (On(i), rect(x + 14, a, 68, 34)),
                 (Key(i), rect(x + 90, a, left.w - 341, 34)),
@@ -159,25 +161,14 @@ impl Layout {
         } else {
             top + controls
         };
+        let hot_y = bottom - 46 - if small { (controls - 246) / 2 } else { 0 };
+        let hot_y = hot_y.max(top + 120);
         items.extend([
             (
                 Start,
-                rect(
-                    r + 20,
-                    top + 48,
-                    rw - 40,
-                    ((bottom - top) - 116).clamp(36, 48),
-                ),
+                rect(r + 20, top + 48, rw - 40, (hot_y - top - 84).min(48)),
             ),
-            (
-                Hot,
-                rect(
-                    r + 20,
-                    bottom - 46 - if small { (controls - 246) / 2 } else { 0 },
-                    rw - 40,
-                    36,
-                ),
-            ),
+            (Hot, rect(r + 20, hot_y, rw - 40, 36)),
             (
                 Process,
                 rect(r + 20, process_card.y + process_card.h - 48, rw - 40, 36),
@@ -288,23 +279,45 @@ fn mix(a: Rect, b: Rect, t: f32) -> Rect {
     rect(f(a.x, b.x), f(a.y, b.y), f(a.w, b.w), f(a.h, b.h))
 }
 impl Reflow {
-    pub const DURATION: u32 = 280;
+    const FADE_MS: u32 = 160;
+    const MOVE_MS: u32 = 200;
+    const REFLOW_MS: u32 = 280;
+
+    fn changes_columns(&self) -> bool {
+        (self.from.split - self.to.split).abs() > 0.001
+    }
+    pub fn duration_ms(&self) -> u32 {
+        if self.changes_columns() {
+            Self::REFLOW_MS
+        } else {
+            Self::MOVE_MS
+        }
+    }
     pub fn deleted_alpha(ms: u32) -> f32 {
-        1. - cubic(ms, 160)
+        1. - cubic(ms, Self::FADE_MS)
     }
     pub fn sample(&self, frame: &mut Layout, ms: u32) {
         let (a, b) = (&self.from, &self.to);
-        if ms >= Self::DURATION {
+        if ms >= self.duration_ms() {
             frame.clone_from(b);
             return;
         }
-        let changing = (a.split - b.split).abs() > 0.001;
+        let changing = self.changes_columns();
         // Fade the old column in place. Move switches across other rows
         // only while hidden, then reveal them at their final positions.
         let delay = if changing { 36 } else { 0 };
         let travel = ms.saturating_sub(delay);
-        let cards = cubic(travel, 260 - delay);
-        let settings = cubic(travel, 280 - delay);
+        let rows = cubic(travel, if changing { 220 - delay } else { Self::MOVE_MS });
+        let cards = if changing {
+            cubic(travel, 260 - delay)
+        } else {
+            rows
+        };
+        let settings = if changing {
+            cubic(travel, Self::REFLOW_MS - delay)
+        } else {
+            rows
+        };
         let switches = if changing {
             cubic(travel, 138)
         } else {
@@ -337,10 +350,11 @@ impl Reflow {
                         Interval(_) => Interval(old),
                         _ => Remove(old),
                     };
-                    *r = mix(a.at(origin), *goal, cubic(travel, 220 - delay));
-                    frame.opacity[i] = a.opacity[old] + (1. - a.opacity[old]) * cubic(ms, 180);
+                    *r = mix(a.at(origin), *goal, rows);
+                    frame.opacity[i] =
+                        a.opacity[old] + (1. - a.opacity[old]) * cubic(ms, Self::FADE_MS);
                 } else {
-                    let enter = cubic(travel, 180 - delay);
+                    let enter = cubic(travel, Self::FADE_MS - delay);
                     let previous = a.at(On(a.count - 1));
                     let position = previous.y + 36 * (i + 1 - a.count) as i32 + 7;
                     *r = mix(
@@ -349,7 +363,7 @@ impl Reflow {
                             ..*goal
                         },
                         *goal,
-                        cubic(travel, 220 - delay),
+                        rows,
                     );
                     frame.opacity[i] = enter;
                 }

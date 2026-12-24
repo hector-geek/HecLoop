@@ -237,7 +237,6 @@ fn start() {
             hot: Default::default(),
             layout: Default::default(),
             reflow: None,
-            removed_at: None,
             canvas: None,
             focus: None,
             hover: None,
@@ -643,6 +642,8 @@ impl App {
                     }
                 }
                 WM_TIMER => match w {
+                    files::SCAN | files::TRANSFER => self.complete_io(),
+                    files::UPDATE_JOB => self.update_event(),
                     updates::TIMER => self.scheduled_check(),
                     10 | 11 => self.tick_header(w),
                     MOTION => self.tick_motion(),

@@ -344,7 +344,7 @@ impl Profile {
     pub fn new(name: &str) -> Self {
         let mut result = Self {
             name: name.into(),
-            target: Binding::Everywhere,
+            target: Binding::Unselected,
             automatic: true,
             manual_poe: false,
             hot: keys::MIDDLE,
@@ -363,7 +363,7 @@ impl Profile {
             self.target = match Badge::for_profile(&Binding::Unselected, &self.name) {
                 Badge::Diablo => Binding::Diablo,
                 Badge::Poe => Binding::Poe,
-                _ => Binding::Everywhere,
+                _ => Binding::Unselected,
             };
             self.manual_poe = false;
         }

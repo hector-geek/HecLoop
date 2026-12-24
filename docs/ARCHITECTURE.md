@@ -114,3 +114,9 @@ The action and activation lists share one geometry calculation. At a change of v
 A profile owns a vector of 1–15 rows. At start the engine copies them into a fixed array of 15 slots. A structure edit saves before replacing the live model. Renaming uses the icon dictionary only while the target is automatic. Choosing or clearing a target manually clears that flag. Legacy targets remain explicit.
 
 Layout::for_rows computes controls for two layouts. With 1–5 rows the settings span two columns below the controls. Reflow samples the current geometry on the UI timer. A departing row cannot receive clicks. Disabling animation applies the final geometry immediately.
+
+## Targets and background work
+
+New profiles default to no target unless the name identifies a supported game unambiguously. Explicit choices take priority. Start commands share the same validation in the main window, tray and activation handler.
+
+A background job returns its result over a channel. A temporary 750 ms timer checks completion if message delivery fails. Profile file jobs time out after 120 seconds. Update scheduling uses a separate timer and the persisted deadline. The [PE reader](../src/update/pe.rs) checks the Windows version resource after signature and digest verification.

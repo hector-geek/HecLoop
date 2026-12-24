@@ -15,6 +15,24 @@ use std::{
 };
 
 pub const TIMER: usize = 12;
+fn schedule_timer(delay: u64, set: impl FnOnce(u32) -> usize) -> bool {
+    set(delay.saturating_mul(1000).clamp(1, i32::MAX as u64) as u32) != 0
+}
+#[test]
+fn timer_failure_and_recovery() {
+    assert!(!schedule_timer(0, |ms| {
+        assert_eq!(ms, 1);
+        0
+    }));
+    assert!(schedule_timer(1800, |ms| {
+        assert_eq!(ms, 1_800_000);
+        12
+    }));
+    assert!(schedule_timer(u64::MAX, |ms| {
+        assert_eq!(ms, i32::MAX as u32);
+        12
+    }));
+}
 pub(super) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -52,6 +70,8 @@ enum Message {
     Done(Result<Outcome>),
 }
 enum Outcome {
+    Cached(Ready),
+    NotStaged,
     Current,
     Offer(Version),
     Existing(Ready),
@@ -59,6 +79,7 @@ enum Outcome {
     Handoff,
 }
 struct Job {
+    _wake: files::Wake,
     cancel: Arc<AtomicBool>,
     rx: mpsc::Receiver<Message>,
     auto: bool,
@@ -157,6 +178,7 @@ fn fetch(
 pub struct Updates {
     pub state: State,
     pub auto: bool,
+    pub timer_failed: bool,
     pub ready: Option<Ready>,
     job: Option<Job>,
     watch: Option<guard::Watch>,
@@ -173,6 +195,7 @@ impl Updates {
     fn initial(auto: bool, original: bool) -> Self {
         Self {
             state: Idle,
+            timer_failed: false,
             auto,
             ready: None,
             job: None,
@@ -194,6 +217,9 @@ impl Updates {
     }
     pub fn label(&self, en: bool) -> String {
         let l = |r, e| if en { e } else { r };
+        if self.cancelling() {
+            return l("Отмена…", "Cancelling…").into();
+        }
         match self.state {
             Offer(_) if !self.original => l("Проверить обновления", "Check for updates").into(),
             Offer(v) => format!("{} {v}", l("Скачать", "Download")),
@@ -212,7 +238,15 @@ impl Updates {
             _ => l("Проверить обновления", "Check for updates").into(),
         }
     }
+    fn cancelling(&self) -> bool {
+        self.job
+            .as_ref()
+            .is_some_and(|job| job.cancel.load(Ordering::Acquire))
+    }
     pub fn note(&self, en: bool, running: bool) -> String {
+        if self.cancelling() {
+            return String::new();
+        }
         let l = |r, e| if en { e } else { r };
         if !self.original && matches!(self.state, Idle | Current | Offer(_)) {
             return l("Для автоматической установки требуется исходное имя HecLoop.exe. Переименуйте приложение или обновите его вручную.","Automatic installation requires the original filename HecLoop.exe. Rename the application or update manually.").into();
@@ -367,6 +401,7 @@ impl Updates {
             }
             lock
         };
+        let wake = files::Wake::new(h, files::UPDATE_JOB).ok_or(Error::Busy)?;
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let token = cancel.clone();
@@ -378,7 +413,7 @@ impl Updates {
                 let notify = |msg| {
                     if tx.send(msg).is_ok() {
                         unsafe {
-                            PostMessageW(addr as HWND, UPDATE, 0, 0);
+                            let _ = PostMessageW(addr as HWND, UPDATE, 0, 0);
                         }
                     }
                 };
@@ -387,6 +422,7 @@ impl Updates {
             })
             .map_err(|_| Error::Busy)?;
         self.job = Some(Job {
+            _wake: wake,
             auto,
             cancel,
             rx,
@@ -412,19 +448,19 @@ impl App {
             self.help_damage();
         }
     }
-    fn arm_timer(&self) {
+    fn arm_timer(&mut self) {
+        self.updates.timer_failed = false;
         unsafe {
             KillTimer(self.h, TIMER);
             if self.suspended || self.updates.job.is_some() || self.updates.locked() {
                 return;
             }
             if let Some(delay) = self.updates.schedule.delay(self.updates.auto, now()) {
-                SetTimer(
-                    self.h,
-                    TIMER,
-                    delay.saturating_mul(1000).clamp(1, i32::MAX as u64) as u32,
-                    None,
-                );
+                self.updates.timer_failed =
+                    !schedule_timer(delay, |ms| SetTimer(self.h, TIMER, ms, None));
+                if self.updates.timer_failed {
+                    self.update_ui();
+                }
             }
         }
     }
@@ -497,16 +533,36 @@ impl App {
         self.arm_timer();
     }
     fn initial_check(&mut self, startup: bool) {
-        if self
-            .updates
-            .schedule
-            .startup_delay(self.updates.auto, now())
-            == Some(0)
+        if self.updates.schedule.delay(self.updates.auto, now()) == Some(0)
             && self.updates.job.is_none()
             && !self.suspended
         {
             self.start_check(true, None);
             self.updates.startup = startup && self.updates.job.is_some();
+        } else if startup
+            && self.updates.auto
+            && !self.suspended
+            && self.updates.original
+            && self.updates.job.is_none()
+            && self.updates.schedule.offer.is_some()
+            && self.updates.schedule.cooldown(now()) == 0
+        {
+            // Revalidate an already downloaded package locally. A recent check
+            // must neither repeat the network request nor lose next-launch install.
+            let cached = self.updates.schedule.offer;
+            if self
+                .updates
+                .spawn(self.h, true, move |_, _| match install::staged()? {
+                    Some(file) if Some(file.version) == cached => Ok(Outcome::Cached(file)),
+                    _ => Ok(Outcome::NotStaged),
+                })
+                .is_ok()
+            {
+                self.updates.startup = true;
+                self.updates.state = Verifying;
+            } else {
+                self.arm_timer();
+            }
         } else {
             self.arm_timer();
         }
@@ -539,6 +595,7 @@ impl App {
         unsafe {
             KillTimer(self.h, TIMER);
         }
+        self.updates.timer_failed = false;
         let cooldown = self.updates.schedule.cooldown(now());
         if cooldown > 0 {
             self.updates.state = Failed(Error::RetryAfter(cooldown));
@@ -635,7 +692,8 @@ impl App {
                 self.set_ready(None);
                 Offer(v)
             }
-            Ok(Outcome::Existing(ready)) => {
+            Ok(Outcome::NotStaged) => Idle,
+            Ok(Outcome::Existing(ready) | Outcome::Cached(ready)) => {
                 self.set_ready(Some(ready));
                 Pending
             }
@@ -723,16 +781,18 @@ impl App {
                             outcome
                         };
                         let aborted = matches!(result, Err(Error::Cancelled));
-                        self.updates.startup &= matches!(result, Ok(Outcome::Existing(_)));
+                        let local = matches!(result, Ok(Outcome::Cached(_) | Outcome::NotStaged));
+                        self.updates.startup &=
+                            matches!(result, Ok(Outcome::Existing(_) | Outcome::Cached(_)));
                         let completed = matches!(
                             result,
                             Ok(Outcome::Existing(_) | Outcome::Current | Outcome::Downloaded(..))
                         );
-                        if !completed {
+                        if !completed && !local {
                             self.updates.schedule.etag = None;
                         }
                         self.updates.state = self.finish_fetch(auto, result);
-                        if !aborted {
+                        if !aborted && !local {
                             if let Failed(e) = self.updates.state {
                                 self.updates.schedule.etag = None;
                                 if let Error::RetryAfter(delay) = e {

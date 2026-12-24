@@ -416,7 +416,7 @@ fn binding_matrix() {
     ];
     let mut initial = Config::default();
     assert_eq!(initial.active().name, "General");
-    assert_eq!(initial.active().target, Everywhere);
+    assert_eq!(initial.active().target, Binding::Unselected);
     initial.top = true;
     initial.edit().rows[0].on = true;
     for source in &modes {
@@ -450,7 +450,7 @@ fn binding_matrix() {
             cfg.put(copy, false).unwrap();
             assert_eq!(cfg.active().target, want);
             cfg.put(Profile::new("Blank"), false).unwrap();
-            assert_eq!(cfg.active().target, Everywhere);
+            assert_eq!(cfg.active().target, Binding::Unselected);
             let mut saved = Config::decode(&cfg.encode()).unwrap();
             assert_eq!(saved, cfg);
             for index in [0, 1] {
@@ -633,6 +633,7 @@ fn input_refusals_require_a_streak_and_clear_on_success() {
 #[test]
 fn delete_each_slot_preserves_surviving_selections() {
     let mut base = Config::default();
+    base.edit().choose_target(Binding::Everywhere, false);
     assert_eq!(base.active().check(), Err(Issue::Empty));
     base.edit().choose_target(Binding::Unselected, false);
     assert_eq!(base.active().check(), Err(Issue::NoTarget));
@@ -1167,13 +1168,14 @@ fn rapid_sessions_cancel_deadlines_and_release_only_owned_holds() {
 fn dynamic_rows_survive_edits_and_storage() {
     let mut c = Config::default();
     let first = c.active().clone();
-    assert_eq!(first.target, Binding::Everywhere);
+    assert_eq!(first.target, Binding::Unselected);
     assert!(first.automatic && !first.low_load() && first.enabled_rows() == 0);
     assert_eq!(
         first.rows.iter().map(|r| KEYS[r.key].0).collect::<Vec<_>>(),
         ["1", "2", "3", "4", "5", "Q", "Space", "LButton", "RButton"]
     );
     c.put(Profile::new("Work"), false).unwrap();
+    c.edit().choose_target(Binding::Everywhere, false);
     for i in 0..6 {
         assert!(c.edit().append());
         assert_eq!(c.active().rows[9 + i], Row::EMPTY);
@@ -1259,7 +1261,7 @@ fn named_profiles_and_explicit_targets() {
             ][..],
         ),
         (
-            Binding::Everywhere,
+            Binding::Unselected,
             Badge::Neutral,
             &[
                 "General",
@@ -1347,6 +1349,7 @@ fn adaptive_controls_and_interruptible_reflow() {
             (1080, 754),
             (1280, 720),
             (1366, 768),
+            (1600, 900),
             (1920, 1080),
             (2560, 1440),
             (3840, 2160),
@@ -1359,6 +1362,21 @@ fn adaptive_controls_and_interruptible_reflow() {
             for n in 1..=15 {
                 let frame = Layout::for_rows(w, h, dpi, n);
                 assert_eq!(frame.small, n <= 5);
+                if frame.small {
+                    assert_eq!(frame.left.h, frame.right.h);
+                    let top = frame.at(Key(0)).y - (frame.left.y + 79);
+                    let bottom = frame.left.y + frame.left.h - 1 - (frame.at(Key(n - 1)).y + 34);
+                    assert!(top >= 0 && bottom >= 0 && top.abs_diff(bottom) <= 1);
+                    assert!((36..=48).contains(&frame.step));
+                    for i in 0..n {
+                        let r = frame.at(Key(i));
+                        assert_eq!(r.h, 34);
+                        assert_eq!(r.y, frame.at(Key(0)).y + i as i32 * frame.step);
+                        for c in [On(i), Interval(i), Hold(i), Remove(i)] {
+                            assert_eq!(frame.at(c).y, r.y);
+                        }
+                    }
+                }
                 for (index, &(c, d)) in frame.items.iter().enumerate() {
                     assert_eq!(frame.hit(d.x + d.w / 2, d.y + d.h / 2), Some(c));
                     assert!(
@@ -1428,5 +1446,139 @@ fn adaptive_controls_and_interruptible_reflow() {
             assert_eq!(next.items, flow.to.items)
         }
         current = next;
+    }
+}
+
+#[test]
+fn repeated_row_edits_retarget_the_visible_layout_and_persist_once() {
+    use hecloop::layout::{Control::*, *};
+    let mut config = Config::default();
+    let mut visible = Layout::for_rows(1080, 754, 96, DEFAULT_ACTION_ROWS);
+    let mut edit = |target: usize, remove: Option<usize>| {
+        let p = config.edit();
+        let removed = remove.map(|index| (index, p.rows[index]));
+        if let Some(index) = remove {
+            assert!(p.remove(index));
+        } else {
+            assert!(p.append());
+        }
+        assert_eq!(p.rows.len(), target);
+        let saved = Config::decode(&config.encode()).unwrap();
+        assert_eq!(config, saved);
+        let to = Layout::for_rows(1080, 754, 96, target);
+        let mut frame = to.clone();
+        let flow = Reflow {
+            from: std::mem::take(&mut visible),
+            to,
+            removed,
+            start: std::time::Instant::now(),
+        };
+        flow.sample(&mut frame, 0);
+        assert_eq!(frame.left, flow.from.left);
+        for i in 0..target {
+            let old = i + usize::from(remove.is_some_and(|k| k <= i));
+            if old < flow.from.count && flow.from.interactive(Key(old)) {
+                assert_eq!(frame.at(Key(i)), flow.from.at(Key(old)));
+            }
+        }
+        flow.sample(&mut frame, 75);
+        for i in 0..target {
+            for c in [On(i), Key(i), Interval(i), Hold(i), Remove(i)] {
+                if frame.interactive(c) {
+                    let r = frame.at(c);
+                    assert_eq!(frame.hit(r.x + r.w / 2, r.y + r.h / 2), Some(c));
+                }
+            }
+        }
+        visible = frame;
+    };
+    for n in (1..DEFAULT_ACTION_ROWS).rev() {
+        edit(n, Some(n - 1));
+    }
+    for n in 2..=MAX_ACTION_ROWS {
+        edit(n, None);
+    }
+    for n in (1..MAX_ACTION_ROWS).rev() {
+        edit(n, Some(n / 2));
+    }
+    assert!(!config.edit().remove(0));
+    assert_eq!(config.active().rows.len(), 1);
+}
+
+#[test]
+fn row_fades_and_movement_share_one_timeline() {
+    use hecloop::layout::*;
+    for n in 1..MAX_ACTION_ROWS {
+        for (a, b) in [(n, n + 1), (n + 1, n)] {
+            let flow = Reflow {
+                from: Layout::for_rows(1080, 754, 96, a),
+                to: Layout::for_rows(1080, 754, 96, b),
+                removed: (b < a).then_some((b, Row::EMPTY)),
+                start: std::time::Instant::now(),
+            };
+            assert_eq!(flow.duration_ms(), if n == 5 { 280 } else { 200 });
+            let mut frame = flow.to.clone();
+            flow.sample(&mut frame, flow.duration_ms());
+            assert_eq!(frame.items, flow.to.items);
+            assert_eq!(frame.content, 1.);
+            assert!(frame.opacity[..b].iter().all(|v| *v == 1.));
+        }
+    }
+    assert_eq!(Reflow::deleted_alpha(0), 1.);
+    assert_eq!(Reflow::deleted_alpha(160), 0.);
+}
+
+#[test]
+fn unselected_profiles_cannot_start_and_manual_targets_survive() {
+    for name in ["General", "PoE and D4", "Тест 123", ""] {
+        let mut p = Profile::new(name);
+        assert_eq!(p.target, Binding::Unselected);
+        if name.is_empty() {
+            continue;
+        }
+        p.rows[0].on = true;
+        assert_eq!(p.check(), Err(Issue::NoTarget));
+        p.choose_target(Binding::Everywhere, false);
+        p.name = "Diablo".into();
+        p.infer_target();
+        assert_eq!(p.target, Binding::Everywhere);
+        assert_eq!(Profile::import(&p.export()), Some(p));
+    }
+    let mut legacy = Config::default();
+    legacy.edit().target = Binding::Everywhere;
+    assert_eq!(Config::decode(&legacy.encode()), Some(legacy));
+}
+
+#[test]
+fn fixed_header_and_activation_spacing_at_every_count() {
+    use hecloop::layout::{Control::*, *};
+    for dpi in [96, 120, 144, 168, 192] {
+        for (w, h) in [
+            (960, 700),
+            (1080, 754),
+            (1280, 720),
+            (1366, 768),
+            (1600, 900),
+            (1920, 1080),
+            (1920, 1200),
+            (2560, 1440),
+            (2560, 1600),
+            (3840, 2160),
+        ] {
+            let first = Layout::for_rows(w, h, dpi, 1);
+            for count in 1..=15 {
+                let l = Layout::for_rows(w, h, dpi, count);
+                assert_eq!(l.scale, first.scale);
+                for control in [Add, Subtract] {
+                    let r = first.at(control);
+                    assert_eq!(l.at(control), r);
+                    assert_eq!(l.hit(r.x + 15, r.y + 15), Some(control));
+                }
+                let button = l.at(Start);
+                let gap = l.at(Hot).y - 26 - (button.y + button.h);
+                assert!(gap >= 10);
+                assert!(l.at(Hot).y + l.at(Hot).h <= l.at(Process).y - 31);
+            }
+        }
     }
 }
