@@ -747,37 +747,44 @@ impl App {
             (
                 l("Профили", "Profiles"),
                 l(
-                    "Новый профиль пуст. Выберите цель и действия.",
-                    "New profiles need a target and enabled actions.",
+                    "Новый профиль пуст. В меню «…» можно создать,",
+                    "New profiles start empty. Use … to create, copy,",
                 ),
                 l(
-                    "В меню «…» — создание, копирование, импорт,",
-                    "Use the … menu to create, duplicate,",
-                ),
-                l(
-                    "экспорт и переименование профилей.",
+                    "скопировать, переименовать и перенести профиль.",
                     "rename, import or export profiles.",
                 ),
+                "",
                 "",
             ),
             (
                 l("Режимы работы", "Target modes"),
                 l(
                     "«Работать везде» — любое активное окно.",
-                    "Work everywhere sends input to any active window.",
+                    "Work everywhere targets the foreground window.",
                 ),
                 l(
-                    "Path of Exile и Diablo — только игры этой серии.",
-                    "Path of Exile and Diablo filter by game series.",
+                    "Авто — игры выбранной серии. Вручную — одно",
+                    "Auto targets a game series. Manual targets one",
                 ),
                 l(
-                    "Вручную — выбранное окно. В этих режимах ввод",
-                    "Manual mode targets one window. In either case,",
+                    "окно. Потеря фокуса цели приостанавливает ввод.",
+                    "window. Input pauses when the target loses focus.",
+                ),
+                "",
+            ),
+            (
+                language::setting(LOW_LOAD_SETTING, self.cfg.en),
+                l(
+                    "Разносит повторы во времени. Минимум — 500 мс.",
+                    "Spreads repeats out, with a 500 ms minimum.",
                 ),
                 l(
-                    "на паузе, если окно свёрнуто или неактивно.",
-                    "minimizing or switching away pauses input.",
+                    "Исходные интервалы сохраняются в профиле.",
+                    "Your original intervals stay in the profile.",
                 ),
+                "",
+                "",
             ),
             (
                 l("Системный трей", "System tray"),
@@ -804,10 +811,11 @@ impl App {
         {
             let x = 26 + col as i32 * 447;
             g.label(at(x, 62, 390, 26), title, 17, t.fg, true, false);
-            for row in first..first + count {
+            // The compact right column has one extra row. Both columns
+            // share one scroll position when troubleshooting is expanded.
+            let right = [0, 60, 138, 198, 240];
+            for row in first..first + count + col {
                 let i = 4 * col + row;
-                // The mode description needs four lines, the tray only one.
-                let right = [0, 83, 183, 229];
                 let y = 94
                     + if col == 0 {
                         (row - first) as i32 * step
@@ -815,9 +823,13 @@ impl App {
                         right[row] - right[first]
                     };
                 let (name, a, b, c, e) = rows[i];
-                glyph(g, d.x + x, d.y + y + 2, i, t);
+                if i == 6 {
+                    paint::leaf(g, d.x + x + 10, d.y + y + 11, t.accent)
+                } else {
+                    glyph(g, d.x + x, d.y + y + 2, i - usize::from(i > 6), t);
+                }
                 g.label(at(x + 32, y, 365, 22), name, 15, t.fg, true, false);
-                if i == 7 {
+                if i == 8 {
                     for (j, (c, text)) in [
                         (
                             if self.cfg.dark { 0x596477 } else { 0xa6aebc },

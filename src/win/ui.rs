@@ -158,6 +158,7 @@ pub struct App {
     pub badge: Badge,
     pub profile_dialog: Option<ProfileDialog>,
     pub interval: Option<(usize, String)>,
+    pub interval_invalid: bool,
     pub notice: String,
     pub info: Option<help::Panel>,
     pub updates: updates::Updates,
@@ -203,7 +204,13 @@ impl App {
         if let Some(mode) = Binding::SWITCHES.get(i) {
             return &self.cfg.active().target == mode;
         }
-        [self.cfg.top, self.cfg.tray, self.startup, self.cfg.single][i - 3]
+        [
+            self.cfg.active().low_load_mode_enabled,
+            self.cfg.top,
+            self.cfg.tray,
+            self.startup,
+            self.cfg.single,
+        ][i - LOW_LOAD_SETTING]
     }
     pub fn available(&self, c: Control) -> bool {
         if self.file_job.is_some() && !matches!(c, Minimize | Maximize | Close) {
@@ -212,7 +219,7 @@ impl App {
         if self.running {
             return matches!(
                 c,
-                Start | Setting(3) | Info | Minimize | Maximize | Close | Theme(_) | Lang(_)
+                Start | Setting(4) | Info | Minimize | Maximize | Close | Theme(_) | Lang(_)
             );
         }
         match c {
@@ -254,6 +261,32 @@ impl App {
         }
         if !self.notice.is_empty() {
             return &self.notice;
+        }
+        if self.interval_invalid {
+            let low = self.cfg.active().low_load_mode_enabled;
+            if low
+                && self
+                    .interval
+                    .as_ref()
+                    .and_then(|(_, text)| text.parse::<u32>().ok())
+                    .is_some_and(|ms| ms < LOW_LOAD_MIN_MS)
+            {
+                return self.l(
+                    "В режиме низкой нагрузки минимальный интервал — 500 мс.",
+                    "The minimum interval in Low Load Mode is 500 ms.",
+                );
+            }
+            return if low {
+                self.l(
+                    "Введите целое число от 500 до 600000 мс. Esc отменяет ввод.",
+                    "Enter a whole number from 500 to 600000 ms. Esc cancels the edit.",
+                )
+            } else {
+                self.l(
+                    "Введите целое число от 1 до 600000 мс. Esc отменяет ввод.",
+                    "Enter a whole number from 1 to 600000 ms. Esc cancels the edit.",
+                )
+            };
         }
         if self.keyboard {
             return "";
@@ -363,6 +396,7 @@ impl App {
         let old = self.hover;
         let old_text = self.hint();
         let repaint = !self.notice.is_empty()
+            || matches!(next, Some(Interval(_))) && self.cfg.active().low_load_mode_enabled
             || next.is_some_and(|c| language::tip(c, self.cfg.en) != old_text);
         self.motion.point(old, next, std::time::Instant::now());
         self.hover = next;
@@ -620,16 +654,53 @@ impl App {
             }
         }
     }
-    pub fn commit_interval(&mut self) {
-        if let Some((i, s)) = self.interval.take() {
-            if let Ok(ms) = s.parse::<u32>()
-                && ms > 0
-            {
-                self.cfg.edit().rows[i].ms = ms.min(MAX_MS);
-                self.changed();
-            }
+    fn discard_interval(&mut self) {
+        self.interval_invalid = false;
+        if let Some((i, _)) = self.interval.take() {
             self.damage_control(Interval(i));
+            self.foot();
         }
+    }
+    pub fn commit_interval(&mut self) -> bool {
+        let Some((i, text)) = &self.interval else {
+            return true;
+        };
+        let i = *i;
+        let Some(ms) = parse_interval(text, self.cfg.active().low_load_mode_enabled) else {
+            self.interval_invalid = true;
+            self.focus = Some(Interval(i));
+            self.damage_control(Interval(i));
+            self.foot();
+            return false;
+        };
+        if self.cfg.active().rows[i].ms != ms {
+            self.cfg.edit().rows[i].ms = ms;
+            self.changed();
+        }
+        self.discard_interval();
+        true
+    }
+    pub(super) fn paste_interval(&mut self, i: usize, text: &str) {
+        if !self.available(Interval(i)) {
+            return;
+        }
+        let text = text.trim();
+        let draft = &mut self.interval.get_or_insert((i, String::new())).1;
+        if self.interval_invalid {
+            draft.clear();
+        }
+        if text.is_empty()
+            || !text.bytes().all(|c| c.is_ascii_digit())
+            || draft.len() + text.len() > 6
+        {
+            draft.clear();
+            self.interval_invalid = true;
+        } else {
+            draft.push_str(text);
+            self.interval_invalid = false;
+        }
+        self.damage_control(Interval(i));
+        self.foot();
     }
     pub fn toggle(&mut self) {
         if self.updates.locked() {
@@ -644,7 +715,9 @@ impl App {
             return;
         }
         self.end_help();
-        self.commit_interval();
+        if !self.running && !self.commit_interval() {
+            return;
+        }
         if self.running {
             self.worker.send(worker::Command::Stop);
             self.running = false;
@@ -713,18 +786,22 @@ impl App {
         true
     }
     pub fn option_click(&mut self, i: usize) {
-        let before: [bool; 7] = std::array::from_fn(|k| self.option(k));
+        if !self.available(Setting(i)) {
+            return;
+        }
+        let before: [bool; SETTING_COUNT] = std::array::from_fn(|k| self.option(k));
         let v = !self.option(i);
         match i {
             0..=2 => self.cfg.edit().target.toggle(i),
-            3 => {
+            LOW_LOAD_SETTING => self.cfg.edit().low_load_mode_enabled = v,
+            4 => {
                 if !self.set_top(v) {
                     return;
                 }
                 self.cfg.top = v
             }
-            4 => self.cfg.tray = v,
-            5 => {
+            5 => self.cfg.tray = v,
+            6 => {
                 if registry::set_startup(v).is_err() {
                     self.warning(
                         "Не удалось изменить автозапуск",
@@ -734,7 +811,7 @@ impl App {
                 }
                 self.startup = v
             }
-            6 => self.cfg.single = v,
+            7 => self.cfg.single = v,
             _ => return,
         }
         if i < 3 {
@@ -750,9 +827,10 @@ impl App {
             }
         }
         self.schedule_motion();
-        if i != 5 {
+        if i != 6 {
             self.changed();
         }
+        self.tray.repaint();
         self.redraw()
     }
     pub fn click(&mut self, c: Control) {
@@ -760,7 +838,9 @@ impl App {
         if !self.available(c) {
             return;
         }
-        self.commit_interval();
+        if !self.commit_interval() {
+            return;
+        }
         self.focus = Some(c);
         match c {
             On(i) => {
@@ -787,10 +867,7 @@ impl App {
                 self.schedule_motion();
                 self.damage_control(c)
             }
-            Interval(i) => {
-                self.interval = Some((i, String::new()));
-                self.damage_control(c)
-            }
+            Interval(_) => self.damage_control(c),
             Start => self.toggle(),
             Setting(i) => self.option_click(i),
             Minimize | Maximize | Close => unsafe {
@@ -1344,7 +1421,17 @@ impl App {
             }
             return;
         }
-        self.commit_interval();
+        if !self.commit_interval() {
+            if matches!(
+                self.layout.hit(x, y),
+                Some(Close | Minimize | Setting(LOW_LOAD_SETTING))
+            ) {
+                self.discard_interval();
+            } else {
+                self.down = None;
+                return;
+            }
+        }
         self.motion(x, y);
         self.cancel_tip();
         let c = self.layout.hit(x, y).filter(|c| self.available(*c));
@@ -1431,17 +1518,23 @@ impl App {
             && self.available(Interval(i))
             && (ch.is_ascii_digit() || ch == '\x08')
         {
+            let was_invalid = self.interval_invalid;
             let (_, s) = self.interval.get_or_insert((i, String::new()));
+            if self.interval_invalid {
+                self.interval_invalid = false;
+                if ch != '\x08' {
+                    s.clear();
+                }
+            }
             if ch == '\x08' {
                 s.pop();
-            } else if s.len() < 6 {
+            } else if s.len() < 7 {
+                // Retain an overflow digit so an overlong number never becomes
+                // an accidentally valid six-digit interval.
                 s.push(ch)
             }
-            if let Ok(ms) = s.parse::<u32>()
-                && ms > 0
-            {
-                self.cfg.edit().rows[i].ms = ms.min(MAX_MS);
-                self.changed();
+            if was_invalid {
+                self.foot();
             }
             self.damage_control(Interval(i));
         }
@@ -1551,7 +1644,9 @@ impl App {
             if let Some(c) = self.focus {
                 self.damage_control(c)
             }
-            self.commit_interval();
+            if !self.commit_interval() {
+                return;
+            }
             let next = if unsafe { GetKeyState(VK_SHIFT as i32) } < 0 {
                 -1
             } else {
@@ -1578,7 +1673,7 @@ impl App {
             return;
         }
         if key == VK_ESCAPE {
-            self.commit_interval();
+            self.discard_interval();
             if let Some(c) = self.focus.take() {
                 self.damage_control(c)
             }
@@ -1600,15 +1695,27 @@ impl App {
             } else if let Interval(i) = c {
                 match key {
                     VK_UP | VK_DOWN => {
-                        self.commit_interval();
+                        if !self.commit_interval() {
+                            return;
+                        }
+                        let low = self.cfg.active().low_load_mode_enabled;
                         let r = &mut self.cfg.edit().rows[i];
-                        r.ms = (r.ms as i32 + if key == VK_UP { 1 } else { -1 })
-                            .clamp(1, MAX_MS as i32) as u32;
+                        let old = r.effective_ms(low);
+                        let value = (old as i32 + if key == VK_UP { 1 } else { -1 })
+                            .clamp(minimum_ms(low) as i32, MAX_MS as i32)
+                            as u32;
+                        if old == value {
+                            return;
+                        }
+                        r.ms = value;
                         self.changed();
                         self.damage_control(c)
                     }
-                    VK_RETURN => self.commit_interval(),
+                    VK_RETURN => {
+                        self.commit_interval();
+                    }
                     VK_DELETE => {
+                        self.discard_interval();
                         self.interval = Some((i, String::new()));
                         self.damage_control(c)
                     }

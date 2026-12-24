@@ -4,6 +4,12 @@
 
 ## English
 
+### 3.3.0
+
+- Low Load Mode spreads repeats across rows and temporarily applies a 500 ms minimum per key. Each profile stores its own choice and original intervals.
+- Interval edits are validated before use. Coincident repeats of the same key are merged and late wakes no longer trigger an immediate catch-up press.
+- Updated the settings and tray menus, Help and category dividers. See the [release notes](docs/releases/3.3.0.md).
+
 ### 3.2.6
 
 - Edit and filter actions, activation options, windows and profiles from the keyboard. Search understands aliases and the other keyboard layout.
@@ -72,6 +78,12 @@
 - Rebuilt the interface with Win32, Direct2D, and DirectWrite.
 
 ## Русский
+
+### 3.3.0
+
+- Режим низкой нагрузки разносит повторы строк во времени и временно задаёт минимум 500 мс для каждой клавиши. Профили хранят выбор режима и исходные интервалы.
+- Программа проверяет интервалы перед применением, объединяет совпавшие повторы одной клавиши и пропускает запоздавшие повторы без мгновенного догоняющего нажатия.
+- Обновлены настройки, меню трея, справка и разделители категорий. Подробности в [описании выпуска](docs/releases/3.3.0.md).
 
 ### 3.2.6
 

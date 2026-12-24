@@ -38,6 +38,22 @@ impl Binding {
 }
 pub const SLOTS: usize = 24;
 pub const MAX_MS: u32 = 600_000;
+pub const LOW_LOAD_MIN_MS: u32 = 500;
+pub const SNAPSHOT_VERSION: u8 = 4;
+const LOW_LOAD_FLAG: u8 = 0x80;
+
+pub fn minimum_ms(low_load: bool) -> u32 {
+    if low_load { LOW_LOAD_MIN_MS } else { 1 }
+}
+
+pub fn parse_interval(s: &str, low_load: bool) -> Option<u32> {
+    if s.len() > 6 || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse()
+        .ok()
+        .filter(|ms| (minimum_ms(low_load)..=MAX_MS).contains(ms))
+}
 pub const SIZE: usize = 772;
 #[derive(Default, Copy, Clone, Debug, Eq, PartialEq)]
 pub struct Row {
@@ -46,8 +62,15 @@ pub struct Row {
     pub on: bool,
     pub hold: bool,
 }
+impl Row {
+    pub fn effective_ms(self, low_load: bool) -> u32 {
+        self.ms.max(minimum_ms(low_load && !self.hold))
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Profile {
+    pub low_load_mode_enabled: bool,
     pub name: String,
     pub target: Binding,
     pub rows: [Row; 10],
@@ -198,7 +221,10 @@ impl Config {
         for (i, p) in self.profiles.iter().enumerate() {
             if let Some(p) = p {
                 out.push(i as u8);
-                out.push(p.target.code());
+                if p.low_load_mode_enabled {
+                    out[4] = SNAPSHOT_VERSION;
+                }
+                out.push(p.mode_byte());
                 out.extend(p.legacy());
             }
         }
@@ -210,6 +236,8 @@ impl Config {
             data,
             if v1 {
                 b"TKC3\x01\0\0\0"
+            } else if data.get(4) == Some(&SNAPSHOT_VERSION) {
+                b"TKC3\x04\0\0\0"
             } else if data.get(4) == Some(&3) {
                 b"TKC3\x03\0\0\0"
             } else {
@@ -238,7 +266,11 @@ impl Config {
             if slot.is_some() {
                 return None;
             }
-            *slot = Some(Profile::record(&part[1..], v1)?);
+            *slot = Some(Profile::record(
+                &part[1..],
+                v1,
+                bytes[4] == SNAPSHOT_VERSION,
+            )?);
         }
         c.profiles[0].as_ref()?;
         c.profiles[c.current].as_ref()?;
@@ -290,6 +322,7 @@ impl Profile {
     pub fn new(name: &str) -> Self {
         Self {
             name: name.into(),
+            low_load_mode_enabled: false,
             target: Binding::Unselected,
             hot: keys::MIDDLE,
             rows: [1, 2, 3, 4, 5, 6, 26, 59, 111, 112].map(|key| Row {
@@ -420,32 +453,55 @@ impl Profile {
         }
         profile.valid().then_some(profile)
     }
+    // Use a versioned bit in the target byte. Old readers must never silently
+    // discard this setting, and existing records keep their exact size.
+    fn mode_byte(&self) -> u8 {
+        self.target.code()
+            | if self.low_load_mode_enabled {
+                LOW_LOAD_FLAG
+            } else {
+                0
+            }
+    }
     pub fn export(&self) -> Vec<u8> {
         let mut b = b"TKP3\x02\0\0\0".to_vec();
-        b.push(self.target.code());
+        if self.low_load_mode_enabled {
+            b[4] = 3;
+        }
+        b.push(self.mode_byte());
         b.extend(self.legacy());
         seal(b)
     }
     pub fn import(b: &[u8]) -> Option<Self> {
         let v1 = b.get(4) == Some(&1);
+        let v3 = b.get(4) == Some(&3);
         Self::record(
             &verify(
                 b,
                 if v1 {
                     b"TKP3\x01\0\0\0"
+                } else if v3 {
+                    b"TKP3\x03\0\0\0"
                 } else {
                     b"TKP3\x02\0\0\0"
                 },
             )?[8..],
             v1,
+            v3,
         )
     }
-    fn record(bytes: &[u8], v1: bool) -> Option<Self> {
+    fn record(bytes: &[u8], v1: bool, has_flags: bool) -> Option<Self> {
         if v1 {
             return Self::from_legacy(bytes);
         }
         let (&mode, record) = bytes.split_first()?;
         let mut profile = Self::from_legacy(record)?;
+        let mode = if has_flags {
+            profile.low_load_mode_enabled = mode & LOW_LOAD_FLAG != 0;
+            mode & !LOW_LOAD_FLAG
+        } else {
+            mode
+        };
         profile.target = match (mode, profile.target) {
             (0, Binding::Diablo) => Binding::Unselected,
             (1, Binding::Diablo) => Binding::Everywhere,

@@ -112,11 +112,12 @@ impl Layout {
                 rect(r + 20, y + 355 - k - j - compact / 13, rw - 40, 38),
             ),
         ]);
-        let gap = (ch - 530 + compact) / 7;
-        for i in 0..7 {
+        let settings_y = y + 465 - compact;
+        let boundary = |i| settings_y + (ch - 523 + compact) * i as i32 / SETTING_COUNT as i32;
+        for i in 0..SETTING_COUNT {
             items.push((
                 Setting(i),
-                rect(r + 16, y + 467 - compact + i as i32 * gap, rw - 32, gap),
+                rect(r + 16, boundary(i), rw - 32, boundary(i + 1) - boundary(i)),
             ))
         }
         let mut layout = Self {
@@ -158,6 +159,8 @@ impl Layout {
     }
 }
 
+pub const SETTING_COUNT: usize = 8;
+pub const LOW_LOAD_SETTING: usize = 3;
 pub const MENU_WIDTH: i32 = 340;
 pub const MENU_HEIGHT: i32 = 626;
 /// The anchor and work area are in virtual-screen pixels, including negative origins.

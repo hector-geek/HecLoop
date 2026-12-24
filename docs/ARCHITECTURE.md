@@ -89,10 +89,20 @@ The first allowed update check precedes the periodic timer. A 304 requires a cac
 
 Raw Input provides signed vertical wheel deltas. The first 120 units in the selected direction toggle immediately. Reversing direction discards a partial step. A gap of at least 200 ms between message timestamps starts a new gesture. HecLoop ignores its own tagged packets and suppresses activation for gestures over its UI. No wheel timer is required. Profile changes and power transitions reset the input state.
 
-The registry snapshot uses format 3 when any profile has wheel activation. This lets 3.2.4 detect newer data before attempting recovery from an older snapshot. Other assignments retain format 2. Single-profile exports retain the existing `.tkc` layout. The reader distinguishes retired IDs from invalid data. An unsupported activation or enabled action prevents starting. A disabled legacy row can remain unchanged.
+When Low Load Mode is off in all profiles, the registry snapshot uses format 3 for wheel activation. This lets 3.2.4 detect newer data before attempting recovery from an older snapshot. Without either feature the snapshot remains at format 2. Profiles with Low Load Mode off use the existing `.tkc` export layout. The reader distinguishes retired IDs from invalid data. An unsupported activation or enabled action prevents starting. A disabled legacy row can remain unchanged.
 
 ## Search, selection and profile icons
 
 [Search](../src/search.rs) builds a local index of allowed entries when a list opens. Exact visible names precede technical names and synonyms, then prefixes, substrings, groups and alternate-layout matches. Each group follows its strongest match. Ties retain catalog order. [Dropdown state](../src/win/dropdown.rs) separates UTF-8 cursor and selection boundaries, hover, keyboard position and stored ID. Painting and hit testing use the same visible row rectangles. Only a visible result can be accepted. Mouse scrolling and keyboard navigation stay inside the popup.
 
 A scan updates the process entries without replacing the editor. Reopening during a pending scan discards its results and requests fresh data. Selection checks the live process, PID, creation time and executable path. A heading or window title cannot authorize automation. Icons use the explicit game mode, then a recognized manual image, then whole name tokens. An ambiguous name stays neutral. Icons are computed in memory and reuse the settings glyphs. The header uses the measured brand width, content origin and remaining space before the window controls.
+
+## Timing and Low Load Mode
+
+A profile stores `low_load_mode_enabled` and the original row intervals. The interval editor owns a draft. Only a valid commit changes the profile. The field renderer and the worker snapshot use `Row::effective_ms`. The worker alone holds deadlines. The configuration snapshot uses TKC3 format 4 if any profile needs the new flag. An enabled profile exports as TKP3 format 3. Bit 7 of the mode byte carries the flag inside the CRC. Older formats default to off. Only the lower bits select the target.
+
+Both modes use the same ten clocks. One tick merges identical repeat actions in a fixed bit set and advances their clocks independently. Missed periods are discarded. If less than half a period remains after a late wake, the next full period starts at that wake. Focus recovery starts a fresh phase. Before sending, the worker checks the key state, the current target and the command generation. A Stop request advances the generation before waking the worker. Pending releases always have priority.
+
+Low Load Mode sets the repeat floor to 500 ms. For N enabled repeat rows, the next repeat can start no earlier than 500/N ms after the previous send completes, rounded up to a clock tick. A rotating cursor resolves ties. The same key has a shared 500 ms deadline across rows. Holds and releases bypass these gates. No repeat queue, extra thread or periodic UI timer is needed.
+
+The action and activation lists share one geometry calculation. At a change of visible group the layout reserves 6 DIP, a 2 DIP separator and 4 DIP before the next header. Only item rectangles accept clicks.

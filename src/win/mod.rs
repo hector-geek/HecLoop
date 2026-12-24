@@ -254,6 +254,7 @@ fn start() {
             badge: Badge::Neutral,
             profile_dialog: None,
             interval: None,
+            interval_invalid: false,
             notice: String::new(),
             info: None,
             updates: updates::Updates::new(),
@@ -793,7 +794,10 @@ impl App {
                         if let Some(n) = &mut self.profile_dialog {
                             n.select_all();
                             self.redraw()
-                        } else if let Some(Control::Interval(i)) = self.focus {
+                        } else if let Some(Control::Interval(i)) = self.focus
+                            && self.available(Control::Interval(i))
+                        {
+                            self.interval_invalid = false;
                             self.interval = Some((i, String::new()));
                             self.redraw()
                         }
@@ -1005,7 +1009,9 @@ impl App {
             if !b.is_null() {
                 let p = GlobalLock(b) as *const u16;
                 if !p.is_null() {
-                    let s = text(std::slice::from_raw_parts(p, (GlobalSize(b) / 2).min(256)));
+                    let units = std::slice::from_raw_parts(p, (GlobalSize(b) / 2).min(256));
+                    let terminated = units.contains(&0);
+                    let s = text(units);
                     GlobalUnlock(b);
                     if let Some(n) = self.profile_dialog.as_mut() {
                         n.insert(s.trim());
@@ -1016,10 +1022,8 @@ impl App {
                             menu.insert(&s);
                             self.repaint_menu(old);
                         }
-                    } else if s.trim().chars().all(|c| c.is_ascii_digit()) {
-                        for c in s.trim().chars().filter(|c| !c.is_control()) {
-                            self.character(c);
-                        }
+                    } else if let Some(Control::Interval(i)) = self.focus {
+                        self.paste_interval(i, if terminated { &s } else { "" });
                     }
                 }
             }

@@ -170,7 +170,7 @@ impl App {
                     &format!(
                         "{} {} {}",
                         l("Интервал", "Interval"),
-                        profile.rows[i].ms,
+                        profile.rows[i].effective_ms(profile.low_load_mode_enabled),
                         l("мс", "ms")
                     ),
                 ),

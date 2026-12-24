@@ -193,6 +193,9 @@ pub struct Popup {
 }
 const START: i32 = 50;
 const HEADER: i32 = 28;
+pub(super) const SEPARATOR_HEIGHT: i32 = 2;
+pub(super) const SEPARATOR_AFTER: i32 = 4;
+const GROUP_BREAK: i32 = 6 + SEPARATOR_HEIGHT + SEPARATOR_AFTER;
 impl Popup {
     pub fn new(
         list: List,
@@ -346,7 +349,12 @@ impl Popup {
             for i in (0..n).rev() {
                 let header =
                     self.group(i).is_some() && (i + 1 == n || self.group(i) != self.group(i + 1));
-                let next = h + self.height() + HEADER * i32::from(header);
+                // Walking backwards, the last row of each group pays for
+                // its sticky heading and, between groups, the separator.
+                let next = h
+                    + self.height()
+                    + HEADER * i32::from(header)
+                    + GROUP_BREAK * i32::from(header && i + 1 != n);
                 if next + self.reserved() > self.cap {
                     self.limit = i + 1;
                     break;
@@ -384,9 +392,11 @@ impl Popup {
         let mut y = d.y + START;
         let w = d.w - if self.limit > 0 { 22 } else { 14 };
         for i in self.top..self.filtered.len() {
-            let header = self
-                .starts_group(i, self.top)
-                .then(|| rect(d.x + 7, y, w, HEADER));
+            let starts = self.starts_group(i, self.top);
+            if starts && i != self.top {
+                y += GROUP_BREAK;
+            }
+            let header = starts.then(|| rect(d.x + 7, y, w, HEADER));
             if header.is_some() {
                 y += HEADER
             }
@@ -729,7 +739,14 @@ mod tests {
                         let mut bottom = field.y + field.h;
                         for &(i, heading, r) in &m.rows {
                             if let Some(header) = heading {
-                                assert!(header.y >= bottom);
+                                if i == m.top {
+                                    assert_eq!(header.y, d.y + START);
+                                } else {
+                                    assert_eq!(header.y - bottom, 6 + 2 + 4);
+                                    for y in bottom..header.y {
+                                        assert_eq!(m.index(header.x + 10, y), None);
+                                    }
+                                }
                                 assert!(m.index(header.x + 2, header.y + 1).is_none());
                                 bottom = header.y + header.h
                             }

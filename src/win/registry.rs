@@ -186,7 +186,9 @@ impl Drop for WriteLock {
     }
 }
 fn recover(current: Option<&[u8]>, previous: Option<&[u8]>) -> Result<Config, ()> {
-    if current.is_some_and(|b| b.starts_with(b"TKC3") && b.get(4).is_some_and(|v| *v > 3)) {
+    if current
+        .is_some_and(|b| b.starts_with(b"TKC3") && b.get(4).is_some_and(|v| *v > SNAPSHOT_VERSION))
+    {
         return Err(());
     }
     previous.and_then(Config::decode).ok_or(())
@@ -313,7 +315,10 @@ impl Store {
             .map_err(|_| SaveError::Storage)?;
         if current != self.base {
             return Err(match current.as_deref() {
-                Some(b) if b.starts_with(b"TKC3") && b.get(4).is_some_and(|v| *v > 3) => {
+                Some(b)
+                    if b.starts_with(b"TKC3")
+                        && b.get(4).is_some_and(|v| *v > SNAPSHOT_VERSION) =>
+                {
                     SaveError::Unsupported
                 }
                 Some(b) if Config::decode(b).is_none() => SaveError::Corrupt,
@@ -510,7 +515,7 @@ fn isolated_migration_backup_and_conflict() {
         assert!(r.warning);
         assert_eq!(c.active(), &p);
         assert_eq!(k.get("Profile00", REG_BINARY).unwrap().unwrap(), b"bad");
-        r.key.set("Current", REG_BINARY, b"TKC3\x04\0\0\0").unwrap();
+        r.key.set("Current", REG_BINARY, b"TKC3\x05\0\0\0").unwrap();
         assert!(Store::read(&now, &format!(r"{old}\Missing"), &old).is_err());
     }
     unsafe {
@@ -578,6 +583,23 @@ pub(super) mod migration_tests {
         previous.edit().hot = 66;
         recovered.save(&previous).unwrap();
         assert_eq!(site.read().unwrap().1.encode(), original);
+    }
+    #[test]
+    fn low_load_round_trip_preserves_raw_intervals_and_previous_snapshot() {
+        let site = Sandbox::new();
+        let (mut db, mut cfg) = site.read().unwrap();
+        cfg.edit().rows[0].ms = 1;
+        db.save(&cfg).unwrap();
+        let old = cfg.encode();
+        cfg.edit().low_load_mode_enabled = true;
+        db.save(&cfg).unwrap();
+        assert_eq!(db.key.get("Previous", REG_BINARY).unwrap().unwrap(), old);
+        let (mut db, mut recovered) = site.read().unwrap();
+        assert_eq!(recovered, cfg);
+        assert_eq!(recovered.active().rows[0].effective_ms(true), 500);
+        recovered.edit().low_load_mode_enabled = false;
+        db.save(&recovered).unwrap();
+        assert_eq!(site.read().unwrap().1.encode(), old);
     }
     #[test]
     fn transfer_all_slots_once() {

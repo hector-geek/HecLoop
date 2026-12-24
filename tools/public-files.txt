@@ -47,6 +47,7 @@ docs/releases/3.2.3.md
 docs/releases/3.2.4.md
 docs/releases/3.2.5.md
 docs/releases/3.2.6.md
+docs/releases/3.3.0.md
 docs/screenshots/action-dark-ru.png
 docs/screenshots/activation-light-en.png
 docs/screenshots/help-dark-ru.png

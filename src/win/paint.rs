@@ -156,8 +156,35 @@ impl App {
         g.fill(rect(0, 0, l.w + 4, l.h + 4), 0, t.bg);
         let foot = l.footer();
         if g.visible(foot) && !self.hint().is_empty() {
+            let error = !self.notice.is_empty() || self.interval_invalid;
+            let custom = if !error
+                && let Some(Interval(i)) = self.motion.hint
+                && p.low_load_mode_enabled
+                && p.rows[i].effective_ms(true) != p.rows[i].ms
+            {
+                let original = p.rows[i].ms;
+                let applied = p.rows[i].effective_ms(true);
+                Some(if self.cfg.en {
+                    format!("Original interval: {original} ms. Temporarily using {applied} ms.")
+                } else {
+                    format!("Исходный интервал — {original} мс. Временно применяется {applied} мс.")
+                })
+            } else if !error
+                && matches!(self.motion.hint, Some(Interval(_)))
+                && p.low_load_mode_enabled
+            {
+                Some(
+                    self.l(
+                        "Введите от 500 до 600000 мс. Стрелки ↑ и ↓ меняют интервал на 1 мс.",
+                        "Enter 500 to 600000 ms. Use ↑ and ↓ to adjust by 1 ms.",
+                    )
+                    .to_owned(),
+                )
+            } else {
+                None
+            };
             let fade = |color| {
-                if self.notice.is_empty() {
+                if !error {
                     blend(t.bg, color, level(Part::Footer, true))
                 } else {
                     color
@@ -177,9 +204,9 @@ impl App {
             g.fill(rect(cx - 1, cy, 3, 6), 1, blue);
             g.txt(
                 rect(cx + 20, foot.y, foot.w - 55, foot.h),
-                self.hint(),
+                custom.as_deref().unwrap_or_else(|| self.hint()),
                 15,
-                fade(if self.notice.is_empty() { t.fg } else { t.red }),
+                fade(if error { t.red } else { t.fg }),
             );
         }
         if g.visible(rect(0, 0, l.w, 72)) {
@@ -374,7 +401,9 @@ impl App {
                     )
                 }
                 Interval(i) => {
-                    g.border(d, 8, edge, bg);
+                    let invalid = self.interval_invalid
+                        && self.interval.as_ref().is_some_and(|(k, _)| *k == i);
+                    g.border(d, 8, if invalid { t.red } else { edge }, bg);
                     let s = if p.rows[i].hold {
                         "—".into()
                     } else if let Some((k, ref s)) = self.interval
@@ -382,7 +411,7 @@ impl App {
                     {
                         format!("{s}│")
                     } else {
-                        p.rows[i].ms.to_string()
+                        p.rows[i].effective_ms(p.low_load_mode_enabled).to_string()
                     };
                     g.label(rect(d.x + 6, d.y, d.w - 40, d.h), &s, 15, fg, false, true);
                     g.txt(
@@ -855,6 +884,35 @@ fn action_icon(g: &Canvas, i: usize, x: i32, y: i32, ink: u32, face: u32) {
     }
 }
 
+// A single 16 DIP outline shared by settings, the tray and Help.
+pub(super) fn leaf(g: &Canvas, x: i32, y: i32, ink: u32) {
+    let path = [
+        (-5, 4),
+        (-6, 1),
+        (-5, -2),
+        (-3, -4),
+        (0, -5),
+        (4, -6),
+        (7, -7),
+        (6, 0),
+        (5, 3),
+        (3, 5),
+        (0, 6),
+        (-3, 6),
+        (-5, 4),
+    ];
+    for pair in path.windows(2) {
+        g.stroke(
+            (x + pair[0].0, y + pair[0].1),
+            (x + pair[1].0, y + pair[1].1),
+            1.5,
+            ink,
+            true,
+        );
+    }
+    g.stroke((x - 7, y + 7), (x + 3, y - 3), 1.5, ink, true);
+}
+
 pub(super) fn profile_icon(g: &Canvas, badge: Badge, x: i32, y: i32, c: u32, bg: u32) {
     match badge {
         Badge::Neutral => {
@@ -933,7 +991,7 @@ fn draw_edit(g: &Canvas, t: &Theme, label: Rect, v: EditView<'_>) {
 
 fn category_icon(g: &Canvas, group: hecloop::search::Category, x: i32, y: i32, t: &Theme) {
     use hecloop::search::Category::*;
-    let c = t.dim;
+    let c = blend(t.dim, t.fg, 0.48);
     let line = |a, b, d, e| g.line((x + a, y + b), (x + d, y + e), 1, c);
     match group {
         Mouse => {
@@ -1118,14 +1176,24 @@ impl App {
             let item = &p.all[p.filtered[j]];
             if let (Some(h), Some(group)) = (header, item.group) {
                 if j != p.top {
-                    g.fill(rect(h.x + 5, h.y, h.w - 10, 1), 0, t.edge)
+                    let inset = 11;
+                    g.fill(
+                        rect(
+                            d.x + inset,
+                            h.y - SEPARATOR_AFTER - SEPARATOR_HEIGHT,
+                            d.w - 2 * inset - if p.limit() > 0 { 9 } else { 0 },
+                            SEPARATOR_HEIGHT,
+                        ),
+                        0,
+                        blend(t.edge, t.dim, 0.45),
+                    )
                 }
                 category_icon(g, group, h.x + 19, h.y + 14, t);
                 g.label(
                     rect(h.x + 39, h.y, h.w - 42, h.h),
                     group.title(self.cfg.en),
                     13,
-                    t.dim,
+                    blend(t.dim, t.fg, 0.48),
                     true,
                     false,
                 );

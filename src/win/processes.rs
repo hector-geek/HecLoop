@@ -557,6 +557,7 @@ fn unique_client(name: &str, pid: u32) -> bool {
 
 #[derive(Default)]
 pub struct Target {
+    pub session: Option<(Arc<std::sync::atomic::AtomicU64>, u64)>,
     pub binding: Binding,
     pub selection: Option<Selection>,
     hwnd: usize,

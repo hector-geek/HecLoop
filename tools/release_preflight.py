@@ -56,6 +56,15 @@ SEARCH_SECTIONS = [
 ]
 
 
+LOW_LOAD_SECTIONS = [
+    ("Low Load Mode", "Режим низкой нагрузки"),
+    ("Profiles and intervals", "Профили и интервалы"),
+    ("Automation engine", "Ядро автоматизации"),
+    ("Interface and Help", "Интерфейс и справка"),
+    ("Compatibility", "Совместимость"),
+]
+
+
 def render_notes(groups, categories=CATEGORIES):
     """Omit a category only if both languages are empty."""
     blocks = []
@@ -87,6 +96,8 @@ def check_notes(notes, version, tag):
         categories = ASSIGNMENT_SECTIONS
     elif version == "3.2.6":
         categories = SEARCH_SECTIONS
+    elif version == "3.3.0":
+        categories = LOW_LOAD_SECTIONS
     groups = [([], []) for _ in categories]
     lang = section = -1
     for line in body.splitlines():
@@ -112,7 +123,7 @@ def check_notes(notes, version, tag):
             raise ValueError("expected release heading or list item")
     if lang != 1 or section < 0 or not groups[section][lang]:
         raise ValueError("missing language or empty section")
-    if version in ("3.2.5", "3.2.6") and any(not en or not ru for en, ru in groups):
+    if version in ("3.2.5", "3.2.6", "3.3.0") and any(not en or not ru for en, ru in groups):
         raise ValueError("missing required release section")
     if render_notes(groups, categories).strip() != body.strip():
         raise ValueError("missing translation, empty section or incorrect Markdown spacing")

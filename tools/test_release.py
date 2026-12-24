@@ -50,6 +50,20 @@ class Notes(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_notes(file, "3.2.6", "v3.2.6")
 
+    def test_low_load_notes_require_all_sections_and_both_languages(self):
+        file = self.file.with_name("3.3.0.md")
+        source = Path(__file__).resolve().parents[1] / "docs/releases" / file.name
+        notes = source.read_text(encoding="utf-8")
+        for block in notes.split("## Русский"):
+            for term in ("500", "600000", "3.2.6", ".tkc"):
+                self.assertIn(term, block)
+        for start, end in [("Automation engine", "Interface and Help"),
+                           ("Ядро автоматизации", "Интерфейс и справка")]:
+            notes = notes[:notes.index("### " + start)] + notes[notes.index("### " + end):]
+        file.write_text(notes, encoding="utf-8")
+        with self.assertRaises(ValueError):
+            check_notes(file, "3.3.0", "v3.3.0")
+
     def test_omit_empty_pairs(self):
         self.assertNotIn("Improvements", self.body)
         self.assertNotIn("Улучшения", self.body)

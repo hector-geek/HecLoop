@@ -4,6 +4,7 @@ pub fn setting(i: usize, en: bool) -> &'static str {
         ["Работать везде", "Work everywhere"],
         ["Автоопределение Path of Exile", "Auto-detect Path of Exile"],
         ["Автоопределение Diablo", "Auto-detect Diablo"],
+        ["Режим низкой нагрузки", "Low Load Mode"],
         ["Поверх всех окон", "Always on top"],
         ["Запуск сразу в трей", "Start in tray"],
         ["Автозапуск с Windows", "Start with Windows"],
@@ -133,15 +134,19 @@ pub fn tip(c: Control, en: bool) -> &'static str {
             "Нажатия получает только активная игра серии Diablo. Снимите флажок, чтобы отменить выбор.",
             "Sends input only to a Diablo game in the foreground. Turn off to clear the selection.",
         ],
-        Setting(3) => [
+        Setting(LOW_LOAD_SETTING) => [
+            "Распределяет повторные нажатия во времени. Минимальный интервал каждой клавиши — 500 мс.",
+            "Spreads repeated key presses over time. Minimum interval per key is 500 ms.",
+        ],
+        Setting(4) => [
             "Удерживает окно HecLoop поверх других приложений.",
             "Keeps the HecLoop window above other applications.",
         ],
-        Setting(4) => [
+        Setting(5) => [
             "При следующем запуске оставляет значок в трее и скрывает главное окно.",
             "Hides the main window and shows the tray icon the next time you open the app.",
         ],
-        Setting(5) => [
+        Setting(6) => [
             "Запускает HecLoop при входе в Windows под вашей учётной записью.",
             "Opens HecLoop when you sign in to Windows.",
         ],

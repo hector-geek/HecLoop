@@ -1,6 +1,6 @@
 <img src="assets/HecLoop.png" width="84" alt="HecLoop">
 
-# HecLoop 3.2.6
+# HecLoop 3.3.0
 
 [English](README.md) | [Русский](README.ru.md)
 
@@ -27,6 +27,16 @@ Choose from **97 actions** for the ten rows and **37 activation options** for st
 - Scroll one step in the selected direction outside HecLoop to start. After a pause of at least 200 ms, scroll again to stop. A continuous scroll toggles once. The active app can still scroll.
 - An enabled action cannot use the activation key. Opposite wheel directions are distinct. Wheel actions cannot be held.
 - Older profiles retain saved assignments, including side buttons (G4/G5), F13–F24 and other retired keys. Replace an unsupported activation before starting. Replace an unsupported action or switch its row off. See [device and profile limitations](docs/LIMITATIONS.md).
+
+## Low Load Mode
+
+Stop automation and toggle the leaf in Settings or the tray. Each profile remembers its own choice. The mode starts off for new and older profiles. It works with any target. It spreads repeats over time and allows at most one repeat per key every 500 ms, even if two rows share the key. Holds and releases do not wait for a repeat slot.
+
+- A saved 100 ms interval temporarily shows 500 ms. Hover over the field to see both values. Turning the mode off restores 100 ms.
+- Enter a new interval and press Enter or leave the field. Valid edits, such as 750 ms, persist in either mode. The range is 500–600000 ms when enabled and 1–600000 ms otherwise.
+- A red border marks an invalid edit. Correct it or press Esc to restore the last valid value. An invalid draft cannot start automation.
+
+See [3.3.0 release notes](docs/releases/3.3.0.md) for profile compatibility.
 
 ## Searching lists
 
@@ -90,7 +100,7 @@ Close TenKeyClicker 3.0.1 before starting HecLoop. The first launch copies suppo
   </tr>
 </table>
 
-HecLoop 3.2.6 running in Wine with sample profiles and two test processes.
+HecLoop 3.3.0 running in Wine with sample profiles and two test processes.
 
 ## Build and test on Windows
 

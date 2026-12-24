@@ -1,4 +1,4 @@
-// Store the phase against a common origin, never against the last actual click.
+// Maintain the phase until a pause or a severely delayed wake requires a fresh origin.
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Clock {
     start: i64,
@@ -20,7 +20,14 @@ impl Clock {
         }
         let elapsed = (now - self.start) as i128 * 1000;
         let left = self.period as i128 - elapsed % self.period as i128;
-        self.due = now + ((left + 999) / 1000) as i64;
+        // Keep the phase under ordinary jitter. A late wake just before the
+        // next boundary must not produce an accelerated catch-up pair.
+        if left * 2 < self.period as i128 {
+            self.start = now;
+            self.due = now + (self.period + 999) / 1000;
+        } else {
+            self.due = now + ((left + 999) / 1000) as i64;
+        }
     }
 }
 pub fn relative(ticks: i64, hz: i64) -> i64 {

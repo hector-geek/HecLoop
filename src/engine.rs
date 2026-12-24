@@ -1,4 +1,7 @@
-use crate::{profiles::Row, scheduler::Clock};
+use crate::{
+    profiles::{LOW_LOAD_MIN_MS, Row},
+    scheduler::Clock,
+};
 pub trait Sink {
     fn eligible(&mut self, mouse: bool) -> bool;
     fn send(&mut self, key: usize, kind: Kind) -> u32;
@@ -21,6 +24,9 @@ pub struct Engine {
     clocks: [Clock; 10],
     held: [bool; 10],
     paused: [bool; 10],
+    spacing: i64,
+    repeat_after: i64,
+    cursor: usize,
     pending: Option<usize>,
     failures: u8,
     release_failures: u8,
@@ -28,14 +34,29 @@ pub struct Engine {
 }
 impl Engine {
     pub fn start(&mut self, rows: [Row; 10], hz: i64, t: i64) {
+        self.start_mode(rows, hz, t, false);
+    }
+    pub fn start_mode(&mut self, rows: [Row; 10], hz: i64, t: i64, low_load: bool) {
         if !self.clean() {
             return;
         }
         self.failures = 0;
         self.release_failures = 0;
-        self.rows = rows;
+        self.cursor = 0;
+        self.repeat_after = t;
+        let repeats = rows.iter().filter(|r| r.on && !r.hold).count() as i64;
+        self.spacing = if low_load && repeats != 0 {
+            let slots = repeats * 1000;
+            (hz * i64::from(LOW_LOAD_MIN_MS) + slots - 1) / slots
+        } else {
+            0
+        };
+        self.rows = rows.map(|r| Row {
+            ms: r.effective_ms(low_load),
+            ..r
+        });
         self.paused.fill(false);
-        self.clocks = rows.map(|r| Clock::new(t, hz, r.ms));
+        self.clocks = self.rows.map(|r| Clock::new(t, hz, r.ms));
         self.enabled = true;
     }
     pub fn blocked(&self) -> bool {
@@ -100,15 +121,20 @@ impl Engine {
         let mut next = i64::MAX;
         let mut active = false;
         let mut sent = false;
-        for i in 0..10 {
+        let mut delivered = 0u128;
+        let mut now = s.now();
+        let mut next_repeat = i64::MAX;
+        let first = self.cursor;
+        for offset in 0..10 {
+            let i = (first + offset) % 10;
             let r = self.rows[i];
             if !r.on {
                 continue;
             }
             let mouse = crate::keys::is_mouse(r.key);
-            let now = s.now();
-            if !r.hold && self.clocks[i].due > now && !mouse {
-                next = next.min(self.clocks[i].due);
+            let due = self.clocks[i].due.max(self.repeat_after);
+            if !r.hold && due > now && !mouse {
+                next_repeat = next_repeat.min(due);
                 active = true;
                 continue;
             }
@@ -128,6 +154,7 @@ impl Engine {
                         return (false, Some(now + retry()));
                     }
                 }
+                now = s.now();
                 next = next.min(now + hz / 60);
                 continue;
             }
@@ -136,6 +163,7 @@ impl Engine {
                 if !self.held[i] {
                     sent = true;
                     let n = s.attempt(r.key, Kind::Down);
+                    now = s.now();
                     self.held[i] = n == Some(1);
                     if n.is_some() {
                         self.note(self.held[i]);
@@ -148,7 +176,15 @@ impl Engine {
                 // forever if the foreground event was lost.
                 next = next.min(now + if mouse { hz / 60 } else { hz / 5 });
             } else {
-                if now >= self.clocks[i].due {
+                if now >= due {
+                    // Merge simultaneous rows, not their clocks. The catalog
+                    // uses distinct action IDs for the two wheel directions.
+                    let bit = 1u128 << r.key;
+                    if delivered & bit != 0 {
+                        self.clocks[i].advance(now);
+                        next_repeat = next_repeat.min(self.clocks[i].due);
+                        continue;
+                    }
                     let kind = if crate::keys::is_wheel(r.key) {
                         Kind::Wheel
                     } else {
@@ -158,24 +194,38 @@ impl Engine {
                     // A missed deadline on focus loss can fall just before the next
                     // phase boundary. Send once and start a fresh period on return.
                     let n = s.attempt(r.key, kind);
+                    now = s.now();
                     if let Some(count) = n {
+                        delivered |= bit;
                         self.note(count == if kind == Kind::Pair { 2 } else { 1 });
                     }
                     if self.paused[i] {
-                        self.clocks[i] = Clock::new(s.now(), hz, r.ms);
+                        self.clocks[i] = Clock::new(now, hz, r.ms);
                         self.paused[i] = false;
+                    }
+                    self.clocks[i].advance(now);
+                    if self.spacing > 0 && n.is_some() {
+                        self.cursor = (i + 1) % 10;
+                        self.repeat_after = now + self.spacing;
+                        // Two rows can share a physical key. Move every matching
+                        // deadline past the same cooldown, even after a pause.
+                        let ready = now + (hz * i64::from(LOW_LOAD_MIN_MS) + 999) / 1000;
+                        for (row, clock) in self.rows.iter().zip(&mut self.clocks) {
+                            if row.on && !row.hold && row.key == r.key {
+                                clock.due = clock.due.max(ready);
+                            }
+                        }
                     }
                     if n == Some(1) && kind == Kind::Pair && s.send(r.key, Kind::Up) != 1 {
                         self.pending = Some(r.key);
                         self.release_failures = 1;
-                        self.clocks[i].advance(s.now());
                         return (false, Some(s.now() + retry()));
                     }
-                    self.clocks[i].advance(s.now());
                 }
-                next = next.min(self.clocks[i].due);
+                next_repeat = next_repeat.min(self.clocks[i].due);
             }
         }
+        next = next.min(next_repeat.max(self.repeat_after));
         (active, (next != i64::MAX).then_some(next))
     }
 }

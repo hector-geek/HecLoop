@@ -457,16 +457,34 @@ impl Canvas {
         }
     }
     pub fn line(&self, p: (i32, i32), q: (i32, i32), w: i32, c: u32) {
+        self.stroke(p, q, w as f32, c, false)
+    }
+    pub fn stroke(&self, p: (i32, i32), q: (i32, i32), width: f32, c: u32, round: bool) {
         unsafe {
             let c = self.tint(c);
             let s = self.scale;
             let x = |a: i32| a as f32 * s;
             if let Some(d) = &self.d {
                 let point = |(a, b)| D2D_POINT_2F { x: x(a), y: x(b) };
-                d.target.DrawLine(point(p), point(q), d.ink(c), x(w), None);
+                let brush = d.ink(c);
+                d.target
+                    .DrawLine(point(p), point(q), brush, width * s, None);
+                if round {
+                    let radius = width * s / 2.;
+                    for end in [p, q] {
+                        d.target.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: point(end),
+                                radiusX: radius,
+                                radiusY: radius,
+                            },
+                            brush,
+                        );
+                    }
+                }
                 return;
             }
-            let pen = CreatePen(PS_SOLID, (x(w).round() as i32).max(1), bgr(c));
+            let pen = CreatePen(PS_SOLID, ((width * s).round() as i32).max(1), bgr(c));
             let old = SelectObject(self.dc, pen);
             MoveToEx(self.dc, x(p.0) as i32, x(p.1) as i32, null_mut());
             LineTo(self.dc, x(q.0) as i32, x(q.1) as i32);

@@ -111,5 +111,8 @@ fn file_roundtrip() {
         assert_eq!(imported, q);
         assert_eq!(imported.export(), std::fs::read(&path).unwrap());
     }
+    q.low_load_mode_enabled = true;
+    export(path.clone(), &q).unwrap();
+    assert_eq!(import(path.clone()), Some(q));
     std::fs::remove_file(path).unwrap();
 }

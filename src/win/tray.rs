@@ -125,7 +125,14 @@ impl Tray {
 use renderer::Canvas;
 use theme::Theme;
 
-const COUNT: usize = 12;
+const LAST_SETTING: usize = FIRST_SETTING + SETTING_COUNT - 1;
+const THEME_ROW: usize = LAST_SETTING + 1;
+const LANG_ROW: usize = THEME_ROW + 1;
+const EXIT_ROW: usize = LANG_ROW + 1;
+const COUNT: usize = EXIT_ROW + 1;
+const ENGLISH: usize = COUNT;
+const DARK: usize = COUNT + 1;
+const LEAF: usize = FIRST_SETTING + LOW_LOAD_SETTING;
 pub(super) const FIRST_SETTING: usize = 2;
 const CLASS: &str = "HecLoopTrayPopup";
 struct Menu {
@@ -294,7 +301,7 @@ impl Tray {
             unsafe {
                 InvalidateRect(
                     m.hwnd,
-                    &renderer::native(segment_rect(10).inset(-3).scaled(m.scale)),
+                    &renderer::native(segment_rect(LANG_ROW).inset(-3).scaled(m.scale)),
                     0,
                 );
             }
@@ -414,9 +421,9 @@ fn row(i: usize) -> Rect {
     let (y, height) = match i {
         0 => (9, 42),
         1 => (166, 42),
-        2..=8 => (224 + 36 * (i - 2) as i32, 36),
-        9 | 13 => (492, 36),
-        10 | 12 => (528, 36),
+        FIRST_SETTING..=LAST_SETTING => (224 + 32 * (i - FIRST_SETTING) as i32, 32),
+        THEME_ROW | DARK => (492, 36),
+        LANG_ROW | ENGLISH => (528, 36),
         _ => (581, 34),
     };
     rect(10, y, MENU_WIDTH - 20, height)
@@ -424,9 +431,9 @@ fn row(i: usize) -> Rect {
 fn control(i: usize) -> Option<Control> {
     match i {
         1 => Some(Control::Start),
-        2..=8 => Some(Control::Setting(i - FIRST_SETTING)),
-        9 | 13 => Some(Control::Theme(i == 13)),
-        10 | 12 => Some(Control::Lang(i == 12)),
+        FIRST_SETTING..=LAST_SETTING => Some(Control::Setting(i - FIRST_SETTING)),
+        THEME_ROW | DARK => Some(Control::Theme(i == DARK)),
+        LANG_ROW | ENGLISH => Some(Control::Lang(i == ENGLISH)),
         _ => None,
     }
 }
@@ -443,16 +450,16 @@ fn perform(a: &mut App, i: usize) {
             a.tray.dismiss();
             a.toggle();
         }
-        11 => unsafe {
+        EXIT_ROW => unsafe {
             a.tray.dismiss();
             PostMessageW(a.h, WM_CLOSE, 0, 0);
         },
         _ => {
             if let Some(c) = control(i) {
-                let before: [bool; 7] = std::array::from_fn(|j| a.option(j));
+                let before: [bool; SETTING_COUNT] = std::array::from_fn(|j| a.option(j));
                 let dark = a.cfg.dark;
                 a.click(c);
-                let after: [bool; 7] = std::array::from_fn(|j| a.option(j));
+                let after: [bool; SETTING_COUNT] = std::array::from_fn(|j| a.option(j));
                 if let Some(menu) = a.tray.menu.as_mut() {
                     if dark != a.cfg.dark {
                         menu.animate(Part::Palette, a.cfg.dark, 150);
@@ -471,8 +478,12 @@ fn perform(a: &mut App, i: usize) {
         }
     }
 }
-fn tip_rect() -> Rect {
-    rect(MENU_WIDTH - 167, 568, 146, 30)
+fn tip_rect(hover: Option<usize>) -> Rect {
+    if hover == Some(LEAF) {
+        rect(10, row(LEAF).y + 36, MENU_WIDTH - 20, 76)
+    } else {
+        rect(MENU_WIDTH - 167, 568, 146, 30)
+    }
 }
 fn segment_rect(i: usize) -> Rect {
     rect(MENU_WIDTH - 116, row(i).y + 2, 96, 32)
@@ -486,16 +497,16 @@ fn hit(m: &Menu, l: LPARAM) -> (bool, Option<usize>) {
         (0..COUNT)
             .find(|&i| row(i).scaled(m.scale).has(x, y))
             .and_then(|i| {
-                if !matches!(i, 9 | 10) {
+                if !matches!(i, THEME_ROW | LANG_ROW) {
                     return Some(i);
                 }
                 let lang = segment_rect(i).scaled(m.scale);
                 lang.has(x, y).then_some(if x < lang.x + lang.w / 2 {
                     i
-                } else if i == 9 {
-                    13
+                } else if i == THEME_ROW {
+                    DARK
                 } else {
-                    12
+                    ENGLISH
                 })
             }),
     )
@@ -504,8 +515,8 @@ fn step(a: &App, current: Option<usize>, back: bool) -> usize {
     let delta = if back { COUNT - 1 } else { 1 };
     let mut i = current
         .map(|i| match i {
-            12 => 10,
-            13 => 9,
+            ENGLISH => LANG_ROW,
+            DARK => THEME_ROW,
             _ => i,
         })
         .unwrap_or(if back { 0 } else { COUNT - 1 });
@@ -628,7 +639,7 @@ unsafe extern "system" fn popup(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRES
                         }
                         InvalidateRect(
                             h,
-                            &renderer::native(tip_rect().inset(-2).scaled(m.scale)),
+                            &renderer::native(tip_rect(m.hover).inset(-2).scaled(m.scale)),
                             0,
                         );
                     }
@@ -640,11 +651,11 @@ unsafe extern "system" fn popup(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRES
                         if m.tip.take().is_some() {
                             InvalidateRect(
                                 h,
-                                &renderer::native(tip_rect().inset(-2).scaled(m.scale)),
+                                &renderer::native(tip_rect(m.hover).inset(-2).scaled(m.scale)),
                                 0,
                             );
                         }
-                        if matches!(hover, Some(9 | 13 | 10 | 12))
+                        if matches!(hover, Some(LEAF | THEME_ROW | DARK | LANG_ROW | ENGLISH))
                             && SetTimer(h, 10, 400, None) != 0
                         {
                             m.tip = Some(
@@ -675,7 +686,7 @@ unsafe extern "system" fn popup(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRES
                     if m.tip.take().is_some() {
                         InvalidateRect(
                             h,
-                            &renderer::native(tip_rect().inset(-2).scaled(m.scale)),
+                            &renderer::native(tip_rect(m.hover).inset(-2).scaled(m.scale)),
                             0,
                         );
                     }
@@ -702,7 +713,7 @@ unsafe extern "system" fn popup(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRES
                     if m.tip.take().is_some() {
                         InvalidateRect(
                             h,
-                            &renderer::native(tip_rect().inset(-2).scaled(m.scale)),
+                            &renderer::native(tip_rect(m.hover).inset(-2).scaled(m.scale)),
                             0,
                         );
                     }
@@ -715,13 +726,16 @@ unsafe extern "system" fn popup(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRES
                                 perform(a, i);
                             }
                         }
-                        VK_LEFT | VK_RIGHT if matches!(current, Some(9 | 13 | 10 | 12)) => {
-                            let i = match (matches!(current, Some(9 | 13)), key == VK_LEFT) {
-                                (true, true) => 9,
-                                (true, false) => 13,
-                                (false, true) => 10,
-                                _ => 12,
-                            };
+                        VK_LEFT | VK_RIGHT
+                            if matches!(current, Some(THEME_ROW | DARK | LANG_ROW | ENGLISH)) =>
+                        {
+                            let i =
+                                match (matches!(current, Some(THEME_ROW | DARK)), key == VK_LEFT) {
+                                    (true, true) => THEME_ROW,
+                                    (true, false) => DARK,
+                                    (false, true) => LANG_ROW,
+                                    _ => ENGLISH,
+                                };
                             m.hover = Some(i);
                             m.keyboard = true;
                             perform(a, i);
@@ -738,10 +752,10 @@ unsafe extern "system" fn popup(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRES
                                 ),
                             };
                             if let Some(m) = a.tray.menu.as_mut() {
-                                m.hover = Some(if next == 9 && a.cfg.dark {
-                                    13
-                                } else if next == 10 && a.cfg.en {
-                                    12
+                                m.hover = Some(if next == THEME_ROW && a.cfg.dark {
+                                    DARK
+                                } else if next == LANG_ROW && a.cfg.en {
+                                    ENGLISH
                                 } else {
                                     next
                                 });
@@ -793,7 +807,8 @@ pub(super) fn glyph(g: &Canvas, i: usize, x: i32, y: i32, c: u32, bg: u32) {
                 line(3 * side, 5, 0, 8);
             }
         }
-        5 => {
+        LEAF => paint::leaf(g, x, y, c),
+        6 => {
             line(-5, -7, 5, -7);
             line(-3, -7, -3, -1);
             line(3, -7, 3, -1);
@@ -802,7 +817,7 @@ pub(super) fn glyph(g: &Canvas, i: usize, x: i32, y: i32, c: u32, bg: u32) {
             line(-6, 3, 6, 3);
             line(0, 3, 0, 9);
         }
-        6 => {
+        7 => {
             line(-8, 0, -5, -6);
             line(-5, -6, 5, -6);
             line(5, -6, 8, 0);
@@ -815,13 +830,13 @@ pub(super) fn glyph(g: &Canvas, i: usize, x: i32, y: i32, c: u32, bg: u32) {
             line(-8, 7, 8, 7);
             line(8, 7, 8, 0);
         }
-        7 => {
+        8 => {
             g.fill(rect(x - 8, y - 7, 16, 16), 8, c);
             g.fill(rect(x - 6, y - 5, 12, 12), 6, bg);
             g.fill(rect(x - 3, y - 8, 6, 8), 0, bg);
             line(0, -9, 0, 1);
         }
-        8 => {
+        9 => {
             line(-7, -5, 0, -8);
             line(0, -8, 7, -5);
             line(-7, -5, -7, 1);
@@ -833,14 +848,14 @@ pub(super) fn glyph(g: &Canvas, i: usize, x: i32, y: i32, c: u32, bg: u32) {
             line(-3, -1, -1, 2);
             line(-1, 2, 3, -2);
         }
-        9 => {
+        THEME_ROW => {
             g.border(rect(x - 10, y - 9, 20, 18), 9, c, bg);
             g.fill(rect(x + 2, y + 1, 10, 9), 4, bg);
             for (dx, dy) in [(-6, -1), (-2, -5), (3, -4), (-2, 3)] {
                 g.fill(rect(x + dx - 1, y + dy - 1, 3, 3), 1, c);
             }
         }
-        10 => {
+        LANG_ROW => {
             line(-4, -9, -4, -6);
             line(-10, -6, 2, -6);
             line(-1, -6, -4, 0);
@@ -956,9 +971,9 @@ fn draw(a: &App, g: &Canvas) {
         }
         let cy = r.y + r.h / 2;
         let valid = allowed(i, a);
-        let active = !matches!(i, 9 | 10) && valid && m.hover == Some(i);
+        let active = !matches!(i, THEME_ROW | LANG_ROW) && valid && m.hover == Some(i);
         let pressed = active && m.down == Some(i);
-        let heat = if !matches!(i, 9 | 10) && valid {
+        let heat = if !matches!(i, THEME_ROW | LANG_ROW) && valid {
             m.motion.value(Part::TrayRow(i), active, now)
         } else {
             0.
@@ -970,7 +985,7 @@ fn draw(a: &App, g: &Canvas) {
         };
         let fg = if !valid {
             t.dim
-        } else if i == 11 {
+        } else if i == EXIT_ROW {
             t.red
         } else {
             t.fg
@@ -995,9 +1010,9 @@ fn draw(a: &App, g: &Canvas) {
                 i,
                 33,
                 cy,
-                if active && i != 11 {
+                if active && i != EXIT_ROW {
                     t.accent
-                } else if i == 11 {
+                } else if i == EXIT_ROW {
                     t.red
                 } else {
                     t.dim
@@ -1007,9 +1022,9 @@ fn draw(a: &App, g: &Canvas) {
         }
         let label = match i {
             0 => a.l("Открыть HecLoop", "Open HecLoop"),
-            2..=8 => language::setting(i - FIRST_SETTING, a.cfg.en),
-            9 => a.l("Тема", "Theme"),
-            10 => a.l("Язык", "Language"),
+            FIRST_SETTING..=LAST_SETTING => language::setting(i - FIRST_SETTING, a.cfg.en),
+            THEME_ROW => a.l("Тема", "Theme"),
+            LANG_ROW => a.l("Язык", "Language"),
             _ => a.l("Выход", "Exit"),
         };
         g.label(
@@ -1026,7 +1041,7 @@ fn draw(a: &App, g: &Canvas) {
                 g.line((w - 35, cy - 6), (w - 25, cy - 6), 2, t.dim);
                 g.line((w - 25, cy - 6), (w - 25, cy + 4), 2, t.dim);
             }
-            2..=8 => {
+            FIRST_SETTING..=LAST_SETTING => {
                 let on = a.option(i - FIRST_SETTING);
                 let pos =
                     m.motion
@@ -1043,16 +1058,20 @@ fn draw(a: &App, g: &Canvas) {
                     if valid { 0xffffff } else { t.dim },
                 );
             }
-            9 | 10 => paint::segments(
+            THEME_ROW | LANG_ROW => paint::segments(
                 g,
                 segment_rect(i),
                 &t,
-                if i == 9 {
+                if i == THEME_ROW {
                     Control::Theme(false)
                 } else {
                     Control::Lang(false)
                 },
-                if i == 9 { palette } else { a.lang_position() },
+                if i == THEME_ROW {
+                    palette
+                } else {
+                    a.lang_position()
+                },
                 m.hover.and_then(control),
                 m.keyboard,
             ),
@@ -1061,21 +1080,39 @@ fn draw(a: &App, g: &Canvas) {
     }
     if let Some(due) = m.tip
         && std::time::Instant::now() >= due
-        && let Some(i @ (9 | 13 | 10 | 12)) = m.hover
+        && let Some(i @ (LEAF | THEME_ROW | DARK | LANG_ROW | ENGLISH)) = m.hover
     {
         let f = (due.elapsed().as_secs_f32() / 0.125).min(1.);
         g.border(
-            tip_rect(),
+            tip_rect(m.hover),
             7,
             paint::blend(t.card, t.outline, f),
             paint::blend(t.card, t.hover, f),
         );
+        if i == LEAF {
+            let area = tip_rect(m.hover).inset(8);
+            let mut line = rect(area.x, area.y, area.w, 20);
+            let mut tip = language::tip(Control::Setting(LOW_LOAD_SETTING), a.cfg.en);
+            while !tip.is_empty() {
+                let end = tip
+                    .match_indices(' ')
+                    .map(|(pos, _)| pos)
+                    .chain([tip.len()])
+                    .take_while(|&p| g.width(&tip[..p], 14) <= line.w)
+                    .last()
+                    .unwrap_or(tip.len());
+                g.txt(line, &tip[..end], 14, paint::blend(t.card, t.fg, f));
+                line.y += line.h;
+                tip = tip[end..].trim_start();
+            }
+            return;
+        }
         g.mid(
-            tip_rect(),
+            tip_rect(m.hover),
             match i {
-                10 => "Русский",
-                12 => "English",
-                _ => language::tip(Control::Theme(i == 13), a.cfg.en),
+                LANG_ROW => "Русский",
+                ENGLISH => "English",
+                _ => language::tip(Control::Theme(i == DARK), a.cfg.en),
             },
             14,
             paint::blend(t.card, t.fg, f),

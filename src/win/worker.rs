@@ -3,6 +3,7 @@ use std::cell::Cell;
 use std::{
     sync::{
         Arc,
+        atomic::{AtomicU64, Ordering},
         mpsc::{Sender, channel},
     },
     thread::{self, JoinHandle},
@@ -38,7 +39,8 @@ pub enum Command {
 }
 pub struct Worker {
     wake: Arc<Signal>,
-    tx: Sender<Command>,
+    tx: Sender<(u64, Command)>,
+    generation: Arc<AtomicU64>,
     join: Option<JoinHandle<()>>,
     hooks: [HWINEVENTHOOK; 2],
 }
@@ -47,7 +49,16 @@ impl Worker {
         self.try_send(c);
     }
     pub fn try_send(&self, c: Command) -> bool {
-        let sent = self.tx.send(c).is_ok();
+        // Publish cancellation before waking the worker, even if it is
+        // currently processing a simultaneous group of rows.
+        let generation = if matches!(c, Command::PrepareInstall) {
+            self.generation.load(Ordering::Acquire)
+        } else {
+            self.generation
+                .fetch_add(1, Ordering::AcqRel)
+                .wrapping_add(1)
+        };
+        let sent = self.tx.send((generation, c)).is_ok();
         self.wake.wake();
         sent
     }
@@ -60,6 +71,8 @@ impl Worker {
             let wake = Arc::new(Signal::new()?);
             let event = wake.clone();
             let (tx, rx) = channel();
+            let generation = Arc::new(AtomicU64::new(0));
+            let current = generation.clone();
             let window = hwnd as usize;
             let hooks = [
                 (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
@@ -95,12 +108,12 @@ impl Worker {
                     let mut refresh = true;
                     let mut must_release = false;
                     loop {
-                        while let Ok(c) = rx.try_recv() {
+                        while let Ok((session, c)) = rx.try_recv() {
                             match c {
                                 Command::Start(p, pin) => {
                                     engine.enabled = false;
                                     last = 0;
-                                    pending = Some((p, pin))
+                                    pending = Some((p, pin, session))
                                 }
                                 Command::Stop => {
                                     engine.enabled = false;
@@ -125,10 +138,11 @@ impl Worker {
                         }
                         if !engine.enabled && engine.release(&mut sink) {
                             sink.reset();
-                            if let Some((p, pin)) = pending.take() {
+                            if let Some((p, pin, session)) = pending.take() {
+                                sink.session = Some((current.clone(), session));
                                 sink.selection = Some(pin);
                                 sink.binding = p.target;
-                                engine.start(p.rows, hz, counter());
+                                engine.start_mode(p.rows, hz, counter(), p.low_load_mode_enabled);
                                 refresh = true;
                             }
                         }
@@ -240,6 +254,7 @@ impl Worker {
             Some(Self {
                 wake,
                 tx,
+                generation,
                 join: Some(join),
                 hooks,
             })

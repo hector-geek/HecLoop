@@ -207,7 +207,7 @@ fn dpi_layout() {
         for w in (644..=1744).step_by(50) {
             for h in (455..=1055).step_by(50) {
                 let l = Layout::new(w * dpi / 96, h * dpi / 96, dpi as u32);
-                assert_eq!(l.items.len(), 60);
+                assert_eq!(l.items.len(), 53 + SETTING_COUNT);
                 let ru = l.at(Control::Lang(false));
                 let en = l.at(Control::Lang(true));
                 assert_eq!(ru.x + ru.w, en.x);
@@ -220,8 +220,8 @@ fn dpi_layout() {
                     (ru.w, ru.h, light.x + ru.w, ru.x)
                 );
                 assert_eq!(l.at(Control::Process).w, l.at(Control::Hot).w);
-                for i in 0..7 {
-                    assert!(l.at(Control::Setting(i)).h >= 34);
+                for i in 0..SETTING_COUNT {
+                    assert!(l.at(Control::Setting(i)).h >= 30);
                 }
                 for (i, (c, d)) in l.items.iter().enumerate() {
                     assert!(d.x >= 0 && d.y >= 0 && d.x + d.w <= l.w && d.y + d.h <= l.h);
@@ -838,5 +838,292 @@ fn known_legacy_choices_are_repairable_and_unknown_ids_fail_closed() {
         c.edit().rows[0].key = key;
         assert!(Config::decode(&c.encode()).is_none());
         assert!(Profile::import(&c.active().export()).is_none());
+    }
+}
+
+#[test]
+fn temporary_floor_never_changes_the_saved_value() {
+    for ms in [1, 50, 100, 250, 499, 500, 750, 1000, MAX_MS] {
+        let mut row = Row {
+            ms,
+            ..Row::default()
+        };
+        assert_eq!(row.effective_ms(false), ms);
+        assert_eq!(row.effective_ms(true), ms.max(500));
+        assert_eq!(
+            parse_interval(&ms.to_string(), true),
+            (ms >= 500).then_some(ms)
+        );
+        assert_eq!(parse_interval(&ms.to_string(), false), Some(ms));
+        row.hold = true;
+        assert_eq!(row.effective_ms(true), ms);
+    }
+    for s in [
+        "",
+        "0",
+        "5 00",
+        "500.0",
+        "+500",
+        "-5",
+        "600001",
+        "0000500",
+        "999999999999",
+    ] {
+        assert_eq!(parse_interval(s, false), None);
+        assert_eq!(parse_interval(s, true), None);
+    }
+}
+
+#[test]
+fn low_load_profiles_duplicate_round_trip_and_revert() {
+    for binding in [
+        Binding::Unselected,
+        Binding::Everywhere,
+        Binding::Diablo,
+        Binding::Poe,
+        Binding::Manual("Sample.exe".into()),
+    ] {
+        let mut c = Config::default();
+        c.edit().target = binding;
+        c.edit().rows[0].ms = 1;
+        let old = c.encode();
+        let tkc = c.active().export();
+        assert!(!Profile::import(&tkc).unwrap().low_load_mode_enabled);
+        c.edit().low_load_mode_enabled = true;
+        let mut saved = c.active().export();
+        assert_eq!(Profile::import(&saved).as_ref(), Some(c.active()));
+        saved[8] ^= 128;
+        assert!(Profile::import(&saved).is_none());
+        let mut copy = c.active().clone();
+        copy.name = "Copy".into();
+        c.put(copy, false).unwrap();
+        assert!(c.active().low_load_mode_enabled);
+        c.edit().rows[0].ms = 750;
+        c.put(Profile::new("Fresh"), false).unwrap();
+        assert!(!c.active().low_load_mode_enabled);
+        let bytes = c.encode();
+        assert_eq!(bytes[4], 4);
+        let mut restored = Config::decode(&bytes).unwrap();
+        assert_eq!(restored, c);
+        restored.delete();
+        restored.current = 1;
+        assert_eq!(restored.active().rows[0].ms, 750);
+        restored.delete();
+        assert!(restored.active().low_load_mode_enabled);
+        restored.edit().low_load_mode_enabled = false;
+        assert_eq!(restored.active().export(), tkc);
+        assert_eq!(restored.encode(), old);
+    }
+}
+
+fn repeats(n: usize, ms: u32) -> [Row; 10] {
+    std::array::from_fn(|key| Row {
+        key,
+        ms,
+        on: key < n,
+        hold: false,
+    })
+}
+
+#[test]
+fn coincident_rows_keep_independent_clocks() {
+    let mut rows = repeats(2, 100);
+    rows[1].key = 0;
+    rows[1].ms = 200;
+    let mut e = Engine::default();
+    let mut sink = Mock {
+        focus: true,
+        ..Default::default()
+    };
+    e.start(rows, 1000, 0);
+    for (t, count) in [
+        (100, 1),
+        (200, 2),
+        (300, 3),
+        (400, 4),
+        (500, 5),
+        (100_099, 6),
+        (100_100, 6),
+    ] {
+        sink.t = t;
+        e.tick(&mut sink, 1000);
+        assert_eq!(sink.sent.len(), count, "t={t}");
+    }
+}
+#[test]
+fn late_wake_rebases_once_and_standard_mode_keeps_the_full_range() {
+    let mut e = Engine::default();
+    let mut s = Mock {
+        focus: true,
+        ..Default::default()
+    };
+    e.start(repeats(1, 100), 1000, 0);
+    for t in [199, 200, 201, 298] {
+        s.t = t;
+        e.tick(&mut s, 1000);
+        assert_eq!(s.sent.len(), 1);
+    }
+    for ms in [1, 500, 600000] {
+        e.start(repeats(1, ms), 1000, 0);
+        s.t = i64::from(ms) - 1;
+        s.sent.clear();
+        assert_eq!(e.tick(&mut s, 1000).1, Some(i64::from(ms)));
+        assert!(s.sent.is_empty());
+        s.t += 1;
+        assert_eq!(e.tick(&mut s, 1000).1, Some(2 * i64::from(ms)));
+        assert_eq!(s.sent.len(), 1);
+    }
+}
+
+#[test]
+fn low_load_spacing_handles_repeated_keys_holds_and_release_failures() {
+    let mut r = repeats(4, 1);
+    r[1].key = 0;
+    r[3].hold = true;
+    let mut e = Engine::default();
+    let mut s = Mock {
+        focus: true,
+        ..Default::default()
+    };
+    e.start_mode(r, 1000, 0, true);
+    assert_eq!(e.tick(&mut s, 1000).1, Some(200));
+    assert_eq!(s.sent, [(3, Kind::Down)]);
+    let mut last = [None; 3];
+    let mut prev = 0;
+    for t in 1..=10000 {
+        s.sent.clear();
+        s.t = t;
+        e.tick(&mut s, 1000);
+        if let Some(&(key, kind)) = s.sent.first() {
+            assert_eq!(s.sent.len(), 1);
+            assert_eq!(kind, Kind::Pair);
+            assert!(t - prev >= 167);
+            prev = t;
+            if let Some(old) = last[key].replace(t) {
+                assert!(t - old >= 500);
+            }
+        }
+    }
+    assert!(last[0].is_some() && last[2].is_some());
+    s.focus = false;
+    s.fail = true;
+    e.tick(&mut s, 1000);
+    assert!(!e.clean());
+    s.fail = false;
+    e.enabled = false;
+    e.tick(&mut s, 1000);
+    assert!(e.clean());
+    assert_eq!(s.sent.last(), Some(&(3, Kind::Up)));
+}
+
+#[test]
+fn million_events_through_the_engine_with_virtual_time() {
+    for low in [false, true] {
+        let mut e = Engine::default();
+        let mut s = Mock {
+            focus: true,
+            ..Default::default()
+        };
+        let mut total = 0;
+        for n in [1, 5, 10] {
+            for mixed in [false, true] {
+                let mut rows = repeats(n, 100);
+                if mixed {
+                    for (i, row) in rows.iter_mut().enumerate() {
+                        row.ms = [1, 50, 100, 250, 499, 500, 501, 750, 1000, 2000][i];
+                    }
+                }
+                let mut profile = Profile::new("Timing");
+                profile.rows = rows;
+                profile.low_load_mode_enabled = low;
+                let original = profile.export();
+                let mut counts = [0u32; 10];
+                let mut serviced = [0; 10];
+                let mut last = [None; 10];
+                let mut prev = 0;
+                e.start_mode(profile.rows, 1000, s.t, profile.low_load_mode_enabled);
+                let gap = (500 + n as i64 - 1) / n as i64;
+                for wake in 0..100_000 {
+                    s.sent.clear();
+                    let (_, deadline) = e.tick(&mut s, 1000);
+                    let due = deadline.unwrap();
+                    assert!(due > s.t);
+                    let mut seen = 0;
+                    assert!(s.sent.len() <= if low { 1 } else { n });
+                    for &(key, kind) in &s.sent {
+                        assert_eq!(kind, Kind::Pair);
+                        assert!(key < n);
+                        assert_eq!(seen & (1 << key), 0);
+                        seen |= 1 << key;
+                        if low {
+                            assert!(s.t - prev >= gap);
+                            prev = s.t;
+                            if let Some(t) = last[key].replace(s.t) {
+                                assert!(s.t - t >= 500);
+                            }
+                        }
+                        assert!(wake - serviced[key] <= 2500);
+                        serviced[key] = wake;
+                        counts[key] += 1;
+                        total += 1;
+                    }
+                    s.t = due + if wake % 997 == 0 { 91_000 } else { 0 };
+                }
+                assert!(counts[..n].iter().all(|&v| v >= 40), "{counts:?}");
+                assert!(serviced[..n].iter().all(|v| 100_000 - v <= 2500));
+                assert_eq!(original, profile.export());
+                e.enabled = false;
+                s.sent.clear();
+                s.t += 800_000;
+                assert_eq!(e.tick(&mut s, 1000), (false, None));
+                assert!(s.sent.is_empty() && e.clean());
+            }
+        }
+        assert!(total >= 599_994);
+    }
+}
+
+#[test]
+fn rapid_sessions_cancel_deadlines_and_release_only_owned_holds() {
+    let mut engine = Engine::default();
+    let mut sink = Mock {
+        focus: true,
+        mouse: true,
+        ..Default::default()
+    };
+    for cycle in 0..10_000 {
+        let low = cycle % 2 == 0;
+        let key = cycle % 10;
+        let held = if low { 111 } else { 112 };
+        let mut rows = repeats(2, 1);
+        rows[0].key = key;
+        rows[1].key = held;
+        rows[1].hold = true;
+        engine.start_mode(rows, 1000, sink.t, low);
+        engine.tick(&mut sink, 1000);
+        assert_eq!(sink.sent, [(held, Kind::Down)]);
+        sink.sent.clear();
+        sink.t += if low { 500 } else { 1 };
+        engine.tick(&mut sink, 1000);
+        assert_eq!(sink.sent, [(key, Kind::Pair)]);
+        sink.sent.clear();
+        engine.enabled = false;
+        sink.fail = cycle % 11 == 0;
+        engine.tick(&mut sink, 1000);
+        assert_eq!(sink.sent, [(held, Kind::Up)]);
+        if sink.fail {
+            assert!(!engine.clean());
+            engine.start_mode(repeats(10, 1), 1000, sink.t, low);
+            assert!(!engine.enabled);
+            sink.fail = false;
+            sink.t += 20;
+            engine.tick(&mut sink, 1000);
+            assert_eq!(sink.sent, [(held, Kind::Up); 2]);
+        }
+        assert!(engine.clean());
+        sink.sent.clear();
+        sink.t += 100_000;
+        assert_eq!(engine.tick(&mut sink, 1000), (false, None));
+        assert!(sink.sent.is_empty());
     }
 }

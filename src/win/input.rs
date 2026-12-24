@@ -37,6 +37,11 @@ fn event(key: usize, up: bool) -> INPUT {
     }
     ev
 }
+// Never take ownership of an input that was down before this attempt.
+// Wheels have no down state. Releases of our own inputs bypass this guard.
+fn occupied(key: usize, kind: Kind, down: impl FnOnce(i32) -> bool) -> bool {
+    matches!(kind, Kind::Pair | Kind::Down) && down(KEYS[key].1.into())
+}
 impl Sink for processes::Target {
     fn now(&self) -> i64 {
         counter()
@@ -45,7 +50,15 @@ impl Sink for processes::Target {
         self.accepts(mouse)
     }
     fn attempt(&mut self, key: usize, kind: Kind) -> Option<u32> {
-        self.accepts(is_mouse(key)).then(|| self.send(key, kind))
+        if occupied(key, kind, |vk| unsafe { GetAsyncKeyState(vk) < 0 })
+            || !self.accepts(is_mouse(key))
+            || self.session.as_ref().is_some_and(|(current, session)| {
+                current.load(std::sync::atomic::Ordering::Acquire) != *session
+            })
+        {
+            return None;
+        }
+        Some(self.send(key, kind))
     }
     fn send(&mut self, key: usize, kind: Kind) -> u32 {
         let inputs = [event(key, kind == Kind::Up), event(key, true)];
@@ -299,6 +312,17 @@ impl Hotkey {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn occupied_inputs_are_not_claimed_or_released() {
+        for key in [1, 111, 112, 113] {
+            for kind in [Kind::Pair, Kind::Down] {
+                assert!(occupied(key, kind, |vk| vk == KEYS[key].1 as i32));
+                assert!(!occupied(key, kind, |_| false));
+            }
+            assert!(!occupied(key, Kind::Up, |_| panic!()));
+        }
+        assert!(!occupied(116, Kind::Wheel, |_| panic!()));
+    }
     #[test]
     fn edges_and_ignored_motion() {
         let mut h = Hotkey {
