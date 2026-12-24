@@ -13,7 +13,9 @@ import unittest
 import hashlib
 import update_sign
 
-from release_preflight import CATEGORIES, check_notes, render_notes, verify_published
+from release_preflight import (
+    CATEGORIES, INTERMEDIATE_NOTICE, check_changelog, check_notes, render_notes, verify_published,
+)
 import public_preflight as privacy
 
 
@@ -35,6 +37,70 @@ class Notes(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         for notes in (root / "docs/releases").glob("*.md"):
             check_notes(notes, notes.stem, "v" + notes.stem)
+
+    def test_intermediate_build_notice(self):
+        path = self.file.with_name("3.3.1.md")
+        title = "# HecLoop 3.3.1 — Repeat Timing\n\n"
+        notice = INTERMEDIATE_NOTICE + "\n\n"
+        text = render_notes(self.groups)
+        path.write_text(title + notice + text, encoding="utf8")
+        check_notes(path, "3.3.1", "v3.3.1")
+        with self.assertRaisesRegex(ValueError, "standalone release"):
+            verify_published({"tag_name": "v3.3.1"}, path)
+        for body in (text, notice * 2 + text, text + notice, notice.replace("not ", "") + text,
+                     notice.rstrip() + "\n" + text, notice):
+            path.write_text(title + body, encoding="utf8")
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                check_notes(path, "3.3.1", "v3.3.1")
+        with self.assertRaises(ValueError):
+            self.validate(self.body.replace(text, notice + text))
+
+    def test_changelog_build_status_and_order(self):
+        text = (handbook.ROOT / "CHANGELOG.md").read_text(encoding="utf8")
+        versions = {p.stem for p in handbook.NOTES.parent.glob("*.md")}
+        check_changelog(text, handbook.VERSION, versions)
+        for v in ("3.2.2", "3.2.4", "3.2.5", "3.3.0", "3.3.1"):
+            line = f"## {v} — Intermediate Build"
+            self.assertIn(line + "\n", text)
+            for changed in ("", f"## {v}", line.lower(), line + "\n" + line):
+                with self.subTest(version=v, changed=changed), self.assertRaises(ValueError):
+                    check_changelog(text.replace(line, changed), handbook.VERSION, versions)
+        for invalid in (text.replace("## 3.4.0", "## 3.4.0 — Intermediate Build"),
+                        text.replace("releases/tag/v3.4.0", "releases/tag/v3.4.1"),
+                        text + "\n## 3.3.2\n", text.replace("## 3.4.0", "## 03.4.0")):
+            with self.assertRaises(ValueError):
+                check_changelog(invalid, handbook.VERSION, versions)
+
+    def test_duplicate_headings_outside_examples(self):
+        sample = "# Guide\n\n## Build and Test\n\n```markdown\n## Build and Test\n```\n"
+        self.file.write_text(sample, encoding="utf8")
+        handbook.check_prose(self.file)
+        self.file.write_text(sample + "### Build  AND test ###\n", encoding="utf8")
+        with self.assertRaisesRegex(ValueError, "duplicate heading"):
+            handbook.check_prose(self.file)
+
+    def test_screenshot_gallery(self):
+        root = Path(self.temp.name)
+        files = ["docs/screenshots/main-dark-en.png", "docs/screenshots/help-light-en.png"]
+        (root / "docs/screenshots").mkdir(parents=True)
+        for name in files:
+            (root / name).write_bytes((handbook.ROOT / name).read_bytes())
+        main, help_view = [f'<a href="{name}"><img src="{name}" alt="English view"></a>'
+                           for name in files]
+        gallery = main + help_view
+        handbook.check_gallery(gallery, root, files)
+        for invalid in (main, gallery + main, gallery.replace("English view", " "),
+                        gallery.replace(files[0], files[1], 1)):
+            with self.subTest(gallery=invalid), self.assertRaises(ValueError):
+                handbook.check_gallery(invalid, root, files)
+        with self.assertRaises(ValueError):
+            handbook.check_gallery(main, root, files[:1])
+        (root / files[1]).write_bytes((root / files[0]).read_bytes())
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            handbook.check_gallery(gallery, root, files)
+        (root / files[1]).unlink()
+        with self.assertRaisesRegex(ValueError, "missing"):
+            handbook.check_gallery(gallery, root, files)
 
     def test_historical_coverage(self):
         for version, terms in [("3.2.5", ("97", "37", "Pause", "Scroll Lock", "200")),

@@ -11,16 +11,16 @@
 - Profiles now store 1–15 rows. New profiles start with nine disabled assignments. A compact layout fits up to five rows. Key lists, settings and tray controls have clearer groups.
 - A profile name can select a game series until you set the target manually. Recognized Path of Exile targets require Low load mode. See the [release notes](docs/releases/3.4.0.md).
 
-## 3.3.1
+## 3.3.1 — Intermediate Build
 
-Intermediate version. Included in [3.4.0](docs/releases/3.4.0.md).
+Included in [HecLoop 3.4.0](https://github.com/hector-geek/HecLoop/releases/tag/v3.4.0).
 
 - Low load mode now varies repeats by up to ±15%, keeps 500 ms per key and leaves 30 ms between different inputs. Expired repeats are skipped.
 - Corrected the handling of delayed and failed sends. Updated Help and tooltips. See the [release notes](docs/releases/3.3.1.md).
 
-## 3.3.0
+## 3.3.0 — Intermediate Build
 
-Intermediate version. Included in [3.4.0](docs/releases/3.4.0.md).
+Included in [HecLoop 3.4.0](https://github.com/hector-geek/HecLoop/releases/tag/v3.4.0).
 
 - Low load mode spreads repeats across rows and temporarily applies a 500 ms minimum per key. Each profile stores its own choice and original intervals.
 - Interval edits are validated before use. Coincident repeats of the same key are merged and late wakes no longer trigger an immediate catch-up press.
@@ -31,17 +31,17 @@ Intermediate version. Included in [3.4.0](docs/releases/3.4.0.md).
 - Edit and filter actions, activation options, windows and profiles from the keyboard. Search understands aliases and the other keyboard layout.
 - Browse grouped assignments, identify windows by PID and see profile modes alongside game icons. The profile selector adapts to the window width. See the [release notes](docs/releases/3.2.6.md).
 
-## 3.2.5
+## 3.2.5 — Intermediate Build
 
-Intermediate version. Included in [3.2.6](docs/releases/3.2.6.md).
+Included in [HecLoop 3.2.6](https://github.com/hector-geek/HecLoop/releases/tag/v3.2.6).
 
 - Choose from 97 actions and 37 activation options, including Pause and Scroll Lock for activation only.
 - Start or stop with one wheel gesture. Search for mouse assignments by their English, Russian or technical names.
 - Keep legacy profile IDs and identify conflicting or unsupported assignments before starting. See the [release notes](docs/releases/3.2.5.md).
 
-## 3.2.4
+## 3.2.4 — Intermediate Build
 
-Intermediate version. Included in [3.2.6](docs/releases/3.2.6.md).
+Included in [HecLoop 3.2.6](https://github.com/hector-geek/HecLoop/releases/tag/v3.2.6).
 
 - Choose a theme in the title bar or tray. The process list refreshes on open. New blank profiles require a target and actions.
 - Preserved unfinished profile edits in the tray, window selection across deletion and visible keyboard selection after scrolling.
@@ -55,9 +55,9 @@ Intermediate version. Included in [3.2.6](docs/releases/3.2.6.md).
 - Combined animation timers for the main controls and Help, limited redraws and reused GDI objects.
 - Skipped redundant writes for unchanged window geometry and update schedules.
 
-## 3.2.2
+## 3.2.2 — Intermediate Build
 
-Intermediate version. Included in [3.2.3](docs/releases/3.2.3.md).
+Included in [HecLoop 3.2.3](https://github.com/hector-geek/HecLoop/releases/tag/v3.2.3).
 
 - Open Help with **?**. F1 can now be assigned to a row or used for activation.
 - Kept one custom title bar, updated resize hit testing and clipped icon painting to damaged regions.

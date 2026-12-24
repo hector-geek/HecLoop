@@ -12,6 +12,34 @@ ROOT = Path(__file__).resolve().parents[1]
 SEMVER = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z")
 
 
+# Version 3.2.2 appears only in the changelog.
+INTERMEDIATE_BUILDS = frozenset({"3.2.2", "3.2.4", "3.2.5", "3.3.0", "3.3.1"})
+INTERMEDIATE_NOTICE = "> **Intermediate build.** This version was not published as a standalone GitHub release."
+
+
+def check_changelog(text, current, note_versions):
+    versions = []
+    stable = None
+    sections = re.split(r"^##(?=[ \t])", text, flags=re.M)[1:]
+    for section in sections:
+        heading, _, body = section.partition("\n")
+        version = heading.strip().split(" ", 1)[0]
+        suffix = " — Intermediate Build" if version in INTERMEDIATE_BUILDS else ""
+        if not SEMVER.fullmatch(version) or heading != " " + version + suffix:
+            raise ValueError("invalid changelog version or intermediate build heading")
+        if version in INTERMEDIATE_BUILDS:
+            link = f"https://github.com/hector-geek/HecLoop/releases/tag/v{stable}"
+            if not stable or f"[HecLoop {stable}]({link})" not in body:
+                raise ValueError("link the intermediate build to the next stable release")
+        else:
+            stable = version
+        versions.append(version)
+    ordered = sorted(set(versions), key=lambda v: tuple(map(int, v.split("."))), reverse=True)
+    if (not versions or versions != ordered or versions[0] != current
+            or not INTERMEDIATE_BUILDS.issubset(versions) or not note_versions.issubset(versions)):
+        raise ValueError("CHANGELOG.md must cover the release notes in descending version order")
+
+
 def fail(message: str) -> None:
     print(f"release preflight: {message}", file=sys.stderr)
     raise SystemExit(1)
@@ -70,6 +98,10 @@ def check_notes(notes, version, tag):
             or re.search(r"\bv?\d+\.\d+\.\d+\b", label)):
         raise ValueError("invalid descriptive title")
     check_public_language(notes.name, body)
+    if version in INTERMEDIATE_BUILDS:
+        notice, blank, body = body.partition("\n\n")
+        if notice != INTERMEDIATE_NOTICE or not blank:
+            raise ValueError("missing or incorrect intermediate build notice")
     seen = set()
     groups = [[] for _ in CATEGORIES]
     section = -1
@@ -107,6 +139,8 @@ def check_notes(notes, version, tag):
 
 
 def verify_published(release, notes):
+    if notes.stem in INTERMEDIATE_BUILDS:
+        raise ValueError("unexpected standalone release for an intermediate build")
     expected = check_notes(notes, notes.stem, release["tag_name"])
     actual = release["name"], release["body"].replace("\r\n", "\n").rstrip("\n") + "\n"
     if expected != actual or release["html_url"] != "https://github.com/hector-geek/HecLoop/releases/tag/v" + notes.stem:
@@ -168,12 +202,6 @@ def main() -> None:
     if os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
         if os.environ.get("RELEASE_VERSION") != version:
             fail("approved version differs from Cargo.toml")
-    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    versions = re.findall(r"^## (\d+\.\d+\.\d+)$", changelog, re.M)
-    if (not versions or versions[0] != version
-            or sorted(set(versions), key=lambda v: tuple(map(int, v.split("."))), reverse=True) != versions
-            or any(path.stem not in versions for path in notes.parent.glob("*.md"))):
-        fail("CHANGELOG.md must cover the release notes in descending version order")
     print(f"Stable version and English release documentation are synchronized: {version}")
 
 

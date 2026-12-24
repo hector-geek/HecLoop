@@ -27,6 +27,12 @@ Stable releases use tags of the form `vMAJOR.MINOR.PATCH`. A push or tag alone c
 
 [Build and test](BUILD.md) · [Updates](UPDATES.md) · [Security](../SECURITY.md)
 
+## Intermediate builds
+
+List each intermediate version in `INTERMEDIATE_BUILDS` in [release preflight](../tools/release_preflight.py). In the [changelog](../CHANGELOG.md), append `— Intermediate Build` to the version heading and link to the release that included the changes. If the build has its own notes, put this notice immediately after the title, as in [3.3.1](releases/3.3.1.md).
+
+> **Intermediate build.** This version was not published as a standalone GitHub release.
+
 ## One release source
 
 Write the title and body in US English in `docs/releases/X.Y.Z.md`. The workflow takes the title from the first line without the `# ` prefix, skips the blank line, and publishes the remaining Markdown verbatim. Use `v` only on the Git tag. Version 3.0.1 keeps the TenKeyClicker name.
