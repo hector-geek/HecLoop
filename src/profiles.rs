@@ -39,7 +39,14 @@ impl Binding {
 pub const SLOTS: usize = 24;
 pub const MAX_MS: u32 = 600_000;
 pub const MIN_KEY_INTERVAL_MS: u32 = 500;
-pub const SNAPSHOT_VERSION: u8 = 4;
+pub const SNAPSHOT_VERSION: u8 = 5;
+pub const MIN_ACTION_ROWS: usize = 1;
+pub const DEFAULT_ACTION_ROWS: usize = 9;
+pub const MAX_ACTION_ROWS: usize = 15;
+pub const LEGACY_ROWS: usize = 10;
+pub const UNASSIGNED: usize = 0xffff;
+const DEFAULT_KEYS: [usize; DEFAULT_ACTION_ROWS] = [1, 2, 3, 4, 5, 26, 59, 111, 112];
+const EXTENDED_SIZE: usize = SIZE + 2 + 16 * (MAX_ACTION_ROWS - LEGACY_ROWS);
 const LOW_LOAD_FLAG: u8 = 0x80;
 
 pub fn minimum_ms(low_load: bool) -> u32 {
@@ -63,6 +70,16 @@ pub struct Row {
     pub hold: bool,
 }
 impl Row {
+    pub const EMPTY: Self = Self {
+        key: UNASSIGNED,
+        ms: 100,
+        on: false,
+        hold: false,
+    };
+    pub fn assigned(self) -> bool {
+        self.key != UNASSIGNED
+    }
+
     pub fn effective_ms(self, low_load: bool) -> u32 {
         self.ms.max(minimum_ms(low_load && !self.hold))
     }
@@ -73,7 +90,10 @@ pub struct Profile {
     pub low_load_mode_enabled: bool,
     pub name: String,
     pub target: Binding,
-    pub rows: [Row; 10],
+    pub rows: Vec<Row>,
+    pub automatic: bool,
+    // A renamed executable may be recognized by its version resources at selection.
+    pub manual_poe: bool,
     pub hot: usize,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -195,16 +215,20 @@ impl Config {
     }
     pub fn encode(&self) -> Vec<u8> {
         let mut out = b"TKC3\x02\0\0\0".to_vec();
-        // Older clients would mistake a new hotkey ID for corruption and
-        // overwrite Current with Previous. Their newer-version guard prevents it.
-        if self
-            .profiles
-            .iter()
-            .flatten()
+        let profiles = self.profiles.iter().flatten();
+        let extended = profiles.clone().any(Profile::extended);
+        out[4] = if extended {
+            SNAPSHOT_VERSION
+        } else if profiles.clone().any(|p| p.low_load_mode_enabled) {
+            4
+        } else if profiles
+            .into_iter()
             .any(|p| matches!(p.hot, keys::WHEEL_UP | keys::WHEEL_DOWN))
         {
-            out[4] = 3;
-        }
+            3
+        } else {
+            2
+        };
         out.extend([
             self.current as u8,
             self.dark as u8,
@@ -221,11 +245,9 @@ impl Config {
         for (i, p) in self.profiles.iter().enumerate() {
             if let Some(p) = p {
                 out.push(i as u8);
-                if p.low_load_mode_enabled {
-                    out[4] = SNAPSHOT_VERSION;
-                }
+
                 out.push(p.mode_byte());
-                out.extend(p.legacy());
+                out.extend(p.payload(extended));
             }
         }
         seal(out)
@@ -234,9 +256,11 @@ impl Config {
         let v1 = data.get(4) == Some(&1);
         let bytes = verify(
             data,
-            if v1 {
+            if data.get(4) == Some(&SNAPSHOT_VERSION) {
+                b"TKC3\x05\0\0\0"
+            } else if v1 {
                 b"TKC3\x01\0\0\0"
-            } else if data.get(4) == Some(&SNAPSHOT_VERSION) {
+            } else if data.get(4) == Some(&4) {
                 b"TKC3\x04\0\0\0"
             } else if data.get(4) == Some(&3) {
                 b"TKC3\x03\0\0\0"
@@ -261,16 +285,14 @@ impl Config {
         if !(320..=32768).contains(&c.rect[2]) || !(240..=32768).contains(&c.rect[3]) {
             return None;
         }
-        for part in bytes[32..].chunks(SIZE + 1 + usize::from(!v1)) {
+        let extended = bytes[4] == SNAPSHOT_VERSION;
+        let size = if extended { EXTENDED_SIZE } else { SIZE };
+        for part in bytes[32..].chunks(size + 1 + usize::from(!v1)) {
             let slot = c.profiles.get_mut(part[0] as usize)?;
             if slot.is_some() {
                 return None;
             }
-            *slot = Some(Profile::record(
-                &part[1..],
-                v1,
-                bytes[4] == SNAPSHOT_VERSION,
-            )?);
+            *slot = Some(Profile::record(&part[1..], v1, bytes[4] >= 4, extended)?);
         }
         c.profiles[0].as_ref()?;
         c.profiles[c.current].as_ref()?;
@@ -320,18 +342,69 @@ fn verify<'a>(data: &'a [u8], header: &[u8]) -> Option<&'a [u8]> {
 }
 impl Profile {
     pub fn new(name: &str) -> Self {
-        Self {
+        let mut result = Self {
             name: name.into(),
-            low_load_mode_enabled: false,
-            target: Binding::Unselected,
+            target: Binding::Everywhere,
+            automatic: true,
+            manual_poe: false,
             hot: keys::MIDDLE,
-            rows: [1, 2, 3, 4, 5, 6, 26, 59, 111, 112].map(|key| Row {
-                key,
-                ms: 100,
-                on: false,
-                hold: false,
-            }),
+            low_load_mode_enabled: false,
+            rows: DEFAULT_KEYS
+                .into_iter()
+                .map(|key| Row { key, ..Row::EMPTY })
+                .collect(),
+        };
+        result.infer_target();
+        result
+    }
+    pub fn infer_target(&mut self) {
+        if self.automatic {
+            use crate::search::Badge;
+            self.target = match Badge::for_profile(&Binding::Unselected, &self.name) {
+                Badge::Diablo => Binding::Diablo,
+                Badge::Poe => Binding::Poe,
+                _ => Binding::Everywhere,
+            };
+            self.manual_poe = false;
         }
+    }
+    pub fn choose_target(&mut self, target: Binding, poe_metadata: bool) {
+        self.automatic = false;
+        self.manual_poe = matches!(target, Binding::Manual(_)) && poe_metadata;
+        self.target = target;
+    }
+    pub fn requires_low_load(&self) -> bool {
+        match &self.target {
+            Binding::Poe => true,
+            Binding::Manual(file) => self.manual_poe || crate::games::is_poe(file),
+            _ => false,
+        }
+    }
+    pub fn low_load(&self) -> bool {
+        self.low_load_mode_enabled || self.requires_low_load()
+    }
+    pub fn enabled_rows(&self) -> usize {
+        self.rows.iter().filter(|r| r.on && r.assigned()).count()
+    }
+    pub fn append(&mut self) -> bool {
+        if self.rows.len() >= MAX_ACTION_ROWS {
+            return false;
+        }
+        self.rows.push(Row::EMPTY);
+        true
+    }
+    pub fn remove(&mut self, i: usize) -> bool {
+        if self.rows.len() <= MIN_ACTION_ROWS || i >= self.rows.len() {
+            return false;
+        }
+        self.rows.remove(i);
+        true
+    }
+    fn extended(&self) -> bool {
+        self.automatic
+            || self.manual_poe
+            || self.rows.len() != LEGACY_ROWS
+            || self.rows.iter().any(|r| !r.assigned())
     }
     pub fn valid(&self) -> bool {
         !self.name.trim().is_empty()
@@ -344,11 +417,13 @@ impl Profile {
                 .manual()
                 .chars()
                 .any(|c| c.is_control() || "/\\:".contains(c))
+            && (MIN_ACTION_ROWS..=MAX_ACTION_ROWS).contains(&self.rows.len())
+            && (!self.manual_poe || matches!(self.target, Binding::Manual(_)))
             && self.hot < HOT.len()
-            && self
-                .rows
-                .iter()
-                .all(|r| r.key < KEYS.len() && (1..=MAX_MS).contains(&r.ms))
+            && self.rows.iter().all(|r| {
+                (r.key < KEYS.len() || (!r.assigned() && !r.on && !r.hold))
+                    && (1..=MAX_MS).contains(&r.ms)
+            })
     }
     // Invalid legacy assignments stay editable. Check only the row being edited
     // so a separate unresolved row cannot prevent incremental repairs.
@@ -356,6 +431,9 @@ impl Profile {
         let Some(old) = self.rows.get(i) else {
             return Err(Issue::Invalid);
         };
+        if !r.assigned() && (r.on || r.hold) {
+            return Err(Issue::Invalid);
+        }
         if old.on && !r.on {
             return Ok(());
         }
@@ -410,10 +488,38 @@ impl Profile {
         }
         Ok(())
     }
+    // Legacy layout remains byte-for-byte compatible for ten-row manual profiles.
     pub fn legacy(&self) -> Vec<u8> {
-        let mut b = b"TKP1".to_vec();
+        if self.extended() || self.low_load_mode_enabled {
+            return Vec::new();
+        }
+        self.payload(false)
+    }
+    fn payload(&self, extended: bool) -> Vec<u8> {
+        let width = if extended {
+            MAX_ACTION_ROWS
+        } else {
+            LEGACY_ROWS
+        };
+        let mut b = if extended {
+            b"TKP4".to_vec()
+        } else {
+            b"TKP1".to_vec()
+        };
+        if extended {
+            b.extend([
+                self.rows.len() as u8,
+                self.automatic as u8 | ((self.manual_poe as u8) << 1),
+            ]);
+        }
         for k in 0..4 {
-            for r in self.rows {
+            for r in self
+                .rows
+                .iter()
+                .copied()
+                .chain(std::iter::repeat(Row::EMPTY))
+                .take(width)
+            {
                 b.extend([r.key as u32, r.ms, r.on as u32, r.hold as u32][k].to_le_bytes());
             }
         }
@@ -423,38 +529,64 @@ impl Profile {
                 b.extend(ch.to_le_bytes())
             }
         }
-        b.resize(SIZE, 0);
+        b.extend([0, 0]);
         b
     }
     pub fn from_legacy(b: &[u8]) -> Option<Self> {
-        if b.len() != SIZE || &b[..4] != b"TKP1" {
-            return None;
-        }
-        let mut profile = Profile::new(&string(&b[168..250])?);
-        profile.hot = word(b, 164) as usize;
-        let exe = string(&b[250..770])?;
-        profile.target = if exe.is_empty() {
-            Binding::Diablo
-        } else {
-            Binding::Manual(exe)
-        };
-        for (i, r) in profile.rows.iter_mut().enumerate() {
-            let j = i * 4;
-            let (on, hold) = (word(b, j + 84), word(b, j + 124));
-            if on > 1 || hold > 1 {
+        Self::read_payload(b, false)
+    }
+    fn read_payload(b: &[u8], extended: bool) -> Option<Self> {
+        let (offset, width, count, flags) = if extended {
+            if b.len() != EXTENDED_SIZE || &b[..4] != b"TKP4" || b[5] > 2 {
                 return None;
             }
-            *r = Row {
-                key: word(b, j + 4) as usize,
-                ms: word(b, j + 44),
-                on: on != 0,
-                hold: hold != 0,
-            };
+            (6, MAX_ACTION_ROWS, b[4] as usize, b[5])
+        } else {
+            if b.len() != SIZE || &b[..4] != b"TKP1" {
+                return None;
+            }
+            (4, LEGACY_ROWS, LEGACY_ROWS, 0)
+        };
+        if !(MIN_ACTION_ROWS..=width).contains(&count) {
+            return None;
         }
-        profile.valid().then_some(profile)
+        let hot = offset + 16 * width;
+        let exe = string(&b[hot + 86..hot + 606])?;
+        let mut p = Self {
+            name: string(&b[hot + 4..hot + 86])?,
+            hot: word(b, hot) as usize,
+            rows: Vec::with_capacity(count),
+            automatic: flags == 1,
+            manual_poe: flags == 2,
+            low_load_mode_enabled: false,
+            target: if exe.is_empty() {
+                Binding::Diablo
+            } else {
+                Binding::Manual(exe)
+            },
+        };
+        for i in 0..width {
+            let read = |k: usize| word(b, offset + (i + k * width) * 4);
+            if read(2) > 1 || read(3) > 1 {
+                return None;
+            }
+            let row = Row {
+                key: read(0) as usize,
+                ms: read(1),
+                on: read(2) == 1,
+                hold: read(3) == 1,
+            };
+            if i < count {
+                if !extended && !row.assigned() {
+                    return None;
+                }
+                p.rows.push(row);
+            } else if row != Row::EMPTY {
+                return None;
+            }
+        }
+        p.valid().then_some(p)
     }
-    // Use a versioned bit in the target byte. Old readers must never silently
-    // discard this setting, and existing records keep their exact size.
     fn mode_byte(&self) -> u8 {
         self.target.code()
             | if self.low_load_mode_enabled {
@@ -465,21 +597,27 @@ impl Profile {
     }
     pub fn export(&self) -> Vec<u8> {
         let mut b = b"TKP3\x02\0\0\0".to_vec();
-        if self.low_load_mode_enabled {
-            b[4] = 3;
+        let extended = self.extended();
+        if extended {
+            b[4] = 4
+        } else if self.low_load_mode_enabled {
+            b[4] = 3
         }
         b.push(self.mode_byte());
-        b.extend(self.legacy());
+        b.extend(self.payload(extended));
         seal(b)
     }
     pub fn import(b: &[u8]) -> Option<Self> {
         let v1 = b.get(4) == Some(&1);
         let v3 = b.get(4) == Some(&3);
+        let extended = b.get(4) == Some(&4);
         Self::record(
             &verify(
                 b,
                 if v1 {
                     b"TKP3\x01\0\0\0"
+                } else if extended {
+                    b"TKP3\x04\0\0\0"
                 } else if v3 {
                     b"TKP3\x03\0\0\0"
                 } else {
@@ -487,15 +625,16 @@ impl Profile {
                 },
             )?[8..],
             v1,
-            v3,
+            v3 || extended,
+            extended,
         )
     }
-    fn record(bytes: &[u8], v1: bool, has_flags: bool) -> Option<Self> {
+    fn record(bytes: &[u8], v1: bool, has_flags: bool, extended: bool) -> Option<Self> {
         if v1 {
             return Self::from_legacy(bytes);
         }
         let (&mode, record) = bytes.split_first()?;
-        let mut profile = Self::from_legacy(record)?;
+        let mut profile = Self::read_payload(record, extended)?;
         let mode = if has_flags {
             profile.low_load_mode_enabled = mode & LOW_LOAD_FLAG != 0;
             mode & !LOW_LOAD_FLAG
@@ -517,11 +656,23 @@ impl Profile {
 #[cfg(test)]
 mod migration {
     use super::*;
+    fn old(name: &str) -> Profile {
+        let mut p = Profile::new(name);
+        p.rows.insert(
+            5,
+            Row {
+                key: 6,
+                ..Row::EMPTY
+            },
+        );
+        p.choose_target(Binding::Diablo, false);
+        p
+    }
     fn v1(names: &[&str]) -> Vec<u8> {
         let mut b = Config::default().encode()[..32].to_vec();
         b[4] = 1;
         for (i, name) in names.iter().enumerate() {
-            let mut profile = Profile::new(name);
+            let mut profile = old(name);
             if i == 1 {
                 profile.target = Binding::Manual("Editor.exe".into())
             }
@@ -550,7 +701,7 @@ mod migration {
             assert_eq!(Profile::import(&seal(file)).as_ref(), Some(user));
         }
         let mut file = b"TKP3\x01\0\0\0".to_vec();
-        file.extend(Profile::new("Diablo").legacy());
+        file.extend(old("Diablo").legacy());
         let p = Profile::import(&seal(file)).unwrap();
         assert_eq!(p.name, "Diablo");
         assert_eq!(p.target, Binding::Diablo);
@@ -566,6 +717,71 @@ mod migration {
             b.truncate(b.len() - 4);
             b[8] = bad;
             assert!(Profile::import(&seal(b)).is_none());
+        }
+    }
+}
+
+#[cfg(test)]
+mod variable_format {
+    use super::*;
+    #[test]
+    fn invalid_count_flags_rows_and_malformed_padding_are_rejected() {
+        let mut p = Profile::new("General");
+        assert!(p.append());
+        let data = p.export();
+        for (offset, value) in [
+            (13, 0),
+            (13, 16),
+            (14, 2),
+            (14, 3),
+            (15, 255),
+            (15 + 4 * 10, 1),
+            (15 + 4 * 39, 1),
+            (15 + 4 * 54, 1),
+        ] {
+            let mut raw = data[..data.len() - 4].to_vec();
+            raw[offset] = value;
+            assert!(Profile::import(&seal(raw)).is_none(), "offset {offset}");
+        }
+        for i in 0..data.len() {
+            assert!(Profile::import(&data[..i]).is_none());
+        }
+        assert!(p.legacy().is_empty());
+    }
+
+    #[test]
+    fn ten_rows_keep_assignments_preference_and_explicit_mode() {
+        for version in 2..=4 {
+            let mut c = Config::default();
+            let p = c.edit();
+            p.rows.insert(
+                5,
+                Row {
+                    key: 6,
+                    on: true,
+                    ms: 140,
+                    hold: true,
+                },
+            );
+            p.name = "PoE".into();
+            p.choose_target(Binding::Diablo, false);
+            if version >= 3 {
+                p.hot = keys::WHEEL_UP
+            }
+            p.low_load_mode_enabled = version == 4;
+            let bytes = c.encode();
+            assert_eq!(bytes[4], version);
+            let mut loaded = Config::decode(&bytes).unwrap();
+            loaded.edit().infer_target();
+            assert_eq!(loaded, c);
+            assert_eq!(loaded.encode(), bytes);
+            let mut copy = loaded.active().clone();
+            copy.name = "New".into();
+            copy.append();
+            loaded.put(copy, false).unwrap();
+            let again = Config::decode(&loaded.encode()).unwrap();
+            assert_eq!(again.profiles[0].as_ref(), Some(c.active()));
+            assert_eq!(again.active().rows.len(), 11);
         }
     }
 }

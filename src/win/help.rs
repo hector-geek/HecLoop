@@ -701,40 +701,49 @@ impl App {
             (
                 l("Выбор приложения", "Choose an application"),
                 l(
-                    "Выберите окно в списке или включите",
-                    "Choose a window from the list or turn on",
+                    "Выберите процесс или серию игр. Потеря",
+                    "Select a process or game series. Losing focus",
                 ),
                 l(
-                    "автовыбор. Верните фокус целевому окну.",
-                    "auto-detection. Refocus the target to send input.",
+                    "фокуса ставит нажатия на паузу. В режиме",
+                    "pauses input. Work everywhere sends keys",
                 ),
-                "",
+                l(
+                    "«Работать везде» цель — любое активное окно.",
+                    "to any foreground window.",
+                ),
                 "",
             ),
             (
                 l("Клавиши и интервалы", "Keys and intervals"),
                 l(
-                    "Включите строку. Найдите клавишу или кнопку",
-                    "Enable a row. Search for a key or mouse button.",
+                    "Включите строку. Ищите по категории или имени.",
+                    "Pick a category or search by name. Enable a row.",
                 ),
                 l(
-                    "мыши по названию. 500 мс — полсекунды.",
-                    "At 500 ms, input repeats every half second.",
+                    "500 мс = 0,5 с. Удержание — до остановки",
+                    "500 ms = 0.5 s. Hold keeps a key down until",
                 ),
-                "",
+                l(
+                    "или потери фокуса цели, без повторов.",
+                    "you stop or the target loses focus. No repeats.",
+                ),
                 "",
             ),
             (
-                l("Удержание", "Hold"),
+                l("Строки профиля", "Profile rows"),
                 l(
-                    "Клавиша остаётся нажатой вместо повтора.",
-                    "Keeps the key pressed instead of repeating it.",
+                    "Сохраняется 1–15 строк. До 5 — компактный вид.",
+                    "Save 1–15 rows. Up to 5 use the compact layout.",
                 ),
                 l(
-                    "Настройки повторов не влияют на удержание.",
-                    "Timing and Low Load Mode do not affect holds.",
+                    "Плюс добавляет, минус убирает последнюю.",
+                    "Plus adds a row. Minus removes the last row.",
                 ),
-                "",
+                l(
+                    "Корзина удаляет строку. Номера обновятся.",
+                    "Use the bin on a row to delete it and renumber.",
+                ),
                 "",
             ),
             (
@@ -747,25 +756,25 @@ impl App {
             (
                 l("Профили", "Profiles"),
                 l(
-                    "Новый профиль пуст. В меню «…» можно создать,",
-                    "New profiles start empty. Use … to create, copy,",
+                    "9 строк выключены. Клавиши 1–5, Q, пробел,",
+                    "9 rows start off. Keys 1–5, Q, Space and both",
                 ),
                 l(
-                    "скопировать, переименовать и перенести профиль.",
-                    "rename, import or export profiles.",
+                    "левая и правая кнопки мыши. Меню профиля «…».",
+                    "mouse buttons. Use … to manage profiles.",
                 ),
                 "",
                 "",
             ),
             (
-                l("Режимы работы", "Target modes"),
+                l("Режим работы", "Target mode"),
                 l(
-                    "«Работать везде» — любое активное окно.",
-                    "Work everywhere targets the foreground window.",
+                    "Имя профиля подсказывает игру. Ручной выбор",
+                    "The profile name suggests the game. A manual",
                 ),
                 l(
-                    "Авто — серия игр, вручную — одно активное окно.",
-                    "Auto targets a game series, manual targets one window.",
+                    "важнее имени и сохраняется при переименовании.",
+                    "choice takes priority, even after renaming.",
                 ),
                 "",
                 "",
@@ -773,16 +782,16 @@ impl App {
             (
                 language::setting(LOW_LOAD_SETTING, self.cfg.en),
                 l(
-                    "Включите лист в настройках или трее для профиля.",
-                    "Each profile saves the leaf setting. Toggle it in the tray.",
+                    "Лист в настройках и трее. Для PoE обязателен.",
+                    "Leaf in settings and tray. Required for PoE targets.",
                 ),
                 l(
                     "Повторы ±15%, от 500 мс. Между клавишами ≥30 мс.",
                     "Repeats ±15%, min 500 ms. Keys are ≥30 ms apart.",
                 ),
                 l(
-                    "Выключите, чтобы вернуть короткие интервалы.",
-                    "Turn it off to restore shorter intervals.",
+                    "Смените цель PoE, чтобы вернуть свой выбор.",
+                    "Leave the PoE target to restore your preference.",
                 ),
                 l(
                     "При нагрузке возможны задержки и пропуски.",
@@ -854,7 +863,7 @@ impl App {
                         .take_while(|s| !s.is_empty())
                         .enumerate()
                     {
-                        let spacing = if col == 0 { 20 } else { 17 };
+                        let spacing = if col == 0 { 16 } else { 17 };
                         g.txt(
                             at(x + 32, y + 22 + line as i32 * spacing, 374, spacing),
                             text,

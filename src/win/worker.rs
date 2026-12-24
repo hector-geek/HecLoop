@@ -27,10 +27,6 @@ unsafe extern "system" fn foreground(
         }
     });
 }
-#[expect(
-    clippy::large_enum_variant,
-    reason = "Keep the start snapshot inline to avoid another allocation when toggling input"
-)]
 pub enum Command {
     Start(Profile, processes::Selection),
     Stop,
@@ -141,8 +137,9 @@ impl Worker {
                             if let Some((p, pin, session)) = pending.take() {
                                 sink.session = Some((current.clone(), session));
                                 sink.selection = Some(pin);
+                                let low = p.low_load();
                                 sink.binding = p.target;
-                                engine.start_mode(p.rows, hz, counter(), p.low_load_mode_enabled);
+                                engine.start_mode(&p.rows, hz, counter(), low);
                                 refresh = true;
                             }
                         }

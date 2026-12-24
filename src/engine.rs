@@ -1,6 +1,6 @@
 use crate::{
     keys::KEYS,
-    profiles::{MIN_KEY_INTERVAL_MS, Row},
+    profiles::{MAX_ACTION_ROWS, MIN_KEY_INTERVAL_MS, Row},
     scheduler::{Clock, GLOBAL_MIN_GAP_MS, TimingRng, ticks},
 };
 pub trait Sink {
@@ -42,17 +42,18 @@ impl Default for History {
 
 #[derive(Default)]
 pub struct Engine {
-    rows: [Row; 10],
-    clocks: [Clock; 10],
-    held: [bool; 10],
-    paused: [bool; 10],
+    rows: [Row; MAX_ACTION_ROWS],
+    clocks: [Clock; MAX_ACTION_ROWS],
+    held: [bool; MAX_ACTION_ROWS],
+    paused: [bool; MAX_ACTION_ROWS],
     low: bool,
     rng: TimingRng,
     history: History,
     // The clock keeps the original deadline. A retry never changes its age.
-    retry_at: [i64; 10],
-    selected_ms: [u32; 10],
-    phase: [i64; 10],
+    retry_at: [i64; MAX_ACTION_ROWS],
+    selected_ms: [u32; MAX_ACTION_ROWS],
+    phase: [i64; MAX_ACTION_ROWS],
+    count: usize,
     cursor: usize,
     pending: Option<usize>,
     failures: u8,
@@ -60,10 +61,10 @@ pub struct Engine {
     pub enabled: bool,
 }
 impl Engine {
-    pub fn start(&mut self, rows: [Row; 10], hz: i64, t: i64) {
+    pub fn start(&mut self, rows: impl AsRef<[Row]>, hz: i64, t: i64) {
         self.start_mode(rows, hz, t, false);
     }
-    pub fn start_mode(&mut self, rows: [Row; 10], hz: i64, t: i64, low_load: bool) {
+    pub fn start_mode(&mut self, rows: impl AsRef<[Row]>, hz: i64, t: i64, low_load: bool) {
         if !self.clean() {
             return;
         }
@@ -72,9 +73,23 @@ impl Engine {
         self.low = low_load;
         self.retry_at.fill(i64::MIN);
         self.selected_ms.fill(0);
-        self.rows = rows;
+        let rows = rows.as_ref();
+        if rows.is_empty()
+            || rows.len() > MAX_ACTION_ROWS
+            || rows.iter().any(|r| r.on && r.key >= KEYS.len())
+        {
+            self.enabled = false;
+            return;
+        }
+        self.count = rows.len();
+        self.cursor %= self.count;
+        self.rows.fill(Row::EMPTY);
+        self.rows[..self.count].copy_from_slice(rows);
+        self.phase.fill(0);
         self.paused.fill(false);
-        self.clocks = rows.map(|r| Clock::new(t, hz, r.effective_ms(low_load)));
+        self.clocks = self
+            .rows
+            .map(|r| Clock::new(t, hz, r.effective_ms(low_load)));
         if low_load {
             let repeats = || rows.iter().filter(|r| r.on && !r.hold);
             // Spread one cycle of the shortest base evenly, skipping holds.
@@ -210,8 +225,8 @@ impl Engine {
         let mut oldest = i64::MAX;
         let mut candidates = 0_u128;
         let first = self.cursor;
-        for offset in 0..10 {
-            let i = (first + offset) % 10;
+        for offset in 0..self.count {
+            let i = (first + offset) % self.count;
             let r = self.rows[i];
             if !r.on {
                 continue;
@@ -337,7 +352,7 @@ impl Engine {
                     self.selected_ms[i] = ms;
                     self.clocks[i].due = at.saturating_add(ticks(hz, ms));
                     self.retry_at[i] = i64::MIN;
-                    self.cursor = (i + 1) % 10;
+                    self.cursor = (i + 1) % self.count;
                     if self.pending.is_some() {
                         return (false, Some(at.saturating_add(retry())));
                     }

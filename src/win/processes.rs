@@ -5,6 +5,7 @@ pub struct Process {
     born: u64,
     pub path: String,
     pub exe: String,
+    pub poe: bool,
     pub title: String,
     pub icon: Option<Icon>,
 }
@@ -102,6 +103,10 @@ unsafe extern "system" fn collect(h: HWND, data: LPARAM) -> i32 {
             born,
             title: text(&title),
             exe: exe(&path).into(),
+            poe: !games::excluded(exe(&path))
+                && games::known(&path)
+                    .or_else(|| read_identity(&path))
+                    .is_some_and(|title| games::accepts(&Binding::Poe, title)),
             path,
             icon,
         });
@@ -709,6 +714,7 @@ fn refresh_selection_by_executable() {
         path: String::new(),
         title: String::new(),
         exe: exe.into(),
+        poe: false,
         icon: None,
     };
     let a = [p(3, "a.exe"), p(2, "Игра.exe")];

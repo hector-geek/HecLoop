@@ -37,7 +37,7 @@ impl ProfileDialog {
             badge: Badge::for_profile(&p.target, &p.name),
             p,
             action,
-            focus: (action == 5) as usize,
+            focus: (action >= 5) as usize,
             cursor,
             anchor: 0,
             hover: None,
@@ -47,7 +47,7 @@ impl ProfileDialog {
         }
     }
     pub fn deleting(&self) -> bool {
-        self.action == 5
+        self.action >= 5
     }
     pub fn select_all(&mut self) {
         if self.focus == 0 {
@@ -90,6 +90,9 @@ impl ProfileDialog {
         }
         self.overflow = false;
         self.p.name.replace_range(a..b, value);
+        if matches!(self.action, 0 | 2) {
+            self.p.infer_target()
+        }
         self.badge = Badge::for_profile(&self.p.target, &self.p.name);
         self.move_to(a + value.len(), false);
         self.positions.borrow_mut().clear();
@@ -140,6 +143,8 @@ pub struct App {
     pub hot: input::Hotkey,
     pub tray: tray::Tray,
     pub layout: Layout,
+    pub reflow: Option<Reflow>,
+    pub removed_at: Option<std::time::Instant>,
     pub canvas: Option<renderer::Canvas>,
     pub focus: Option<Control>,
     pub hover: Option<Control>,
@@ -205,7 +210,7 @@ impl App {
             return &self.cfg.active().target == mode;
         }
         [
-            self.cfg.active().low_load_mode_enabled,
+            self.cfg.active().low_load(),
             self.cfg.top,
             self.cfg.tray,
             self.startup,
@@ -223,10 +228,14 @@ impl App {
             );
         }
         match c {
+            Setting(LOW_LOAD_SETTING) => !self.cfg.active().requires_low_load(),
+            Add => self.cfg.active().rows.len() < MAX_ACTION_ROWS,
+            Subtract | Remove(_) => self.cfg.active().rows.len() > MIN_ACTION_ROWS,
+            On(i) => self.cfg.active().rows[i].assigned(),
             Interval(i) => !self.cfg.active().rows[i].hold,
             Hold(i) => {
                 let row = self.cfg.active().rows[i];
-                row.hold || !is_wheel(row.key)
+                row.assigned() && (row.hold || !is_wheel(row.key))
             }
             _ => true,
         }
@@ -263,7 +272,7 @@ impl App {
             return &self.notice;
         }
         if self.interval_invalid {
-            let low = self.cfg.active().low_load_mode_enabled;
+            let low = self.cfg.active().low_load();
             if low
                 && self
                     .interval
@@ -273,7 +282,7 @@ impl App {
             {
                 return self.l(
                     "В режиме низкой нагрузки минимальный интервал составляет 500 мс.",
-                    "The minimum interval in Low Load Mode is 500 ms.",
+                    "The minimum interval in Low load mode is 500 ms.",
                 );
             }
             return if low {
@@ -288,14 +297,39 @@ impl App {
                 )
             };
         }
-        if self.keyboard {
-            return "";
+        let hint = if self.keyboard {
+            self.focus
+        } else {
+            self.motion.hint
+        };
+        let profile = self.cfg.active();
+        match hint {
+            Some(Setting(LOW_LOAD_SETTING)) if profile.requires_low_load() => {
+                language::forced(self.cfg.en)
+            }
+            Some(Add) if profile.rows.len() == MAX_ACTION_ROWS => self.l(
+                "Можно добавить не более 15 строк.",
+                "You can add up to 15 rows.",
+            ),
+            Some(Subtract | Remove(_)) if profile.rows.len() == 1 => self.l(
+                "Должна остаться хотя бы одна строка.",
+                "At least one row is required.",
+            ),
+            Some(On(i) | Hold(i)) if !profile.rows[i].assigned() => {
+                self.l("Сначала выберите клавишу.", "Select a key first.")
+            }
+            Some(c) => language::tip(c, self.cfg.en),
+            None => "",
         }
-        self.motion
-            .hint
-            .map_or("", |c| language::tip(c, self.cfg.en))
+    }
+    fn settle_rows(&mut self) {
+        if let Some(flow) = self.reflow.take() {
+            self.layout = flow.to;
+            self.redraw();
+        }
     }
     pub fn reset_motion(&mut self) {
+        self.settle_rows();
         self.cancel_tip();
         self.motion.reset();
         self.settle_details();
@@ -316,6 +350,8 @@ impl App {
     pub(super) fn schedule_motion(&mut self) {
         let next = if self.hidden {
             None
+        } else if self.reflow.is_some() {
+            Some(15)
         } else {
             self.motion.delay(std::time::Instant::now())
         };
@@ -329,6 +365,7 @@ impl App {
                 return;
             }
             self.motion.reset();
+            self.settle_rows();
             self.settle_details();
             self.redraw();
         }
@@ -344,6 +381,18 @@ impl App {
         let mut rows = 0u16;
         let mut help = false;
         let mut full = false;
+        if let Some(flow) = &self.reflow {
+            let elapsed = now
+                .saturating_duration_since(flow.start)
+                .as_millis()
+                .min(280) as u32;
+            if elapsed >= Reflow::DURATION || !self.motion.enabled {
+                self.settle_rows()
+            } else {
+                flow.sample(&mut self.layout, elapsed)
+            }
+            full = true;
+        }
         let mut details = false;
         motion.tick(now, |part| {
             if let Some(c) = part.control() {
@@ -396,7 +445,7 @@ impl App {
         let old = self.hover;
         let old_text = self.hint();
         let repaint = !self.notice.is_empty()
-            || matches!(next, Some(Interval(_))) && self.cfg.active().low_load_mode_enabled
+            || matches!(next, Some(Interval(_))) && self.cfg.active().low_load()
             || next.is_some_and(|c| language::tip(c, self.cfg.en) != old_text);
         self.motion.point(old, next, std::time::Instant::now());
         self.hover = next;
@@ -440,7 +489,7 @@ impl App {
     }
     pub fn damage_control(&self, c: Control) {
         let r = self.layout.at(c);
-        if matches!(c, On(_) | Hold(_) | Key(_) | Interval(_)) {
+        if row(c).is_some() {
             let left = self.layout.left;
             self.damage(rect(left.x + 8, r.y - 3, left.w - 16, r.h + 6))
         } else {
@@ -615,7 +664,7 @@ impl App {
                 return;
             }
             let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(self.h).max(96);
-            self.layout = Layout::new(r.right, r.bottom, dpi);
+            self.layout = Layout::for_rows(r.right, r.bottom, dpi, self.cfg.active().rows.len());
             if self.popup.is_some() {
                 self.close_popup()
             }
@@ -666,7 +715,7 @@ impl App {
             return true;
         };
         let i = *i;
-        let Some(ms) = parse_interval(text, self.cfg.active().low_load_mode_enabled) else {
+        let Some(ms) = parse_interval(text, self.cfg.active().low_load()) else {
             self.interval_invalid = true;
             self.focus = Some(Interval(i));
             self.damage_control(Interval(i));
@@ -792,7 +841,11 @@ impl App {
         let before: [bool; SETTING_COUNT] = std::array::from_fn(|k| self.option(k));
         let v = !self.option(i);
         match i {
-            0..=2 => self.cfg.edit().target.toggle(i),
+            0..=2 => {
+                let mut target = self.cfg.active().target.clone();
+                target.toggle(i);
+                self.cfg.edit().choose_target(target, false)
+            }
             LOW_LOAD_SETTING => self.cfg.edit().low_load_mode_enabled = v,
             4 => {
                 if !self.set_top(v) {
@@ -833,6 +886,22 @@ impl App {
         self.tray.repaint();
         self.redraw()
     }
+    fn remove_row(&mut self, i: usize) -> bool {
+        if !self.available(Remove(i)) || self.running {
+            return false;
+        }
+        if !self.apply(Some(i), |cfg| {
+            if cfg.edit().remove(i) {
+                Ok(())
+            } else {
+                Err(Issue::Invalid)
+            }
+        }) {
+            return false;
+        }
+        self.removed_at = Some(std::time::Instant::now());
+        true
+    }
     pub fn click(&mut self, c: Control) {
         self.cancel_tip();
         if !self.available(c) {
@@ -843,6 +912,33 @@ impl App {
         }
         self.focus = Some(c);
         match c {
+            Add => {
+                self.transaction(|cfg| {
+                    if cfg.edit().append() {
+                        Ok(())
+                    } else {
+                        Err(Issue::Invalid)
+                    }
+                });
+            }
+            Subtract | Remove(_) => {
+                if self.removed_at.is_some_and(|t| {
+                    t.elapsed().as_millis() < u128::from(unsafe { GetDoubleClickTime() }.max(280))
+                }) {
+                    return;
+                }
+                let p = self.cfg.active();
+                let i = if let Remove(i) = c {
+                    i
+                } else {
+                    p.rows.len() - 1
+                };
+                if p.rows[i] != Row::EMPTY {
+                    self.show_dialog(p.clone(), 6 + i)
+                } else {
+                    self.remove_row(i);
+                }
+            }
             On(i) => {
                 let mut r = self.cfg.active().rows[i];
                 r.on = !r.on;
@@ -854,7 +950,7 @@ impl App {
                 self.schedule_motion();
                 self.damage_control(c);
                 let a = self.layout.left;
-                self.damage(rect(a.x + a.w - 92, a.y + 10, 86, 38))
+                self.damage(rect(a.x + a.w - 162, a.y + 8, 152, 36))
             }
             Hold(i) => {
                 let mut r = self.cfg.active().rows[i];
@@ -1001,6 +1097,7 @@ impl App {
         }
     }
     fn open(&mut self, c: Control) {
+        self.settle_rows();
         let a = self.layout.at(c);
         let p = self.cfg.active();
         let mut all = Vec::new();
@@ -1059,6 +1156,13 @@ impl App {
         self.redraw()
     }
     fn transaction(&mut self, f: impl FnOnce(&mut Config) -> Result<(), Issue>) -> bool {
+        self.apply(None, f)
+    }
+    fn apply(
+        &mut self,
+        removed: Option<usize>,
+        f: impl FnOnce(&mut Config) -> Result<(), Issue>,
+    ) -> bool {
         let mut next = self.cfg.clone();
         if let Err(i) = f(&mut next) {
             self.notify(language::issue(i, self.cfg.en));
@@ -1069,7 +1173,50 @@ impl App {
             return false;
         }
         self.cfg.transfer_selections(&next, &mut self.pins);
+        let prev = self.cfg.active();
+        let ghost = removed.map(|i| (i, prev.rows[i]));
+        let reflow = prev.rows.len() != next.active().rows.len();
+        let switch = self.cfg.current != next.current || prev.name != next.active().name;
         self.cfg = next;
+        if reflow || switch {
+            self.down = None;
+            self.interval = None;
+            self.interval_invalid = false;
+            self.cancel_tip();
+            self.motion.reset();
+            self.hover = None;
+            self.focus = if let Some(index) = removed {
+                Some(Key(index.min(self.cfg.active().rows.len() - 1)))
+            } else if switch {
+                Some(Profile)
+            } else {
+                Some(Add)
+            };
+            self.notice.clear();
+            if reflow {
+                let before = std::mem::take(&mut self.layout);
+                self.reflow = None;
+                self.resize();
+                if !self.hidden
+                    && self.motion.enabled
+                    && before.w == self.layout.w
+                    && before.h == self.layout.h
+                {
+                    self.layout
+                        .align_profile((before.at(Profile).x - 106).max(0));
+                    let flow = Reflow {
+                        from: before,
+                        to: self.layout.clone(),
+                        removed: ghost,
+                        start: std::time::Instant::now(),
+                    };
+                    flow.sample(&mut self.layout, 0);
+                    self.reflow = Some(flow);
+                    self.schedule_motion();
+                }
+            }
+            self.redraw();
+        }
         self.reset_install();
         self.dirty = false;
         self.rebind();
@@ -1113,7 +1260,7 @@ impl App {
     }
     fn unpin(&mut self) {
         self.pins[self.cfg.current] = Default::default();
-        self.cfg.edit().target = Binding::Unselected;
+        self.cfg.edit().choose_target(Binding::Unselected, false);
         self.refresh_badge();
         self.changed();
         self.reset_install();
@@ -1158,7 +1305,10 @@ impl App {
             List::Processes => {
                 if let Some(pin) = self.processes[id - 1].pin() {
                     self.pins[self.cfg.current] = pin;
-                    self.cfg.edit().target = Binding::Manual(self.processes[id - 1].exe.clone());
+                    let entry = &self.processes[id - 1];
+                    self.cfg
+                        .edit()
+                        .choose_target(Binding::Manual(entry.exe.clone()), entry.poe);
                     self.refresh_badge();
                     self.changed();
                 } else {
@@ -1198,7 +1348,11 @@ impl App {
             let Some(mut dialog) = self.profile_dialog.take() else {
                 return;
             };
-            if dialog.deleting() {
+            if dialog.action >= 6 {
+                if !self.remove_row(dialog.action - 6) && !self.running {
+                    self.profile_dialog = Some(dialog)
+                }
+            } else if dialog.deleting() {
                 if !self.transaction(|c| {
                     c.delete();
                     Ok(())
@@ -1211,6 +1365,9 @@ impl App {
                 self.profile_dialog = Some(dialog);
             } else {
                 dialog.p.name = dialog.p.name.trim().to_string();
+                if matches!(dialog.action, 0 | 2) {
+                    dialog.p.infer_target()
+                }
                 let source = self.cfg.current;
                 if self.transaction(|c| c.put(dialog.p.clone(), dialog.action == 2)) {
                     if dialog.action == 1 {
@@ -1328,14 +1485,18 @@ impl App {
         }
         // Bridge the gutters inside a row for visual feedback only.
         // Press/release still require a hit on an actual control.
-        let hover = self.layout.hit(x, y).or_else(|| {
-            let old = self.hover?;
-            let i = row(old)?;
-            let first = self.layout.at(On(i));
-            let last = self.layout.at(Hold(i));
-            (x >= first.x && x < last.x + last.w && y >= first.y && y < first.y + first.h)
-                .then_some(old)
-        });
+        let hover = self
+            .layout
+            .hit(x, y)
+            .or_else(|| self.layout.counter().has(x, y).then_some(Counter))
+            .or_else(|| {
+                let old = self.hover?;
+                let i = row(old)?;
+                let first = self.layout.at(On(i));
+                let last = self.layout.at(Remove(i));
+                (x >= first.x && x < last.x + last.w && y >= first.y && y < first.y + first.h)
+                    .then_some(old)
+            });
         if hover != self.hover || self.keyboard {
             if self.keyboard
                 && let Some(c) = self.focus
@@ -1661,7 +1822,7 @@ impl App {
             for _ in 0..all.len() {
                 i = (i + next).rem_euclid(all.len() as i32);
                 let c = all[i as usize].0;
-                if self.available(c) {
+                if self.available(c) && self.layout.interactive(c) {
                     self.focus = Some(c);
                     break;
                 }
@@ -1698,7 +1859,7 @@ impl App {
                         if !self.commit_interval() {
                             return;
                         }
-                        let low = self.cfg.active().low_load_mode_enabled;
+                        let low = self.cfg.active().low_load();
                         let r = &mut self.cfg.edit().rows[i];
                         let old = r.effective_ms(low);
                         let value = (old as i32 + if key == VK_UP { 1 } else { -1 })

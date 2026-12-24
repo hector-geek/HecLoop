@@ -259,7 +259,7 @@ impl Store {
                 store.warning = true;
             }
         } else if let Some(old) = Key::open(legacy, false)? {
-            cfg.edit().target = Binding::Diablo;
+            cfg.edit().choose_target(Binding::Diablo, false);
             for i in 0..SLOTS {
                 let bytes = old.get(&format!("Profile{i:02}"), REG_BINARY)?;
                 let mut p = bytes.as_deref().and_then(Profile::from_legacy);
@@ -487,12 +487,24 @@ fn isolated_migration_backup_and_conflict() {
     {
         let k = Key::open(&old, true).unwrap().unwrap();
         let mut p = Profile::new("Проверка");
-        p.target = Binding::Manual("meter.exe".into());
+        p.rows.insert(
+            5,
+            Row {
+                key: 6,
+                ..Row::EMPTY
+            },
+        );
+        p.choose_target(Binding::Manual("meter.exe".into()), false);
         p.rows[0].ms = 10;
         k.set("Profile00", REG_BINARY, b"bad").unwrap();
         k.set("Profile00Safe", REG_BINARY, &p.legacy()).unwrap();
-        k.set("Profile19", REG_BINARY, &Profile::new("Other").legacy())
-            .unwrap();
+        k.set("Profile19", REG_BINARY, &{
+            let mut q = p.clone();
+            q.name = "Other".into();
+            q.target = Binding::Diablo;
+            q.legacy()
+        })
+        .unwrap();
         k.set("Settings.EnglishLanguage", REG_DWORD, &1u32.to_le_bytes())
             .unwrap();
         let (mut store, mut cfg) = Store::read(&now, &format!(r"{old}\Missing"), &old).unwrap();
@@ -515,7 +527,7 @@ fn isolated_migration_backup_and_conflict() {
         assert!(r.warning);
         assert_eq!(c.active(), &p);
         assert_eq!(k.get("Profile00", REG_BINARY).unwrap().unwrap(), b"bad");
-        r.key.set("Current", REG_BINARY, b"TKC3\x05\0\0\0").unwrap();
+        r.key.set("Current", REG_BINARY, b"TKC3\x06\0\0\0").unwrap();
         assert!(Store::read(&now, &format!(r"{old}\Missing"), &old).is_err());
     }
     unsafe {
@@ -560,6 +572,14 @@ pub(super) mod migration_tests {
     fn wheel_snapshots_recover_without_changing_older_settings() {
         let site = Sandbox::new();
         let (mut db, mut cfg) = site.read().unwrap();
+        cfg.edit().choose_target(Binding::Everywhere, false);
+        cfg.edit().rows.insert(
+            5,
+            Row {
+                key: 6,
+                ..Row::EMPTY
+            },
+        );
         cfg.edit().hot = 66;
         cfg.edit().rows[4].key = 115;
         db.save(&cfg).unwrap();

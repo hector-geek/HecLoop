@@ -56,6 +56,16 @@ SEARCH_SECTIONS = [
 ]
 
 
+DYNAMIC_SECTIONS = [
+    ("New features", "Новые возможности"),
+    ("Interface improvements", "Улучшения интерфейса"),
+    ("Profile management", "Управление профилями"),
+    ("Compatibility", "Совместимость"),
+    ("Performance and stability", "Производительность и стабильность"),
+    ("Bug fixes", "Исправления ошибок"),
+]
+
+
 LOW_LOAD_SECTIONS = [
     ("Low Load Mode", "Режим низкой нагрузки"),
     ("Profiles and intervals", "Профили и интервалы"),
@@ -98,6 +108,8 @@ def check_notes(notes, version, tag):
         categories = SEARCH_SECTIONS
     elif version == "3.3.0":
         categories = LOW_LOAD_SECTIONS
+    elif version == "3.4.0":
+        categories = DYNAMIC_SECTIONS
     groups = [([], []) for _ in categories]
     lang = section = -1
     for line in body.splitlines():

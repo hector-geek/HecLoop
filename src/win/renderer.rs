@@ -178,6 +178,7 @@ pub struct Canvas {
     pub height: i32,
     damage: Rect,
     pub dim: std::cell::Cell<f32>,
+    pub wash: std::cell::Cell<(u32, f32)>,
 }
 impl Drop for Canvas {
     fn drop(&mut self) {
@@ -239,6 +240,7 @@ impl Canvas {
                 width: w,
                 height: h,
                 dim: Default::default(),
+                wash: Default::default(),
                 damage: rect(0, 0, w, h),
             })
         }
@@ -392,6 +394,12 @@ impl Canvas {
         self.fill_pixels(px, rad, c);
     }
     fn tint(&self, ink: u32) -> u32 {
+        let (paper, fade) = self.wash.get();
+        let ink = if fade > 0. {
+            paint::blend(ink, paper, fade)
+        } else {
+            ink
+        };
         if self.dim.get() == 0. {
             ink
         } else {

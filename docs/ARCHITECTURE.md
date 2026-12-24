@@ -89,7 +89,7 @@ The first allowed update check precedes the periodic timer. A 304 requires a cac
 
 Raw Input provides signed vertical wheel deltas. The first 120 units in the selected direction toggle immediately. Reversing direction discards a partial step. A gap of at least 200 ms between message timestamps starts a new gesture. HecLoop ignores its own tagged packets and suppresses activation for gestures over its UI. No wheel timer is required. Profile changes and power transitions reset the input state.
 
-When Low Load Mode is off in all profiles, the registry snapshot uses format 3 for wheel activation. This lets 3.2.4 detect newer data before attempting recovery from an older snapshot. Without either feature the snapshot remains at format 2. Profiles with Low Load Mode off use the existing `.tkc` export layout. The reader distinguishes retired IDs from invalid data. An unsupported activation or enabled action prevents starting. A disabled legacy row can remain unchanged.
+The registry reads TKC3 v1–5 and import reads TKP3 v1–4. Variable counts, blank assignments, automatic targets or a metadata-based PoE flag use TKC3 v5 and TKP3 v4. After the mode byte comes TKP4 (854 bytes) with count and flags, four arrays of 15 little-endian u32s, activation ID, name, executable and padding. Unused positions contain disabled blank rows (ID 65535, 100 ms). Checks cover length, CRC, ranges, flags and unused entries. Older records retain all ten rows and explicit targets. Where no extension is needed the writer retains snapshot versions 2–4 and export versions 2–3.
 
 ## Search, selection and profile icons
 
@@ -97,14 +97,20 @@ When Low Load Mode is off in all profiles, the registry snapshot uses format 3 f
 
 A scan updates the process entries without replacing the editor. Reopening during a pending scan discards its results and requests fresh data. Selection checks the live process, PID, creation time and executable path. A heading or window title cannot authorize automation. Icons use the explicit game mode, then a recognized manual image, then whole name tokens. An ambiguous name stays neutral. Icons are computed in memory and reuse the settings glyphs. The header uses the measured brand width, content origin and remaining space before the window controls.
 
-## Timing and Low Load Mode
+## Timing and Low load mode
 
-A profile stores `low_load_mode_enabled` and the original row intervals. The interval editor owns a draft. Only a valid commit changes the profile. The field renderer and the worker snapshot use `Row::effective_ms`. The worker alone holds deadlines. The configuration snapshot uses TKC3 format 4 if any profile needs the new flag. An enabled profile exports as TKP3 format 3. Bit 7 of the mode byte carries the flag inside the CRC. Older formats default to off. Only the lower bits select the target.
+The profile stores raw intervals and the preference in bit 7 of the mode byte. Profile::low_load also applies the target policy. PoE auto-detection and recognized manual clients share the game classifier. Focus changes do not alter the policy. The editor and engine use Row::effective_ms. The worker receives a validated snapshot. Draft edits do not change the profile.
 
-Both modes use ten clocks on one worker. Before sending, the worker checks the key, target and command generation. Stop invalidates the session before waking the worker. Pending releases take priority. In standard mode a bit set merges identical repeats in one pass. Clocks keep their phase unless less than half a period remains after a late wake. Focus recovery starts a fresh phase.
+Both modes use up to 15 clocks on one worker. Before sending, the worker checks the key, target and command generation. Stop invalidates the session before waking the worker. Pending releases take priority. In standard mode a bit set merges identical repeats in one pass. Clocks keep their phase unless less than half a period remains after a late wake. Focus recovery starts a fresh phase.
 
-Low Load Mode staggers initial starts over the shortest active base period. Each successful repeat schedules one next deadline relative to the return of SendInput. This conservative timestamp includes the call itself. With B = max(500, configured milliseconds), the worker draws a uniform integer from max(500, ceil(0.85 B)) through floor(1.15 B). One SplitMix64 stream per worker uses rejection sampling. The input field stops at 600000 ms. Internal waits may reach 690000 ms.
+Low load mode staggers initial starts over the shortest active base period. Each successful repeat schedules one next deadline relative to the return of SendInput. This conservative timestamp includes the call itself. With B = max(500, configured milliseconds), the worker draws a uniform integer from max(500, ceil(0.85 B)) through floor(1.15 B). One SplitMix64 stream per worker uses rejection sampling. The input field stops at 600000 ms. Internal waits may reach 690000 ms.
 
 The original deadline survives conflicts. The worker applies the latest of that deadline, any retry time, the shared 500 ms key limit and the global 30 ms limit. Accepted downs count even if a partial pair needs a separate release. A failed down consumes no slot. The oldest ready deadline wins among nominated keys. Circular order resolves ties and duplicate assignments. A full base period late, the occurrence expires and the row restarts without catch-up. Key history survives session changes in memory. Holds and releases bypass pacing.
 
-The action and activation lists share one geometry calculation. At a change of visible group the layout reserves 6 DIP, a 2 DIP separator and 4 DIP before the next header. Only item rectangles accept clicks.
+The action and activation lists share one geometry calculation. At a change of visible group the layout reserves 6 DIP, a 1 DIP separator and 4 DIP before the next header. Only item rectangles accept clicks.
+
+## Row count and layout
+
+A profile owns a vector of 1–15 rows. At start the engine copies them into a fixed array of 15 slots. A structure edit saves before replacing the live model. Renaming uses the icon dictionary only while the target is automatic. Choosing or clearing a target manually clears that flag. Legacy targets remain explicit.
+
+Layout::for_rows computes controls for two layouts. With 1–5 rows the settings span two columns below the controls. Reflow samples the current geometry on the UI timer. A departing row cannot receive clicks. Disabling animation applies the final geometry immediately.

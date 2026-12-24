@@ -1,9 +1,17 @@
 use hecloop::{engine::*, keys::*, profiles::*, scheduler::*};
 #[test]
 fn indices_and_migration() {
-    let p = Profile::new("Проверка 🦀");
+    let mut p = Profile::new("Проверка 🦀");
+    p.rows.insert(
+        5,
+        Row {
+            key: 6,
+            ..Row::EMPTY
+        },
+    );
+    p.choose_target(Binding::Diablo, false);
     assert_eq!(
-        p.rows.map(|r| KEYS[r.key].0),
+        p.rows.iter().map(|r| KEYS[r.key].0).collect::<Vec<_>>(),
         [
             "1", "2", "3", "4", "5", "6", "Q", "Space", "LButton", "RButton"
         ]
@@ -33,7 +41,9 @@ fn invalid_binary() {
         assert!(Config::decode(&b).is_none());
         b[n] ^= 1;
     }
-    let p = Profile::new("x");
+    let mut p = Profile::new("x");
+    p.rows.push(p.rows[0]);
+    p.choose_target(Binding::Diablo, false);
     for k in [4, 44, 84, 124, 164, 168, 250] {
         let mut b = p.legacy();
         b[k..k + 4].fill(255);
@@ -133,7 +143,7 @@ fn partial_and_stop() {
         let mut p = Profile::new("a");
         p.rows[0].on = true;
         p.rows[0].key = i;
-        e.start(p.rows, 1000, 0);
+        e.start(&p.rows, 1000, 0);
         s.t = 100;
         e.tick(&mut s, 1000);
         assert!(!e.clean());
@@ -152,6 +162,13 @@ fn run_pause_repeat() {
         ..Mock::default()
     };
     let mut p = Profile::new("a");
+    p.rows.insert(
+        5,
+        Row {
+            key: 6,
+            ..Row::EMPTY
+        },
+    );
     for r in &mut p.rows {
         r.on = true;
         r.ms = 1;
@@ -160,7 +177,7 @@ fn run_pause_repeat() {
     let mut e = Engine::default();
     for _ in 0..10000 {
         s.sent.clear();
-        e.start(p.rows, 1000, 0);
+        e.start(&p.rows, 1000, 0);
         s.t = 1;
         e.tick(&mut s, 1000);
         assert_eq!(s.sent.len(), 10);
@@ -207,7 +224,7 @@ fn dpi_layout() {
         for w in (644..=1744).step_by(50) {
             for h in (455..=1055).step_by(50) {
                 let l = Layout::new(w * dpi / 96, h * dpi / 96, dpi as u32);
-                assert_eq!(l.items.len(), 53 + SETTING_COUNT);
+                assert_eq!(l.items.len(), 65 + SETTING_COUNT);
                 let ru = l.at(Control::Lang(false));
                 let en = l.at(Control::Lang(true));
                 assert_eq!(ru.x + ru.w, en.x);
@@ -256,7 +273,7 @@ fn ten_rows_and_lost_focus_between_events() {
         r.on = true;
     }
     let mut e = Engine::default();
-    e.start(p.rows, 1000, 0);
+    e.start(&p.rows, 1000, 0);
     let mut sink = Switch { calls: 0 };
     assert_eq!(e.tick(&mut sink, 1000), (false, None));
     assert_eq!(sink.calls, 1);
@@ -267,7 +284,7 @@ fn held_button_fails_to_release() {
     p.rows[8].on = true;
     p.rows[8].hold = true;
     let mut e = Engine::default();
-    e.start(p.rows, 1000, 0);
+    e.start(&p.rows, 1000, 0);
     let mut s = Mock {
         focus: true,
         mouse: true,
@@ -364,7 +381,7 @@ fn resume_has_a_full_period_and_never_replays_missed_ticks() {
             mouse: true,
             ..Mock::default()
         };
-        e.start(p.rows, 1000, 0);
+        e.start(&p.rows, 1000, 0);
         s.t = 234;
         e.tick(&mut s, 1000);
         s.t = 280;
@@ -399,7 +416,7 @@ fn binding_matrix() {
     ];
     let mut initial = Config::default();
     assert_eq!(initial.active().name, "General");
-    assert_eq!(initial.active().target, Unselected);
+    assert_eq!(initial.active().target, Everywhere);
     initial.top = true;
     initial.edit().rows[0].on = true;
     for source in &modes {
@@ -433,7 +450,7 @@ fn binding_matrix() {
             cfg.put(copy, false).unwrap();
             assert_eq!(cfg.active().target, want);
             cfg.put(Profile::new("Blank"), false).unwrap();
-            assert_eq!(cfg.active().target, Unselected);
+            assert_eq!(cfg.active().target, Everywhere);
             let mut saved = Config::decode(&cfg.encode()).unwrap();
             assert_eq!(saved, cfg);
             for index in [0, 1] {
@@ -455,7 +472,7 @@ fn direct_switch_between_two_eligible_windows() {
         focus: true,
         ..Mock::default()
     };
-    e.start(p.rows, 1000, 0);
+    e.start(&p.rows, 1000, 0);
     e.tick(&mut sink, 1000);
     assert_eq!(sink.sent, [(2, Kind::Down)]);
     sink.t = 999;
@@ -555,7 +572,7 @@ fn hold_deadline_covers_missed_focus_and_does_not_delay_repeats() {
         focus: true,
         ..Default::default()
     };
-    e.start(p.rows, 1000, 0);
+    e.start(&p.rows, 1000, 0);
     assert_eq!(e.tick(&mut s, 1000), (true, Some(200)));
     s.focus = false;
     s.t = 200;
@@ -565,7 +582,7 @@ fn hold_deadline_covers_missed_focus_and_does_not_delay_repeats() {
     p.rows[1].on = true;
     p.rows[1].ms = 5;
     s.focus = true;
-    e.start(p.rows, 1000, 200);
+    e.start(&p.rows, 1000, 200);
     assert_eq!(e.tick(&mut s, 1000).1, Some(205));
     s.focus = false;
     s.fail = true;
@@ -600,7 +617,7 @@ fn input_refusals_require_a_streak_and_clear_on_success() {
     let mut p = Profile::new("Input");
     p.rows[0].on = true;
     let mut e = Engine::default();
-    e.start(p.rows, 1000, 0);
+    e.start(&p.rows, 1000, 0);
     let mut s = Denied(0, true);
     for i in 1..=4 {
         s.0 = i * 100;
@@ -616,6 +633,8 @@ fn input_refusals_require_a_streak_and_clear_on_success() {
 #[test]
 fn delete_each_slot_preserves_surviving_selections() {
     let mut base = Config::default();
+    assert_eq!(base.active().check(), Err(Issue::Empty));
+    base.edit().choose_target(Binding::Unselected, false);
     assert_eq!(base.active().check(), Err(Issue::NoTarget));
     for i in 1..SLOTS {
         base.put(Profile::new(&i.to_string()), false).unwrap();
@@ -786,7 +805,7 @@ fn conflict_matrix_on_edit_restore_import_and_start() {
         let back = Config::decode(&cfg.encode()).unwrap();
         assert_eq!(back.active(), &p);
         assert_eq!(back.active().check().is_err(), HOT[hot].0 == KEYS[key].0);
-        assert_eq!(back.encode()[4], if hot >= 109 { 3 } else { 2 });
+        assert_eq!(back.encode()[4], SNAPSHOT_VERSION);
     }
     p.hot = MIDDLE;
     p.rows[0].hold = true;
@@ -902,7 +921,7 @@ fn low_load_profiles_duplicate_round_trip_and_revert() {
         c.put(Profile::new("Fresh"), false).unwrap();
         assert!(!c.active().low_load_mode_enabled);
         let bytes = c.encode();
-        assert_eq!(bytes[4], 4);
+        assert_eq!(bytes[4], SNAPSHOT_VERSION);
         let mut restored = Config::decode(&bytes).unwrap();
         assert_eq!(restored, c);
         restored.delete();
@@ -916,7 +935,7 @@ fn low_load_profiles_duplicate_round_trip_and_revert() {
     }
 }
 
-fn repeats(n: usize, ms: u32) -> [Row; 10] {
+fn repeats(n: usize, ms: u32) -> [Row; MAX_ACTION_ROWS] {
     std::array::from_fn(|key| Row {
         key,
         ms,
@@ -1026,23 +1045,26 @@ fn million_events_through_the_engine_with_virtual_time() {
             ..Default::default()
         };
         let mut total = 0;
-        for n in [1, 5, 10] {
+        for n in [1, 5, 9, 10, 15] {
             for mixed in [false, true] {
                 let mut rows = repeats(n, 100);
                 if mixed {
                     for (i, row) in rows.iter_mut().enumerate() {
-                        row.ms = [1, 50, 100, 250, 499, 500, 501, 750, 1000, 2000][i];
+                        row.ms = [
+                            1, 50, 100, 250, 499, 500, 501, 750, 1000, 2000, 444, 555, 666, 777,
+                            888,
+                        ][i];
                     }
                 }
                 let mut profile = Profile::new("Timing");
-                profile.rows = rows;
+                profile.rows = rows.to_vec();
                 profile.low_load_mode_enabled = low;
                 let original = profile.export();
-                let mut counts = [0u32; 10];
-                let mut serviced = [0; 10];
-                let mut last = [None; 10];
+                let mut counts = [0u32; MAX_ACTION_ROWS];
+                let mut serviced = [0; MAX_ACTION_ROWS];
+                let mut last = [None; MAX_ACTION_ROWS];
                 let mut prev = -30;
-                e.start_mode(profile.rows, 1000, s.t, profile.low_load_mode_enabled);
+                e.start_mode(&profile.rows, 1000, s.t, profile.low_load_mode_enabled);
                 let gap = i64::from(GLOBAL_MIN_GAP_MS);
                 // Include time for skipped stale wakes without reducing the required send count.
                 let wakes = if low { 100_200 } else { 100_000 };
@@ -1138,5 +1160,266 @@ fn rapid_sessions_cancel_deadlines_and_release_only_owned_holds() {
         sink.t += 100_000;
         assert_eq!(engine.tick(&mut sink, 1000), (false, None));
         assert!(sink.sent.is_empty());
+    }
+}
+
+#[test]
+fn dynamic_rows_survive_edits_and_storage() {
+    let mut c = Config::default();
+    let first = c.active().clone();
+    assert_eq!(first.target, Binding::Everywhere);
+    assert!(first.automatic && !first.low_load() && first.enabled_rows() == 0);
+    assert_eq!(
+        first.rows.iter().map(|r| KEYS[r.key].0).collect::<Vec<_>>(),
+        ["1", "2", "3", "4", "5", "Q", "Space", "LButton", "RButton"]
+    );
+    c.put(Profile::new("Work"), false).unwrap();
+    for i in 0..6 {
+        assert!(c.edit().append());
+        assert_eq!(c.active().rows[9 + i], Row::EMPTY);
+    }
+    assert!(!c.edit().append());
+    let unassigned = Row {
+        on: true,
+        ..Row::EMPTY
+    };
+    assert!(c.active().check_row(9, unassigned).is_err());
+    for (i, r) in c.edit().rows.iter_mut().enumerate() {
+        *r = Row {
+            key: i,
+            ms: 50 + i as u32,
+            on: true,
+            hold: i % 2 == 0,
+        }
+    }
+    assert_eq!(c.active().check(), Ok(()));
+    for n in (1..=15).rev() {
+        let src = c.active().clone();
+        assert_eq!(src.enabled_rows(), n);
+        assert_eq!(Profile::import(&src.export()), Some(src.clone()));
+        assert_eq!(Config::decode(&c.encode()), Some(c.clone()));
+        for i in 0..n {
+            let mut copy = src.clone();
+            assert_eq!(copy.remove(i), n > 1);
+            if n > 1 {
+                let mut expected = src.rows.clone();
+                expected.remove(i);
+                assert_eq!(copy.rows, expected);
+                assert_eq!(copy.enabled_rows(), n - 1);
+            }
+            assert_eq!(Profile::import(&copy.export()), Some(copy));
+        }
+        assert_eq!(c.edit().remove(n - 1), n > 1);
+    }
+    let one = c.clone();
+    for _ in 0..1000 {
+        assert!(c.edit().append());
+        assert!(c.edit().remove(1));
+        assert!(!c.edit().remove(1));
+        assert!(!c.edit().remove(0));
+        assert_eq!(c, one);
+    }
+    assert_eq!(c.profiles[0].as_ref(), Some(&first));
+}
+#[test]
+fn named_profiles_and_explicit_targets() {
+    use hecloop::search::Badge;
+    for (target, badge, examples) in [
+        (
+            Binding::Diablo,
+            Badge::Diablo,
+            &[
+                "Diablo",
+                "Diablo II",
+                "Diablo 2 Resurrected",
+                "D2R",
+                "D2 LoD",
+                "Diablo III",
+                "D3 RoS",
+                "Diablo IV",
+                "D4 Sorcerer",
+                "Д4 Варвар",
+                "diablo_iv",
+                "D4-hero",
+            ][..],
+        ),
+        (
+            Binding::Poe,
+            Badge::Poe,
+            &[
+                "Path of Exile",
+                "Path of Exile 2",
+                "PoE",
+                "PoE2",
+                "PoE 2",
+                "PoE 2 Witch",
+                "PoE2 Witch",
+                "poe-2",
+                "pOe_2",
+            ][..],
+        ),
+        (
+            Binding::Everywhere,
+            Badge::Neutral,
+            &[
+                "General",
+                "Work",
+                "Test",
+                "D2R PoE",
+                "poetry",
+                "notdiablo",
+                "D40",
+                "Poetic",
+                "Topoe2",
+            ][..],
+        ),
+    ] {
+        for name in examples {
+            let mut p = Profile::new(name);
+            assert_eq!(p.target, target, "{name}");
+            assert_eq!(Badge::for_profile(&Binding::Unselected, name), badge);
+            assert_eq!(p.enabled_rows(), 0);
+            for name in ["D4", "PoE", "Work"] {
+                p.name = name.to_owned();
+                p.infer_target();
+                assert_eq!(p.target, Profile::new(name).target)
+            }
+            for binding in [
+                Binding::Unselected,
+                Binding::Everywhere,
+                Binding::Diablo,
+                Binding::Manual("Office.exe".into()),
+            ] {
+                p.choose_target(binding.clone(), false);
+                p.name = "PoE2".into();
+                p.infer_target();
+                let copy = Profile::import(&p.export()).unwrap();
+                assert_eq!(copy.target, binding);
+                assert!(!copy.automatic && !copy.requires_low_load());
+            }
+        }
+    }
+}
+#[test]
+fn low_load_follows_target_without_modifying_preference() {
+    use Binding::*;
+    let cases = [
+        (Everywhere, false),
+        (Diablo, false),
+        (Manual("Editor.exe".into()), false),
+        (Poe, true),
+        (Manual("PathOfExile2Steam.exe".into()), true),
+        (Manual("PathOfExile_x64.exe".into()), true),
+        (Manual("PathOfExile2Launcher.exe".into()), false),
+        (Unselected, false),
+    ];
+    for prior in [true, false] {
+        for first in &cases {
+            for second in &cases {
+                let mut p = Profile::new("PoE2");
+                p.low_load_mode_enabled = prior;
+                for (target, forced) in [first, second] {
+                    p.choose_target(target.clone(), false);
+                    p = Profile::import(&p.export()).unwrap();
+                    assert_eq!(p.requires_low_load(), *forced);
+                    assert_eq!(p.low_load(), prior || *forced);
+                    assert_eq!(p.low_load_mode_enabled, prior);
+                    assert_eq!(p.rows[0].ms, 100);
+                    assert_eq!(
+                        p.rows[0].effective_ms(p.low_load()),
+                        if prior || *forced { 500 } else { 100 }
+                    );
+                }
+                p.choose_target(Manual("Client.exe".into()), true);
+                assert!(Profile::import(&p.export()).unwrap().requires_low_load());
+                p.choose_target(Everywhere, false);
+                assert_eq!(p.low_load(), prior);
+            }
+        }
+    }
+}
+#[test]
+fn adaptive_controls_and_interruptible_reflow() {
+    use hecloop::layout::{Control::*, *};
+    for dpi in [96, 120, 144, 168, 192] {
+        for (w, h) in [
+            (960, 700),
+            (1080, 754),
+            (1280, 720),
+            (1366, 768),
+            (1920, 1080),
+            (2560, 1440),
+            (3840, 2160),
+            (1080, 1920),
+            (3440, 1440),
+            (5120, 1440),
+            (2560, 1600),
+            (1920, 1200),
+        ] {
+            for n in 1..=15 {
+                let frame = Layout::for_rows(w, h, dpi, n);
+                assert_eq!(frame.small, n <= 5);
+                for (index, &(c, d)) in frame.items.iter().enumerate() {
+                    assert_eq!(frame.hit(d.x + d.w / 2, d.y + d.h / 2), Some(c));
+                    assert!(
+                        frame.items[..index].iter().all(|(_, r)| !d.overlaps(*r)),
+                        "{c:?} {n} {w}x{h}"
+                    );
+                    assert!(frame.groups.iter().all(|h| !h.overlaps(d)));
+                    let px = d.scaled(frame.scale);
+                    assert!(px.x >= 0 && px.y >= 0 && px.x + px.w <= w + 1 && px.y + px.h <= h + 1);
+                }
+                assert!(frame.at(Key(n - 1)).y + 34 <= frame.left.y + frame.left.h);
+                assert!(frame.footer().y + frame.footer().h <= frame.h);
+            }
+        }
+    }
+    for n in 1..=15 {
+        for m in 1..=15 {
+            let from = Layout::for_rows(1080, 754, 96, n);
+            let to = Layout::for_rows(1080, 754, 96, m);
+            let mut frame = to.clone();
+            let flow = Reflow {
+                from,
+                to,
+                removed: None,
+                start: std::time::Instant::now(),
+            };
+            for elapsed in (0..=280).step_by(7) {
+                flow.sample(&mut frame, elapsed);
+                assert_eq!(frame.count, m);
+                for i in 0..m {
+                    let d = frame.at(Key(i));
+                    if frame.interactive(Key(i)) {
+                        assert_eq!(frame.hit(d.x + 1, d.y + 1), Some(Key(i)));
+                    }
+                }
+                if elapsed == 0 && m > n {
+                    assert_eq!(frame.opacity[n], 0.);
+                }
+            }
+            assert_eq!(frame.items, flow.to.items);
+            assert_eq!(frame.groups, flow.to.groups);
+            assert_eq!(frame.left, flow.to.left);
+        }
+    }
+    let mut current = Layout::for_rows(1080, 754, 96, 5);
+    for i in 0..1000 {
+        let to = Layout::for_rows(1080, 754, 96, 6 - i % 2);
+        let mut next = to.clone();
+        let flow = Reflow {
+            from: current,
+            to,
+            removed: None,
+            start: std::time::Instant::now(),
+        };
+        flow.sample(&mut next, 0);
+        assert_eq!(next.left, flow.from.left);
+        flow.sample(&mut next, 57);
+        if i % 4 >= 2 {
+            flow.sample(&mut next, 280);
+            assert_eq!(next.items, flow.to.items)
+        }
+        current = next;
     }
 }

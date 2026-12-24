@@ -25,10 +25,10 @@ A very short windowless process can run between snapshots. Renamed clients can r
 
 - Queries are single-line and limited to 128 Unicode scalar values. Alternate layout matching covers US QWERTY and Russian ЙЦУКЕН, with no fuzzy spelling correction. A single letter is searched literally.
 - The window list is a snapshot of up to 256 accessible visible processes with titles. Windows from the same PID share an entry. Reopen the list to refresh. A title containing a recognizable local path can be omitted.
-- Profile icons use a local dictionary. For example, P2 and PoE3 are series hints only. An icon never adds game support, selects a running client or changes the saved target. An exact game mode or known manual executable takes precedence over a name.
+- Icons use the name dictionary and the saved target. Automatic name recognition does not confirm support for an installed client. Version resources can vary by distribution.
 
 ## Timing and backward compatibility
 
-- In Low Load Mode the ±15% range describes the chosen interval. Conflicts, system load and Windows delivery can change the interval seen by the receiving application. The 500 ms and 30 ms limits apply at the sender.
+- In Low load mode the ±15% range describes the chosen interval. Conflicts, system load and Windows delivery can change the interval seen by the receiving application. The 500 ms and 30 ms limits apply at the sender.
 - If Windows already reports a key or button as down, HecLoop skips a new press. Windows does not identify the owner of every held input. Avoid pressing the same key manually during a hold.
-- Version 3.2.6 cannot read a snapshot with Low Load Mode enabled. To go back, turn it off in **every** profile in 3.3.1, exit normally and use exports made with the mode off.
+- Export important profiles with the old version before upgrading. Earlier versions cannot read the new format. To roll back, use the exports from that earlier version. Avoid alternating versions against the same registry data.

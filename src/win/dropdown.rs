@@ -193,7 +193,7 @@ pub struct Popup {
 }
 const START: i32 = 50;
 const HEADER: i32 = 28;
-pub(super) const SEPARATOR_HEIGHT: i32 = 2;
+pub(super) const SEPARATOR_HEIGHT: i32 = 1;
 pub(super) const SEPARATOR_AFTER: i32 = 4;
 const GROUP_BREAK: i32 = 6 + SEPARATOR_HEIGHT + SEPARATOR_AFTER;
 impl Popup {
@@ -644,7 +644,7 @@ mod tests {
     #[test]
     fn badges_are_independent_of_serialized_state() {
         let mut p = Profile::new("D4 Hero");
-        p.target = Binding::Everywhere;
+        p.choose_target(Binding::Everywhere, false);
         p.rows[0].hold = true;
         p.hot = 68;
         let original = p.export();
@@ -682,7 +682,7 @@ mod tests {
                 (2560, 1600),
                 (3840, 2160),
             ] {
-                let mut l = Layout::new(w, h, dpi);
+                let mut l = Layout::for_rows(w, h, dpi, MAX_ACTION_ROWS);
                 for brand in [94, 110, 132] {
                     l.align_profile(brand);
                     let a = l.at(Profile);
@@ -694,7 +694,7 @@ mod tests {
                     assert_eq!(l.hit(a.x + 1, a.y + 1), Some(Profile));
                     assert_eq!(l.hit(a.x + a.w + 2, a.y + 1), None);
                 }
-                for c in (0..10).map(Key).chain([Hot, Profile, Process]) {
+                for c in (0..MAX_ACTION_ROWS).map(Key).chain([Hot, Profile, Process]) {
                     let anchor = l.at(c);
                     let mut m = if matches!(c, Profile | Process) {
                         let list = if c == Profile {
@@ -742,7 +742,7 @@ mod tests {
                                 if i == m.top {
                                     assert_eq!(header.y, d.y + START);
                                 } else {
-                                    assert_eq!(header.y - bottom, 6 + 2 + 4);
+                                    assert_eq!(header.y - bottom, 6 + 1 + 4);
                                     for y in bottom..header.y {
                                         assert_eq!(m.index(header.x + 10, y), None);
                                     }

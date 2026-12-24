@@ -4,6 +4,11 @@
 
 ## English
 
+### 3.4.0
+
+- Profiles now store 1–15 rows. New profiles start with nine disabled assignments. A compact layout fits up to five rows. Key lists, settings and tray controls have clearer groups.
+- A profile name can select a game series until you set the target manually. Recognized Path of Exile targets require Low load mode. See the [release notes](docs/releases/3.4.0.md).
+
 ### 3.3.1
 
 - Low Load Mode now varies repeats by up to ±15%, keeps 500 ms per key and leaves 30 ms between different inputs. Expired repeats are skipped.
@@ -83,6 +88,11 @@
 - Rebuilt the interface with Win32, Direct2D, and DirectWrite.
 
 ## Русский
+
+### 3.4.0
+
+- Профиль хранит от 1 до 15 строк. В новом профиле девять выключенных назначений. До пяти строк действует компактный вид. В списках клавиш, настройках и трее выделены группы.
+- Имя профиля определяет серию игр до ручного выбора цели. Для распознанных целей Path of Exile обязателен режим низкой нагрузки. См. [описание выпуска](docs/releases/3.4.0.md).
 
 ### 3.3.1
 

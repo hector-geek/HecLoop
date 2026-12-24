@@ -4,7 +4,7 @@ pub fn setting(i: usize, en: bool) -> &'static str {
         ["Работать везде", "Work everywhere"],
         ["Автоопределение Path of Exile", "Auto-detect Path of Exile"],
         ["Автоопределение Diablo", "Auto-detect Diablo"],
-        ["Режим низкой нагрузки", "Low Load Mode"],
+        ["Режим низкой нагрузки", "Low load mode"],
         ["Поверх всех окон", "Always on top"],
         ["Запуск сразу в трей", "Start in tray"],
         ["Автозапуск с Windows", "Start with Windows"],
@@ -57,9 +57,29 @@ pub fn issue(i: Issue, en: bool) -> &'static str {
     };
     pair[en as usize]
 }
+pub fn forced(en: bool) -> &'static str {
+    [
+        "Для выбранного режима Path of Exile режим низкой нагрузки включён автоматически. Чтобы отключить его, измените целевой режим или выбранный процесс.",
+        "Low load mode is automatically enabled for the selected Path of Exile target. Change the target mode or selected process to disable it.",
+    ][en as usize]
+}
+pub fn category(i: usize, en: bool) -> &'static str {
+    [
+        ["РЕЖИМ РАБОТЫ", "TARGET MODE"],
+        ["ПРОИЗВОДИТЕЛЬНОСТЬ", "PERFORMANCE"],
+        ["ПРИЛОЖЕНИЕ", "APPLICATION"],
+    ][i][en as usize]
+}
 pub fn tip(c: Control, en: bool) -> &'static str {
     use Control::*;
     let pair = match c {
+        Counter => [
+            "Количество включённых строк из общего количества.",
+            "Enabled rows out of the total number of rows.",
+        ],
+        Add => ["Добавить строку.", "Add a row."],
+        Subtract => ["Удалить последнюю строку.", "Remove the last row."],
+        Remove(_) => ["Удалить эту строку.", "Remove this row."],
         On(_) => [
             "Включить или отключить эту строку",
             "Enable or disable this row",

@@ -92,6 +92,9 @@ fn image(file: &str) -> Option<&'static str> {
         return None;
     })
 }
+pub fn is_poe(file: &str) -> bool {
+    known(file).is_some_and(|title| accepts(&Binding::Poe, title))
+}
 pub fn accepts(binding: &Binding, name: &str) -> bool {
     let poe = matches!(name, POE | POE2 | SHARED);
     matches!(

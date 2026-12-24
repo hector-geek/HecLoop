@@ -41,7 +41,7 @@ impl Sink for Receiver {
     }
 }
 fn setup(n: usize, ms: u32) -> (Engine, Receiver) {
-    let rows = std::array::from_fn(|key| Row {
+    let rows: [Row; MAX_ACTION_ROWS] = std::array::from_fn(|key| Row {
         key,
         ms,
         hold: false,
@@ -60,12 +60,12 @@ fn step(e: &mut Engine, s: &mut Receiver, t: i64) -> i64 {
 
 #[test]
 fn repeated_assignments_share_capacity_without_starvation() {
-    for n in 2..=10 {
+    for n in 2..=MAX_ACTION_ROWS {
         let (mut e, mut s) = setup(n, 500);
         for r in &mut e.rows {
             r.key = 1;
         }
-        let mut hits = [0; 10];
+        let mut hits = [0; MAX_ACTION_ROWS];
         let mut t = 0;
         let mut last = -500;
         for _ in 0..10000 {
@@ -73,7 +73,7 @@ fn repeated_assignments_share_capacity_without_starvation() {
             if !s.events.is_empty() {
                 assert!(t - last >= 500);
                 last = t;
-                hits[(e.cursor + 9) % 10] += 1;
+                hits[(e.cursor + MAX_ACTION_ROWS - 1) % MAX_ACTION_ROWS] += 1;
             }
             t = next;
         }
@@ -338,16 +338,18 @@ fn million_accepted_low_load_repeats() {
     let mut t = 0;
     let mut e = Engine::default();
     let mut s = Receiver::default();
-    for n in 1..=10 {
+    for n in 1..=MAX_ACTION_ROWS {
         let seed = 0x3301 + n as u64;
         e.rng.0 = seed;
-        let mut rows = std::array::from_fn(|i| Row {
+        let mut rows: [Row; MAX_ACTION_ROWS] = std::array::from_fn(|i| Row {
             on: i < n,
-            key: [1, 111, 2, 3, 4, 5, 116, 7, 8, 1][i],
-            ms: [100, 500, 501, 550, 589, 750, 1000, 2000, 5000, 500][i],
+            key: [1, 111, 2, 3, 4, 5, 116, 7, 8, 1, 9, 10, 11, 12, 13][i],
+            ms: [
+                100, 500, 501, 550, 589, 750, 1000, 2000, 5000, 500, 505, 600, 777, 1000, 3000,
+            ][i],
             hold: false,
         });
-        if (2..10).contains(&n) {
+        if (2..MAX_ACTION_ROWS).contains(&n) {
             rows[n] = Row {
                 on: true,
                 hold: true,
@@ -360,12 +362,12 @@ fn million_accepted_low_load_repeats() {
         }
         let original = rows;
         e.start_mode(rows, 1000, t, true);
-        let mut hits = [0; 10];
-        let mut prev_at = [None; 10];
-        let mut previous_choice = [0; 10];
+        let mut hits = [0; MAX_ACTION_ROWS];
+        let mut prev_at = [None; MAX_ACTION_ROWS];
+        let mut previous_choice = [0; MAX_ACTION_ROWS];
         let mut wake = 0u64;
         let mut sent = 0;
-        let mut delays = [false; 10];
+        let mut delays = [false; MAX_ACTION_ROWS];
         let mut active_holds = 0;
         while sent < 100_000 {
             wake += 1;
@@ -398,7 +400,7 @@ fn million_accepted_low_load_repeats() {
                 restarts += 1;
             }
             let mut pending = 0;
-            for i in 0..10 {
+            for i in 0..MAX_ACTION_ROWS {
                 if !rows[i].on || rows[i].hold {
                     continue;
                 }
@@ -425,7 +427,7 @@ fn million_accepted_low_load_repeats() {
             assert_eq!(pending, n);
             let before = e.clocks;
             let rng = e.rng.0;
-            if wake.is_multiple_of(631) && (n == 10 || active_holds != 0) {
+            if wake.is_multiple_of(631) && (n == MAX_ACTION_ROWS || active_holds != 0) {
                 s.result = Some(0);
             }
             let failing = s.result == Some(0);
@@ -457,7 +459,7 @@ fn million_accepted_low_load_repeats() {
                 }
                 assert!(!repeat);
                 repeat = true;
-                let i = (e.cursor + 9) % 10;
+                let i = (e.cursor + MAX_ACTION_ROWS - 1) % MAX_ACTION_ROWS;
                 assert_eq!(rows[i].key, key);
                 assert!(rows[i].on && !rows[i].hold);
                 let due = before[i].due;
@@ -507,7 +509,7 @@ fn million_accepted_low_load_repeats() {
         assert!(hits[..n].iter().all(|&c| c > 0));
         println!("seed={seed} active={n} accepted={sent} rows={hits:?}");
     }
-    assert_eq!(accepted, 1_000_000);
+    assert_eq!(accepted, 1_500_000);
     assert_eq!(draws, accepted);
     assert!(errors > 0 && skipped > 0 && blocked > 0 && pauses > 0 && restarts > 0);
     println!(

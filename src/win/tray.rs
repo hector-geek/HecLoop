@@ -421,10 +421,18 @@ fn row(i: usize) -> Rect {
     let (y, height) = match i {
         0 => (9, 42),
         1 => (166, 42),
-        FIRST_SETTING..=LAST_SETTING => (224 + 32 * (i - FIRST_SETTING) as i32, 32),
-        THEME_ROW | DARK => (492, 36),
-        LANG_ROW | ENGLISH => (528, 36),
-        _ => (581, 34),
+        FIRST_SETTING..=LAST_SETTING => (
+            224 + 32 * (i - FIRST_SETTING) as i32
+                + 28 * match i - FIRST_SETTING {
+                    0..=2 => 1,
+                    3 => 2,
+                    _ => 3,
+                },
+            32,
+        ),
+        THEME_ROW | DARK => (576, 36),
+        LANG_ROW | ENGLISH => (612, 36),
+        _ => (665, 34),
     };
     rect(10, y, MENU_WIDTH - 20, height)
 }
@@ -480,9 +488,9 @@ fn perform(a: &mut App, i: usize) {
 }
 fn tip_rect(hover: Option<usize>) -> Rect {
     if hover == Some(LEAF) {
-        rect(10, row(LEAF).y + 36, MENU_WIDTH - 20, 76)
+        rect(10, row(LEAF).y + 36, MENU_WIDTH - 20, 106)
     } else {
-        rect(MENU_WIDTH - 167, 568, 146, 30)
+        rect(MENU_WIDTH - 167, 652, 146, 30)
     }
 }
 fn segment_rect(i: usize) -> Rect {
@@ -892,7 +900,11 @@ fn draw(a: &App, g: &Canvas) {
         paint::blend(t.accent, t.outline, open),
         t.card,
     );
-    for y in [216, 484, 573] {
+    for (i, offset) in [0, 3, 4].into_iter().enumerate() {
+        let r = row(FIRST_SETTING + offset);
+        paint::band(g, rect(12, r.y - 26, w - 24, 24), i, a.cfg.en, &t)
+    }
+    for y in [216, 568, 657] {
         g.fill(rect(20, y, w - 40, 1), 0, t.edge);
     }
     let status = t.status(a.state);
@@ -970,7 +982,8 @@ fn draw(a: &App, g: &Canvas) {
             continue;
         }
         let cy = r.y + r.h / 2;
-        let valid = allowed(i, a);
+        let locked = i == LEAF && profile.requires_low_load();
+        let valid = allowed(i, a) || locked;
         let active = !matches!(i, THEME_ROW | LANG_ROW) && valid && m.hover == Some(i);
         let pressed = active && m.down == Some(i);
         let heat = if !matches!(i, THEME_ROW | LANG_ROW) && valid {
@@ -1010,7 +1023,13 @@ fn draw(a: &App, g: &Canvas) {
                 i,
                 33,
                 cy,
-                if active && i != EXIT_ROW {
+                if (FIRST_SETTING..=LAST_SETTING).contains(&i) {
+                    if a.option(i - FIRST_SETTING) {
+                        paint::cyan(&t)
+                    } else {
+                        t.dim
+                    }
+                } else if active && i != EXIT_ROW {
                     t.accent
                 } else if i == EXIT_ROW {
                     t.red
@@ -1042,6 +1061,9 @@ fn draw(a: &App, g: &Canvas) {
                 g.line((w - 25, cy - 6), (w - 25, cy + 4), 2, t.dim);
             }
             FIRST_SETTING..=LAST_SETTING => {
+                if locked {
+                    paint::lock(g, w - 76, cy, paint::cyan(&t), bg)
+                }
                 let on = a.option(i - FIRST_SETTING);
                 let pos =
                     m.motion
@@ -1092,7 +1114,11 @@ fn draw(a: &App, g: &Canvas) {
         if i == LEAF {
             let area = tip_rect(m.hover).inset(8);
             let mut line = rect(area.x, area.y, area.w, 20);
-            let mut tip = language::tip(Control::Setting(LOW_LOAD_SETTING), a.cfg.en);
+            let mut tip = if profile.requires_low_load() {
+                language::forced(a.cfg.en)
+            } else {
+                language::tip(Control::Setting(LOW_LOAD_SETTING), a.cfg.en)
+            };
             while !tip.is_empty() {
                 let end = tip
                     .match_indices(' ')

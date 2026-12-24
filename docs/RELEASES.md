@@ -36,3 +36,5 @@ For [3.2.6](releases/3.2.6.md), keep all seven bilingual sections in the order e
 For [3.3.0](releases/3.3.0.md), use all five section pairs in the order defined by `LOW_LOAD_SECTIONS`. Keep the title **HecLoop 3.3.0 — Low Load Mode, Engine & Interface Improvements**.
 
 [3.3.1](releases/3.3.1.md) uses the standard paired sections. Compare its fixes to 3.3.0 and consult the [previous notes](releases/3.3.0.md) for the transition from 3.2.6.
+
+Use the paired DYNAMIC_SECTIONS for [3.4.0](releases/3.4.0.md). Include 3.3.0 and 3.3.1 changes when testing upgrades from 3.2.6. Check legacy ten-row profiles, new profiles, layout changes and the PoE switch lock.

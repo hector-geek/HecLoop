@@ -157,6 +157,12 @@ impl App {
             Theme(dark) => Focus::check(language::tip(c, en), self.cfg.dark == dark),
             Lang(english) => Focus::check(language::tip(c, en), self.cfg.en == english),
             Setting(i) => Focus::check(language::setting(i, en), self.option(i)),
+            Add => Focus::button(l("Добавить строку", "Add row")),
+            Subtract => Focus::button(l("Удалить последнюю строку", "Remove last row")),
+            Remove(i) => Focus::button(&row(i, l("Удалить", "Delete"))),
+            Key(i) if !profile.rows[i].assigned() => {
+                Focus::button(&row(i, l("Выберите клавишу", "Select a key")))
+            }
             On(i) => Focus::check(&row(i, l("Включить", "Enable")), profile.rows[i].on),
             Hold(i) => Focus::check(&row(i, l("Удержание", "Hold")), profile.rows[i].hold),
             Key(i) => Focus(
@@ -170,7 +176,7 @@ impl App {
                     &format!(
                         "{} {} {}",
                         l("Интервал", "Interval"),
-                        profile.rows[i].effective_ms(profile.low_load_mode_enabled),
+                        profile.rows[i].effective_ms(profile.low_load()),
                         l("мс", "ms")
                     ),
                 ),

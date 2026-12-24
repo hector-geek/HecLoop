@@ -1,6 +1,6 @@
 <img src="assets/HecLoop.png" width="84" alt="HecLoop">
 
-# HecLoop 3.3.1
+# HecLoop 3.4.0
 
 [English](README.md) | [Русский](README.ru.md)
 
@@ -10,7 +10,7 @@ Lightweight, open-source keyboard and mouse automation for Windows. HecLoop is w
 
 ## Features
 
-- Configure up to ten keyboard or mouse actions, each with its own interval and optional hold behavior.
+- Set up 1–15 keyboard or mouse actions per profile, each with its own interval and optional hold.
 - Start and stop actions with a configurable activation key. The default is the middle mouse button.
 - Select an executable, use **Work everywhere** or detect Path of Exile (including PoE 2) or Diablo automatically.
 - Save multiple profiles and import or export a profile as a `.tkc` file.
@@ -22,15 +22,15 @@ Synthetic input is subject to Windows `SendInput` restrictions. Windows can bloc
 
 ## Actions and activation
 
-Choose from **97 actions** for the ten rows and **37 activation options** for starting and stopping. Middle mouse (MButton) is the default. You can also choose Wheel up, Wheel down, F1–F11, Insert, Delete, Home, End, Page Up, Page Down, Numpad 0–9, the five keypad operators (including decimal), Pause or Scroll Lock. Pause and Scroll Lock are activation only. F12 is an action only.
+Choose from **97 actions** for each row and **37 activation options** for starting and stopping. Middle mouse (MButton) is the default. You can also choose Wheel up, Wheel down, F1–F11, Insert, Delete, Home, End, Page Up, Page Down, Numpad 0–9, the five keypad operators (including decimal), Pause or Scroll Lock. Pause and Scroll Lock are activation only. F12 is an action only.
 
 - Scroll one step in the selected direction outside HecLoop to start. After a pause of at least 200 ms, scroll again to stop. A continuous scroll toggles once. The active app can still scroll.
 - An enabled action cannot use the activation key. Opposite wheel directions are distinct. Wheel actions cannot be held.
 - Older profiles retain saved assignments, including side buttons (G4/G5), F13–F24 and other retired keys. Replace an unsupported activation before starting. Replace an unsupported action or switch its row off. See [device and profile limitations](docs/LIMITATIONS.md).
 
-## Low Load Mode
+## Low load mode
 
-Stop automation and toggle the leaf in Settings or the tray. Each profile remembers its own choice. The mode starts off for new profiles and for profiles saved before 3.3.0. It works with any target. It spreads repeats over time and allows at most one repeat per key every 500 ms, even if two rows share the key. Holds and releases do not wait for a repeat slot.
+Stop automation to change the leaf switch under **Performance** in the window or tray. The preference starts off. Path of Exile auto-detection and recognized manual PoE or PoE 2 targets turn it on and lock it. Changing to a different target restores the saved preference. Repeats are spread out with at least 500 ms per key, including repeated assignments. Holds and releases do not wait for a repeat slot.
 
 - In this mode the first repeat can fire immediately. Different keys start at least 30 ms apart. Each subsequent interval varies by up to ±15% of the base, with a 500 ms floor. A base of 500 ms gives 500–575 ms and 1,000 ms gives 850–1,150 ms.
 - Conflicts and system load can increase the wait. A repeat delayed by a full base interval is skipped. Standard mode uses fixed intervals.
@@ -38,7 +38,7 @@ Stop automation and toggle the leaf in Settings or the tray. Each profile rememb
 - Enter a new interval and press Enter or leave the field. Valid edits, such as 750 ms, persist in either mode. The range is 500–600000 ms when enabled and 1–600000 ms otherwise.
 - A red border marks an invalid edit. Correct it or press Esc to restore the last valid value. An invalid draft cannot start automation.
 
-See [3.3.1 release notes](docs/releases/3.3.1.md) for profile compatibility.
+See [3.4.0 release notes](docs/releases/3.4.0.md) for profile compatibility.
 
 ## Searching lists
 
@@ -48,7 +48,7 @@ Open a list and type immediately. Action and activation searches understand Engl
 - Use ↑ and ↓ to navigate results, Page Up and Page Down to move by page, and Tab or Shift+Tab to move focus. Home and End go to the boundaries of the field or list. Enter confirms a visible row. Esc clears the query, then closes the list. The field’s × clears only the text.
 - Across eight action groups and four activation groups, the check mark identifies the saved assignment. The current group heading stays below the search field as you scroll.
 - **Window / process** searches executables, titles and PIDs. Check the PID if several copies are open. Clear selection stays below the results for any filter.
-- Find profiles by name, mode, game or executable. The second line shows the actual setting. Names such as D4 and PoE2 can change the icon in the header, list and tray while keeping your assignments and target. The profile selector aligns with the left edge of the actions panel on wide windows.
+- Search profiles by name, mode, game or executable. The second line shows the saved target. A game icon alone does not identify a running client.
 
 Search runs locally. Closing a list discards the query. See [limitations](docs/LIMITATIONS.md).
 
@@ -58,7 +58,9 @@ Download [`HecLoop.exe`](https://github.com/hector-geek/HecLoop/releases/latest/
 
 For a first test, open an empty Notepad document and select its window in **Window / process**. Enable one row, choose an action and interval, then press **Start**. Focus the target window to send input. Use the activation key or **Stop** to stop.
 
-On a clean install, **General** and new blank profiles have no target and all ten rows are off. Select a mode or a window before starting. The window list refreshes in the background every time you open it. Existing profiles and duplicates keep their mode.
+New profiles start with nine disabled rows for **1–5, Q, Space, left and right mouse buttons**. General uses **Work everywhere**. Names such as D4 and PoE2 choose the corresponding game series. Unrecognized or ambiguous names use Work everywhere. Renaming updates the suggested target until you explicitly select or clear one. Existing profiles keep their targets. The process list refreshes in the background when opened.
+
+While stopped, use **+** for a blank row, **−** for the last row, or focus or hover over a row to use its bin. Confirm removal of configured rows. The remaining rows are renumbered automatically. The counter shows enabled rows out of the total. Each profile saves its own count. Up to five rows put settings below the controls. With six or more, settings move to the right. Target mode, Performance and Application appear in the same order in the tray.
 
 Use the sun or moon beside **RU | EN** to choose a theme in the main window or tray. Minimize while editing a profile to continue later in the same session. Esc cancels the edit.
 
@@ -75,7 +77,7 @@ Open **•••** beside the profile to create, duplicate, rename, import, expo
 
 Drag the empty part of the title bar to move the window. Minimize hides it in the tray. The icon stays registered even when the window is open. Windows may put it in the overflow menu. Use **RU | EN** in either location. Hover over a control for details.
 
-Game detection includes DevilutionX and checks shared Steam, Epic and regional Path of Exile executable names. Ambiguous files need additional version information. If a game stays undetected, pick its window manually. See [limitations](docs/LIMITATIONS.md).
+Detection checks complete executable names and, for ambiguous images, version resources. Distribution and region can affect detection. If a client stays undetected, select its window manually. See [limitations](docs/LIMITATIONS.md).
 
 Profiles are stored under the current user's Windows registry settings. Profile import and export use `.tkc` files. Keep an exported copy of important profiles before moving or reinstalling the application.
 
@@ -96,13 +98,9 @@ Close TenKeyClicker 3.0.1 before starting HecLoop. The first launch copies suppo
     <td width="50%" align="center"><strong>Action categories</strong><br><a href="docs/screenshots/action-dark-ru.png"><img src="docs/screenshots/action-dark-ru.png" alt="Action categories" width="100%"></a></td>
     <td width="50%" align="center"><strong>Activation keys</strong><br><a href="docs/screenshots/activation-light-en.png"><img src="docs/screenshots/activation-light-en.png" alt="Activation keys" width="100%"></a></td>
   </tr>
-  <tr>
-    <td width="50%" align="center"><strong>Profile modes and icons</strong><br><a href="docs/screenshots/profiles-dark-ru.png"><img src="docs/screenshots/profiles-dark-ru.png" alt="Profile modes and icons" width="100%"></a></td>
-    <td width="50%" align="center"><strong>Process selection by PID</strong><br><a href="docs/screenshots/process-light-en.png"><img src="docs/screenshots/process-light-en.png" alt="Process selection by PID" width="100%"></a></td>
-  </tr>
 </table>
 
-Screenshots from Wine with sample profiles and two test processes. Help shows 3.3.1. Unchanged controls are shown as in 3.3.0.
+HecLoop 3.4.0 running under Wine with sample profiles.
 
 ## Build and test on Windows
 

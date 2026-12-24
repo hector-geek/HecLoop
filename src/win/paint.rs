@@ -10,6 +10,14 @@ pub(super) fn field_label(
     width: i32,
     size: i32,
 ) -> std::borrow::Cow<'static, str> {
+    if id == UNASSIGNED {
+        return if en {
+            "Select a key"
+        } else {
+            "Выберите клавишу"
+        }
+        .into();
+    }
     // Reserve the mouse glyph and chevron at the minimum window width.
     if catalog == Catalog::Action && !en && width < 205 && (111..=113).contains(&id) {
         return KEYS[id].0.into();
@@ -159,24 +167,33 @@ impl App {
             let error = !self.notice.is_empty() || self.interval_invalid;
             let custom = if !error
                 && let Some(Interval(i)) = self.motion.hint
-                && p.low_load_mode_enabled
+                && p.low_load()
                 && p.rows[i].effective_ms(true) != p.rows[i].ms
             {
                 let original = p.rows[i].ms;
                 let applied = p.rows[i].effective_ms(true);
-                Some(if self.cfg.en {
-                    format!(
-                        "Base raised to {applied} ms. Turn off Low Load Mode to restore {original} ms."
-                    )
+                if p.requires_low_load() {
+                    Some(if self.cfg.en {
+                        format!(
+                            "PoE uses a base of {applied} ms. The saved interval is {original} ms."
+                        )
+                    } else {
+                        format!(
+                            "Для PoE применяется база {applied} мс. Сохранённый интервал — {original} мс."
+                        )
+                    })
                 } else {
-                    format!(
-                        "База временно увеличена до {applied} мс. Выключите режим, чтобы вернуть {original} мс."
-                    )
-                })
-            } else if !error
-                && matches!(self.motion.hint, Some(Interval(_)))
-                && p.low_load_mode_enabled
-            {
+                    Some(if self.cfg.en {
+                        format!(
+                            "Base raised to {applied} ms. Turn off Low load mode to restore {original} ms."
+                        )
+                    } else {
+                        format!(
+                            "База временно увеличена до {applied} мс. Выключите режим, чтобы вернуть {original} мс."
+                        )
+                    })
+                }
+            } else if !error && matches!(self.motion.hint, Some(Interval(_))) && p.low_load() {
                 Some(
                     self.l(
                         "Введите от 500 до 600000 мс. Стрелки ↑ и ↓ меняют интервал на 1 мс.",
@@ -206,12 +223,30 @@ impl App {
             g.border(rect(cx - 10, cy - 10, 20, 20), 10, blue, fade(t.soft));
             g.fill(rect(cx - 1, cy - 5, 3, 3), 2, blue);
             g.fill(rect(cx - 1, cy, 3, 6), 1, blue);
-            g.txt(
-                rect(cx + 20, foot.y, foot.w - 55, foot.h),
-                custom.as_deref().unwrap_or_else(|| self.hint()),
-                15,
-                fade(if error { t.red } else { t.fg }),
-            );
+            let msg = custom.as_deref().unwrap_or_else(|| self.hint());
+            let ink = fade(if error { t.red } else { t.fg });
+            let width = foot.w - 55;
+            if g.width(msg, 15) > width {
+                let last = msg
+                    .match_indices(' ')
+                    .map(|(i, _)| i)
+                    .take_while(|&i| g.width(&msg[..i], 14) <= width)
+                    .last()
+                    .unwrap_or(msg.len());
+                for (i, line) in [&msg[..last], msg[last..].trim_start()]
+                    .into_iter()
+                    .enumerate()
+                {
+                    g.txt(
+                        rect(cx + 20, foot.y + 19 * i as i32, width, 19),
+                        line,
+                        14,
+                        ink,
+                    )
+                }
+            } else {
+                g.txt(rect(cx + 20, foot.y, width, foot.h), msg, 15, ink)
+            }
         }
         if g.visible(rect(0, 0, l.w, 72)) {
             g.icon(self.tray.icon(1, 42, l.scale), rect(22, 15, 42, 42));
@@ -231,8 +266,7 @@ impl App {
                 segments(g, d, &t, first, pos, mark, self.keyboard);
             }
         }
-        let k = l.compact * 3 / 5;
-        let j = l.compact / 4;
+
         let card = |d: Rect| {
             if g.inside(d.inset(16)) {
                 g.fill(d, 0, t.card);
@@ -245,10 +279,21 @@ impl App {
             );
             g.border(d, 14, t.edge, t.card);
         };
+        card(l.settings);
+        g.wash.set((t.card, 1. - l.content));
+        if l.small {
+            let s = l.settings;
+            g.fill(rect(s.x + s.w / 2, s.y + 12, 1, s.h - 24), 0, t.edge)
+        }
+        for (i, d) in l.groups.iter().enumerate() {
+            band(g, *d, i, self.cfg.en, &t)
+        }
+        g.wash.set((0, 0.));
         card(a);
-        card(rect(r, b.y, rw, 200 - k));
-        card(rect(r, b.y + 214 - k - l.compact / 13, rw, 106 - j));
-        card(rect(r, b.y + 334 - l.compact, rw, b.h - 334 + l.compact));
+        card(b);
+        if l.split < 0.95 {
+            card(l.process_card);
+        }
         let title = |x, y, w, label: &str| g.label(rect(x, y, w, 28), label, 17, t.fg, true, false);
         title(
             x + 20,
@@ -256,10 +301,14 @@ impl App {
             230,
             self.l("Клавиши и интервалы", "Keys and intervals"),
         );
-        let total = rect(x + a.w - 87, a.y + 13, 68, 28);
+        let total = l.counter();
         if g.visible(total) {
-            let count = p.rows.iter().filter(|r| r.on).count();
-            g.mid(total, &format!("{count} / 10"), 14, t.dim);
+            g.mid(
+                total,
+                &format!("{} / {}", p.enabled_rows(), p.rows.len()),
+                14,
+                t.dim,
+            );
         }
         for (c, name) in [
             (On(0), self.l("Вкл.", "On")),
@@ -291,31 +340,73 @@ impl App {
             true,
         );
         g.txt(
-            rect(r + 20, b.y + 110 - k * 3 / 4, rw - 40, 30),
+            rect(r + 20, l.at(Hot).y - 26, rw - 40, 25),
             self.l("Клавиша активации", "Activation key"),
             14,
             t.dim,
         );
-        title(
-            r + 20,
-            b.y + 226 - k - j / 2 - l.compact / 13,
-            rw - 40,
-            self.l("Окно / процесс", "Window / process"),
-        );
-        title(
-            r + 20,
-            b.y + 344 - l.compact,
-            rw - 40,
-            self.l("Настройки", "Settings"),
-        );
-        for i in 0..10 {
-            let row = p.rows[i];
+        let py = l.at(Process).y - 31;
+        if l.small {
+            g.txt(
+                rect(r + 20, py, rw - 40, 30),
+                self.l("Окно / процесс", "Window / process"),
+                14,
+                t.dim,
+            )
+        } else {
+            title(
+                r + 20,
+                py,
+                rw - 40,
+                self.l("Окно / процесс", "Window / process"),
+            )
+        }
+        if let Some(flow) = &self.reflow
+            && let Some((i, removed)) = flow.removed
+        {
+            let alpha =
+                Reflow::deleted_alpha(now.saturating_duration_since(flow.start).as_millis() as u32);
+            if alpha > 0. {
+                g.wash.set((t.card, 1. - alpha));
+                let old = &flow.from;
+                let d = old.at(Key(i));
+                g.border(d, 8, t.outline, t.field);
+                g.txt(
+                    rect(d.x + 13, d.y, d.w - 30, d.h),
+                    &field_label(g, Catalog::Action, removed.key, self.cfg.en, d.w - 42, 15),
+                    15,
+                    t.fg,
+                );
+                let ms = old.at(Interval(i));
+                g.border(ms, 8, t.outline, t.field);
+                g.mid(
+                    ms,
+                    &removed.effective_ms(p.low_load()).to_string(),
+                    15,
+                    t.fg,
+                );
+                for (x, on) in [
+                    (a.x + 68, removed.on),
+                    (old.at(Hold(i)).x + 40, removed.hold),
+                ] {
+                    g.border(
+                        rect(x - 10, d.y + 7, 20, 20),
+                        5,
+                        t.outline,
+                        if on { 0x4374df } else { t.field },
+                    );
+                }
+                g.wash.set((0, 0.));
+            }
+        }
+        for (i, row) in p.rows.iter().enumerate() {
             let d = l.at(On(i));
             let cy = d.y + 17;
-            let line = rect(x + 9, d.y - 3, a.w - 18, 40);
-            if !g.visible(line) {
+            let line = rect(x + 9, d.y - 1, a.w - 18, 36);
+            if !g.visible(line) || l.opacity[i] <= 0. {
                 continue;
             }
+            g.wash.set((t.card, 1. - l.opacity[i]));
             let hot = level(
                 Part::Row(i),
                 self.hover.and_then(hecloop::motion::row) == Some(i),
@@ -331,18 +422,25 @@ impl App {
                 0x26b680
             };
             g.fill(rect(x + 18, cy - 4, 8, 8), 4, color);
-            g.mid(
-                rect(x + 28, d.y, 26, 34),
-                ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"][i],
-                14,
-                t.dim,
-            );
+            g.mid(rect(x + 28, d.y, 26, 34), &(i + 1).to_string(), 14, t.dim);
         }
         for &(c, d) in &l.items {
-            if !g.visible(d.inset(-3)) {
+            if !g.visible(d.inset(-3))
+                || hecloop::motion::row(c).is_some_and(|i| l.opacity[i] <= 0.)
+                || matches!(c, Setting(_)) && l.content <= 0.
+            {
                 continue;
             }
-            let enabled = self.available(c);
+            g.wash.set((
+                t.card,
+                1. - if matches!(c, Setting(_)) {
+                    l.content
+                } else {
+                    hecloop::motion::row(c).map_or(1., |i| l.opacity[i])
+                },
+            ));
+            let locked = c == Setting(LOW_LOAD_SETTING) && p.requires_low_load();
+            let enabled = self.available(c) || locked;
             let hover = self.hover == Some(c) && enabled;
             let focus = self.focus == Some(c) && (self.keyboard || matches!(c, Interval(_)));
             let fg = if enabled { t.fg } else { t.dim };
@@ -379,6 +477,47 @@ impl App {
                 chevron(g, d.x + d.w - 17, cy, t.dim, arrow);
             };
             match c {
+                Counter => (),
+                Add | Subtract => {
+                    let ink = if enabled {
+                        fg
+                    } else {
+                        blend(t.dim, t.field, 0.55)
+                    };
+                    g.border(d, 7, edge, bg);
+                    g.line((cx - 6, cy), (cx + 6, cy), 2, ink);
+                    if c == Add {
+                        g.line((cx, cy - 6), (cx, cy + 6), 2, ink)
+                    }
+                }
+                Remove(i) => {
+                    let amount = if focus {
+                        1.
+                    } else {
+                        level(
+                            Part::Row(i),
+                            self.hover.and_then(hecloop::motion::row) == Some(i),
+                        )
+                    };
+                    if amount > 0. {
+                        if focus {
+                            g.border(d.inset(2), 6, t.accent, t.hover)
+                        }
+                        let paper = blend(t.card, t.hover, amount);
+                        let ink = blend(
+                            paper,
+                            if hover || focus {
+                                t.red
+                            } else if enabled {
+                                t.dim
+                            } else {
+                                t.outline
+                            },
+                            amount,
+                        );
+                        action_icon(g, 5, cx, cy, ink, paper)
+                    }
+                }
                 On(i) | Hold(i) => {
                     let on = if c == On(i) {
                         p.rows[i].on
@@ -399,6 +538,10 @@ impl App {
                 }
                 Key(i) => {
                     let id = p.rows[i].key;
+                    if id == UNASSIGNED {
+                        box_(self.l("Выберите клавишу", "Select a key"), None);
+                        continue;
+                    }
                     box_(
                         &field_label(g, Catalog::Action, id, self.cfg.en, d.w - 42, 15),
                         Catalog::Action.source(id),
@@ -415,7 +558,7 @@ impl App {
                     {
                         format!("{s}│")
                     } else {
-                        p.rows[i].effective_ms(p.low_load_mode_enabled).to_string()
+                        p.rows[i].effective_ms(p.low_load()).to_string()
                     };
                     g.label(rect(d.x + 6, d.y, d.w - 40, d.h), &s, 15, fg, false, true);
                     g.txt(
@@ -527,11 +670,7 @@ impl App {
                         i + tray::FIRST_SETTING,
                         d.x + 15,
                         cy,
-                        if focus {
-                            t.accent
-                        } else {
-                            blend(t.dim, t.accent, heat)
-                        },
+                        if on { cyan(&t) } else { t.dim },
                         face,
                     );
                     g.txt(
@@ -541,6 +680,9 @@ impl App {
                         fg,
                     );
                     let u = d.x + d.w - 42;
+                    if locked {
+                        lock(g, u - 18, cy, cyan(&t), face)
+                    }
                     let pos = level(Part::Toggle(c), on);
                     g.fill(
                         rect(u, cy - 10, 38, 20),
@@ -559,6 +701,7 @@ impl App {
                 }
             }
         }
+        g.wash.set((0, 0.));
         if let Some(p) = &self.popup {
             let d = p.box_;
             g.fill(
@@ -634,7 +777,8 @@ impl App {
             1 => self.l("Дублировать профиль", "Duplicate profile"),
             2 => self.l("Переименовать профиль", "Rename profile"),
             3 => self.l("Импортировать профиль", "Import profile"),
-            _ => self.l("Удалить профиль?", "Delete profile?"),
+            5 => self.l("Удалить профиль?", "Delete profile?"),
+            _ => self.l("Удалить строку?", "Delete row?"),
         };
         g.fill(
             rect(d.x - 3, d.y - 2, d.w + 6, d.h + 7),
@@ -665,24 +809,45 @@ impl App {
         let error = n.error(&self.cfg);
         if n.deleting() {
             action_icon(g, 5, x + 11, y + 33, t.red, t.card);
-            let mut cut = n.p.name.len();
-            while g.width(&n.p.name[..cut], 16) > 456 {
-                cut = n.p.name[..cut]
-                    .char_indices()
-                    .next_back()
-                    .map_or(0, |(i, _)| i)
+            if n.action >= 6 {
+                let index = n.action - 6;
+                let r = n.p.rows[index];
+                let key = field_label(g, Catalog::Action, r.key, self.cfg.en, 280, 15);
+                g.txt(
+                    rect(x, y + 66, 460, 32),
+                    &format!("{} {} · {}", self.l("Строка", "Row"), index + 1, key),
+                    16,
+                    t.fg,
+                );
+                g.txt(
+                    rect(x, y + 103, 460, 32),
+                    self.l(
+                        "Настройки этой строки будут удалены.",
+                        "This will remove the row and its settings.",
+                    ),
+                    15,
+                    t.dim,
+                );
+            } else {
+                let mut cut = n.p.name.len();
+                while g.width(&n.p.name[..cut], 16) > 456 {
+                    cut = n.p.name[..cut]
+                        .char_indices()
+                        .next_back()
+                        .map_or(0, |(i, _)| i)
+                }
+                g.txt(rect(x, y + 60, 460, 26), &n.p.name[..cut], 16, t.fg);
+                g.txt(rect(x, y + 84, 460, 26), &n.p.name[cut..], 16, t.fg);
+                g.txt(
+                    rect(x, y + 115, 460, 30),
+                    self.l(
+                        "Профиль и его настройки будут удалены безвозвратно.",
+                        "This permanently deletes the profile and its settings.",
+                    ),
+                    15,
+                    t.dim,
+                );
             }
-            g.txt(rect(x, y + 60, 460, 26), &n.p.name[..cut], 16, t.fg);
-            g.txt(rect(x, y + 84, 460, 26), &n.p.name[cut..], 16, t.fg);
-            g.txt(
-                rect(x, y + 115, 460, 30),
-                self.l(
-                    "Профиль и его настройки будут удалены безвозвратно.",
-                    "This permanently deletes the profile and its settings.",
-                ),
-                15,
-                t.dim,
-            );
         } else {
             g.border(
                 field,
@@ -993,18 +1158,44 @@ fn draw_edit(g: &Canvas, t: &Theme, label: Rect, v: EditView<'_>) {
     }
 }
 
+pub(super) fn cyan(t: &Theme) -> u32 {
+    if t.card < 0x808080 {
+        0x7dcaff
+    } else {
+        0x146297
+    }
+}
+fn tint(t: &Theme) -> u32 {
+    blend(t.card, cyan(t), 0.12)
+}
+pub(super) fn band(g: &Canvas, d: Rect, i: usize, en: bool, t: &Theme) {
+    g.fill(d, 6, tint(t));
+    g.label(
+        rect(d.x + 10, d.y, d.w - 16, d.h),
+        language::category(i, en),
+        13,
+        cyan(t),
+        true,
+        false,
+    );
+}
+pub(super) fn lock(g: &Canvas, x: i32, y: i32, c: u32, face: u32) {
+    g.border(rect(x - 4, y - 7, 9, 10), 4, c, face);
+    g.border(rect(x - 6, y - 2, 13, 9), 2, c, face);
+    g.fill(rect(x - 1, y + 1, 3, 3), 1, c);
+}
 fn category_icon(g: &Canvas, group: hecloop::search::Category, x: i32, y: i32, t: &Theme) {
     use hecloop::search::Category::*;
-    let c = blend(t.dim, t.fg, 0.48);
+    let c = cyan(t);
     let line = |a, b, d, e| g.line((x + a, y + b), (x + d, y + e), 1, c);
     match group {
         Mouse => {
-            g.border(rect(x - 6, y - 8, 13, 17), 6, c, t.card);
+            g.border(rect(x - 6, y - 8, 13, 17), 6, c, tint(t));
             line(-5, 0, 5, 0);
             line(0, -7, 0, 0)
         }
         Controls => {
-            g.border(rect(x - 11, y - 7, 23, 15), 3, c, t.card);
+            g.border(rect(x - 11, y - 7, 23, 15), 3, c, tint(t));
             g.label(rect(x - 10, y - 7, 21, 15), "Ctrl", 10, c, true, true)
         }
         Numbers | Letters | Symbols => {
@@ -1016,7 +1207,7 @@ fn category_icon(g: &Canvas, group: hecloop::search::Category, x: i32, y: i32, t
             g.label(rect(x - 13, y - 10, 26, 20), label, 11, c, true, true)
         }
         Functions => {
-            g.border(rect(x - 9, y - 6, 19, 13), 2, c, t.card);
+            g.border(rect(x - 9, y - 6, 19, 13), 2, c, tint(t));
             for k in [-6, -2, 2, 6] {
                 line(k, -3, k, -1)
             }
@@ -1192,12 +1383,13 @@ impl App {
                         blend(t.edge, t.dim, 0.45),
                     )
                 }
+                g.fill(h, 6, tint(t));
                 category_icon(g, group, h.x + 19, h.y + 14, t);
                 g.label(
                     rect(h.x + 39, h.y, h.w - 42, h.h),
-                    group.title(self.cfg.en),
+                    &group.title(self.cfg.en).to_uppercase(),
                     13,
-                    blend(t.dim, t.fg, 0.48),
+                    cyan(t),
                     true,
                     false,
                 );
@@ -1217,9 +1409,10 @@ impl App {
                 g.fill(r, 7, bg)
             }
             let cy = r.y + r.h / 2;
-            let x = r.x + 19;
+            let indent = if item.group.is_some() { 16 } else { 0 };
+            let x = r.x + 19 + indent;
             let right = r.x + r.w - 33;
-            let mut left = r.x + 13;
+            let mut left = r.x + 13 + indent;
             if matches!(p.list, List::Profiles | List::Processes) {
                 if p.list == List::Profiles {
                     profile_icon(g, item.badge, x, cy, t.fg, bg)

@@ -100,6 +100,7 @@ fn file_roundtrip() {
     export(path.clone(), &p).unwrap();
     assert_eq!(import(path.clone()), Some(p));
     let mut q = Profile::new("Second");
+    q.rows.push(q.rows[0]);
     q.rows[9].ms = 1;
     export(path.clone(), &q).unwrap();
     assert_eq!(import(path.clone()), Some(q.clone()));

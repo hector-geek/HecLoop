@@ -52,7 +52,7 @@ impl Part {
 }
 pub fn row(c: Control) -> Option<usize> {
     match c {
-        On(i) | Key(i) | Interval(i) | Hold(i) => Some(i),
+        On(i) | Key(i) | Interval(i) | Hold(i) | Remove(i) => Some(i),
         _ => None,
     }
 }

@@ -236,6 +236,8 @@ fn start() {
             worker,
             hot: Default::default(),
             layout: Default::default(),
+            reflow: None,
+            removed_at: None,
             canvas: None,
             focus: None,
             hover: None,
@@ -381,8 +383,17 @@ unsafe extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESU
             let mut mi: MONITORINFO = zeroed();
             mi.cbSize = size_of::<MONITORINFO>() as u32;
             let mut min = POINT {
-                x: 660 * dpi / 96,
-                y: 496 * dpi / 96,
+                x: 960 * dpi / 96,
+                y: APP.with(|slot| {
+                    slot.try_borrow()
+                        .ok()
+                        .and_then(|app| {
+                            app.as_ref()
+                                .map(|a| Layout::min_height(a.cfg.active().rows.len()))
+                        })
+                        .unwrap_or(700)
+                }) * dpi
+                    / 96,
             };
             if GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi) != 0 {
                 r.ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left;
