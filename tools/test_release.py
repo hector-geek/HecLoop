@@ -1,11 +1,14 @@
 """Release notes must remain bilingual and usable verbatim on GitHub."""
 from pathlib import Path
+import os
+from unittest.mock import patch
 import tempfile
 import unittest
 import hashlib
 import update_sign
 
-from release_preflight import check_notes, render_notes
+from release_preflight import CATEGORIES, check_notes, render_notes, verify_published
+import public_preflight as privacy
 
 
 class Notes(unittest.TestCase):
@@ -13,9 +16,10 @@ class Notes(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.file = Path(self.temp.name) / "3.1.0.md"
-        self.groups = [(["Open Help."], ["Откройте справку."]), ([], []), ([], []),
-                       ([], []), (["Check the checksum."], ["Сверьте хеш."])]
-        self.body = render_notes(self.groups)
+        self.groups = [([], []) for _ in CATEGORIES]
+        self.groups[0] = (["Open Help."], ["Откройте справку."])
+        self.groups[-1] = (["Check the checksum."], ["Сверьте хеш."])
+        self.body = "# HecLoop 3.1.0 — Help Center\n\n" + render_notes(self.groups)
 
     def validate(self, body, tag="v3.1.0"):
         self.file.write_text(body, encoding="utf-8")
@@ -26,43 +30,70 @@ class Notes(unittest.TestCase):
         for notes in (root / "docs/releases").glob("*.md"):
             check_notes(notes, notes.stem, "v" + notes.stem)
 
-    def test_assignment_notes_need_all_five_pairs(self):
-        file = self.file.with_name("3.2.5.md")
-        notes = (Path(__file__).resolve().parents[1] / "docs/releases" / file.name).read_text(encoding="utf-8")
-        for block in notes.split("## Русский"):
-            for term in ("97", "37", "Pause", "Scroll Lock"):
-                self.assertIn(term, block)
-        for start, end in [("Key Assignments", "Mouse Wheel Activation"),
-                           ("Назначение клавиш", "Активация колесом мыши")]:
-            notes = notes[:notes.index("### " + start)] + notes[notes.index("### " + end):]
-        file.write_text(notes, encoding="utf-8")
-        with self.assertRaises(ValueError):
-            check_notes(file, "3.2.5", "v3.2.5")
+    def test_historical_coverage(self):
+        for version, terms in [("3.2.5", ("97", "37", "Pause", "Scroll Lock", "200")),
+                               ("3.2.6", ("97", "37", "PID", "WheelUp")),
+                               ("3.3.0", ("500", "600000", "3.2.6", ".tkc")),
+                               ("3.4.0", ("500", "30", "15%", "PoE"))]:
+            path = Path(__file__).resolve().parents[1] / "docs/releases" / (version + ".md")
+            for block in path.read_text(encoding="utf8").split("## Русский"):
+                for term in terms:
+                    self.assertIn(term, block)
 
-    def test_search_notes_require_seven_pairs(self):
-        file = self.file.with_name("3.2.6.md")
-        source = Path(__file__).resolve().parents[1] / "docs/releases" / file.name
-        notes = source.read_text(encoding="utf-8")
-        for start, end in [("Smart Search", "Keyboard & Mouse Categories"),
-                           ("Умный поиск", "Категории клавиатуры и мыши")]:
-            notes = notes[:notes.index("### " + start)] + notes[notes.index("### " + end):]
-        file.write_text(notes, encoding="utf-8")
-        with self.assertRaises(ValueError):
-            check_notes(file, "3.2.6", "v3.2.6")
+    def test_format(self):
+        for before, after in [("3.1.0", "03.1.0"), ("3.1.0", "v3.1.0"), (" — ", " - "),
+                              ("Help Center", ""), ("Help Center", "Help Center 3.1.0"),
+                              ("Help Center", "Help center"), ("---", ""), ("---", "---\n---"),
+                              ("✨", "⚡"), ("✨ ", ""), ("Open Help.", "Open Help"),
+                              ("Open Help.", "Open Help.\n- Open Help."),
+                              ("- Open", "* Open"), ("Open", "🚀 Open"),
+                              ("- Open", "### ✨ New Features\n\n- Open")]:
+            with self.subTest(before=before, after=after), self.assertRaises(ValueError):
+                self.validate(self.body.replace(before, after))
 
-    def test_low_load_notes_require_all_sections_and_both_languages(self):
-        file = self.file.with_name("3.3.0.md")
-        source = Path(__file__).resolve().parents[1] / "docs/releases" / file.name
-        notes = source.read_text(encoding="utf-8")
-        for block in notes.split("## Русский"):
-            for term in ("500", "600000", "3.2.6", ".tkc"):
-                self.assertIn(term, block)
-        for start, end in [("Automation engine", "Interface and Help"),
-                           ("Ядро автоматизации", "Интерфейс и справка")]:
-            notes = notes[:notes.index("### " + start)] + notes[notes.index("### " + end):]
-        file.write_text(notes, encoding="utf-8")
-        with self.assertRaises(ValueError):
-            check_notes(file, "3.3.0", "v3.3.0")
+    def test_published(self):
+        self.validate(self.body)
+        title, body = check_notes(self.file, "3.1.0", "v3.1.0")
+        data = dict(name=title, body=body, tag_name="v3.1.0",
+                    html_url="https://github.com/hector-geek/HecLoop/releases/tag/v3.1.0")
+        verify_published(data, self.file)
+        for field in data:
+            with self.assertRaises(ValueError):
+                verify_published({**data, field: "changed"}, self.file)
+
+    def test_phone_redaction(self):
+        for prefix in ["(202) ", "202.", "+1-202-", "+44 20 "]:
+            value = prefix + "555" + "-0142"
+            with self.assertRaisesRegex(ValueError, r"^possible phone sample:2$"):
+                privacy.audit_text("safe\n" + value, "sample")
+        privacy.audit_text("3.4.0 2026-01-02 v3.2.6", "sample")
+
+    def test_private_list(self):
+        values = self.file.with_name("filters.txt")
+        values.write_text("ExampleOnlyMarker", encoding="utf8")
+        self.addCleanup(privacy.local_values.cache_clear)
+        with patch.dict(os.environ, HECLOOP_PRIVATE_LIST=str(values)):
+            privacy.local_values.cache_clear()
+            with self.assertRaisesRegex(ValueError, "^private value sample:2$"):
+                privacy.audit_text("line one\nexampleonlymarker", "sample")
+        with patch.dict(os.environ, HECLOOP_PRIVATE_LIST=str(privacy.ROOT / "README.md")):
+            privacy.local_values.cache_clear()
+            with self.assertRaises(ValueError):
+                privacy.local_values()
+
+    def test_semver(self):
+        for v in ("03.1.0", "3.01.0", "3.1", "3.1.0-rc", "3.1.0.0"):
+            note = self.file.with_name(v + ".md")
+            note.write_text(self.body.replace("3.1.0", v), encoding="utf8")
+            with self.assertRaises(ValueError):
+                check_notes(note, v, "v" + v)
+
+    def test_historical_categories(self):
+        for v, count in [("3.2.5", 5), ("3.2.6", 10), ("3.3.0", 5)]:
+            source = Path(__file__).resolve().parents[1] / "docs/releases" / (v + ".md")
+            en, ru = source.read_text(encoding="utf8").split("## Русский")
+            self.assertEqual(en.count("### "), count)
+            self.assertEqual(ru.count("### "), count)
 
     def test_omit_empty_pairs(self):
         self.assertNotIn("Improvements", self.body)

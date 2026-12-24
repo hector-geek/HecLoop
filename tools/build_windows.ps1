@@ -27,7 +27,6 @@ try {
     $env:CARGO_ENCODED_RUSTFLAGS = @('-Ctarget-feature=+crt-static', '-Clink-arg=/Brepro', '-Clink-arg=/DEBUG:NONE',
         "--remap-path-prefix=$($PWD.Path)=.", "--remap-path-prefix=$HOME=rust") -join [char]31
     Invoke-Checked python @('tools/test_release.py')
-    Invoke-Checked python @('tools/handbook.py','check')
     Invoke-Checked python @('tools/release_preflight.py')
     Invoke-Checked cargo @('fmt','--all','--','--check')
     Invoke-Checked cargo @('fetch','--locked','--target',$target)

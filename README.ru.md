@@ -6,7 +6,7 @@
 
 [Стабильные выпуски](https://github.com/hector-geek/HecLoop/releases) · [История изменений](CHANGELOG.md) · Автор проекта: [Hector Geek](https://github.com/hector-geek)
 
-Лёгкая программа с открытым исходным кодом для автоматизации нажатий клавиатуры и мыши в Windows. HecLoop написана на Rust и запускается одним EXE в Windows 10 22H2 и Windows 11 x64.
+Лёгкая программа с открытым исходным кодом для автоматизации нажатий клавиатуры и мыши в Windows. HecLoop написана на Rust и запускается одним EXE в 64-разрядных версиях Windows 10 (22H2) и Windows 11.
 
 ## Возможности
 

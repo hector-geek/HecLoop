@@ -1,6 +1,8 @@
 """Reject unreviewed, private, or secret-bearing files before a public push."""
 from pathlib import Path
 import re
+import os
+from functools import lru_cache
 import struct
 import zlib
 import subprocess
@@ -74,18 +76,44 @@ def published_paths() -> list[str]:
 
 
 
+PHONE = re.compile(
+    r"(?<![\w.])(?:"
+    r"(?:\+?1[ .-]?)?(?:\([2-9]\d{2}\)[ .-]?|[2-9]\d{2}[ .-]?)[2-9]\d{2}[ .-]?\d{4}"
+    r"|(?:\+|00)[1-9]\d{0,2}(?:[ .()-]*\d){7,14})(?![\w])"
+)
+
+
+@lru_cache(maxsize=1)
+def local_values():
+    raw = os.getenv("HECLOOP_PRIVATE_LIST")
+    if not raw:
+        return ()
+    path = Path(raw)
+    if not path.is_absolute() or path.resolve().is_relative_to(ROOT):
+        fail("private list must be outside the repository")
+    try:
+        return tuple(v.strip().casefold() for v in path.read_text("utf-8-sig").splitlines() if v.strip())
+    except (OSError, UnicodeError):
+        fail("cannot read private list")
+
+
 def audit_text(text: str, rel: str) -> None:
-    if "\0" in text:
-        fail(f"unexpected binary content in {rel}")
-    if any(pattern.search(text) for pattern in SECRET_PATTERNS):
-        fail(f"possible credential in {rel}")
-    if EMAIL.search(text) or PERSONAL_PATH.search(text):
-        fail(f"email or personal path in {rel}")
-    if re.search(r"(?<!\w)\+\d{1,3}[- (]\d{2,4}[ )-]+\d{3}[- ]\d{2}[- ]\d{2}\b", text):
-        fail(f"possible personal number in {rel}")
-    for owner, repository in PROJECT_GITHUB_LINK.findall(text):
-        if (repository.lower() in {"tenkeyclicker", "hecloop"} or not repository) and owner.lower().rstrip('".') != "hector-geek":
-            fail(f"unexpected project owner in {rel}")
+    values = local_values()
+    for number, line in enumerate(text.split("\n"), 1):
+        location = f"{rel}:{number}"
+        if "\0" in line:
+            fail(f"binary content {location}")
+        if any(pattern.search(line) for pattern in SECRET_PATTERNS):
+            fail(f"possible credential {location}")
+        if EMAIL.search(line) or PERSONAL_PATH.search(line):
+            fail(f"email or personal path {location}")
+        if PHONE.search(line) or re.search(r"(?<!\w)\+\d{1,3}[- (]\d{2,4}[ )-]+\d{3}[- ]\d{2}[- ]\d{2}\b", line):
+            fail(f"possible phone {location}")
+        if any(value in line.casefold() for value in values):
+            fail(f"private value {location}")
+        for owner, repository in PROJECT_GITHUB_LINK.findall(line):
+            if (repository.lower() in {"tenkeyclicker", "hecloop"} or not repository) and owner.lower().rstrip('".') != "hector-geek":
+                fail(f"unexpected project owner {location}")
 
 
 def audit_blob(rel: str, data: bytes) -> None:

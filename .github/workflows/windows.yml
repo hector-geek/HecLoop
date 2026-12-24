@@ -69,7 +69,6 @@ jobs:
           set -euo pipefail
           python3 tools/test_release.py
           python3 tools/test_signing.py
-          python3 tools/handbook.py check
           python3 tools/release_preflight.py
       - name: Check locked dependencies against RustSec
         run: |
@@ -301,27 +300,30 @@ jobs:
         run: |
           set -euo pipefail
           tag="v$RELEASE_VERSION"
-          title="HecLoop $tag"
-          if [[ "$tag" == v3.1.0 ]]; then title="$title — New Identity & Help Center"; fi
           repo="repos/$GITHUB_REPOSITORY"
-          if [[ "$tag" == v3.2.4 ]]; then title="HecLoop 3.2.4 — Stability, Reliability & Interface Refinements"; fi
-          if [[ "$tag" == v3.2.3 ]]; then title="HecLoop 3.2.3 — Performance & Interface Refinements"; fi
-          if [[ "$tag" == v3.3.0 ]]; then title="HecLoop 3.3.0 — Low Load Mode, Engine & Interface Improvements"; fi
           notes="$RUNNER_TEMP/notes.md"
           gh api -H 'Accept: application/vnd.github.raw+json' \
             "$repo/contents/docs/releases/$RELEASE_VERSION.md?ref=$APPROVED_COMMIT" > "$notes"
           test "$(sha256sum "$notes" | cut -d' ' -f1)" = "$NOTES_SHA"
+          title=$(head -n 1 "$notes")
+          [[ "$title" == "# HecLoop $RELEASE_VERSION — "* ]]
+          title=${title:2}
+          test -z "$(sed -n '2p' "$notes")"
+          tail -n +3 "$notes" > "$RUNNER_TEMP/body.md"
           (cd dist && sha256sum --check --status SHA256.txt)
           test "$(sha256sum dist/HecLoop.exe | cut -d' ' -f1)" = "${APPROVED,,}"
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
-            --title "$title" --notes-file "$notes" \
+            --title "$title" --notes-file "$RUNNER_TEMP/body.md" \
             dist/HecLoop.exe dist/SHA256.txt dist/update.json dist/update.json.sig
           gh api "$repo/releases/tags/$tag" > "$RUNNER_TEMP/release.json"
           python3 -I - "$RUNNER_TEMP/release.json" "$notes" "$tag" <<'PY'
           import hashlib, json, sys
           from pathlib import Path
           release = json.loads(Path(sys.argv[1]).read_bytes())
-          expected = Path(sys.argv[2]).read_text(encoding="utf8").rstrip()
+          title, expected = Path(sys.argv[2]).read_text(encoding="utf8").rstrip().split("\n\n", 1)
+          url = "https://github.com/hector-geek/HecLoop/releases/tag/" + sys.argv[3]
+          if release["name"] != title[2:] or release["html_url"] != url:
+              raise SystemExit("Unexpected release title or URL")
           if (release["body"].replace("\r\n", "\n").rstrip() != expected
                   or release["draft"] or release["prerelease"] or release["tag_name"] != sys.argv[3]):
               raise SystemExit("Published release metadata differs from approval")

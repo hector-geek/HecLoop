@@ -19,8 +19,5 @@ done
 git diff --quiet HEAD --
 PYTHON=python
 if ! command -v "$PYTHON" >/dev/null 2>&1; then PYTHON=python3; fi
-"$PYTHON" tools/author_preflight.py
-"$PYTHON" tools/public_preflight.py
-"$PYTHON" tools/handbook.py check
 "$PYTHON" tools/release_preflight.py
 gitleaks git --no-banner --redact --log-opts="--all HEAD" .

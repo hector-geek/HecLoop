@@ -11,10 +11,14 @@
 
 ### 3.3.1
 
+Intermediate version. Included in [3.4.0](docs/releases/3.4.0.md).
+
 - Low Load Mode now varies repeats by up to ±15%, keeps 500 ms per key and leaves 30 ms between different inputs. Expired repeats are skipped.
 - Corrected the handling of delayed and failed sends. Updated Help and tooltips. See the [release notes](docs/releases/3.3.1.md).
 
 ### 3.3.0
+
+Intermediate version. Included in [3.4.0](docs/releases/3.4.0.md).
 
 - Low Load Mode spreads repeats across rows and temporarily applies a 500 ms minimum per key. Each profile stores its own choice and original intervals.
 - Interval edits are validated before use. Coincident repeats of the same key are merged and late wakes no longer trigger an immediate catch-up press.
@@ -27,11 +31,15 @@
 
 ### 3.2.5
 
+Intermediate version. Included in [3.2.6](docs/releases/3.2.6.md).
+
 - Choose from 97 actions and 37 activation options, including Pause and Scroll Lock for activation only.
 - Start or stop with one wheel gesture. Search for mouse assignments by their English, Russian or technical names.
 - Keep legacy profile IDs and identify conflicting or unsupported assignments before starting. See the [release notes](docs/releases/3.2.5.md).
 
 ### 3.2.4
+
+Intermediate version. Included in [3.2.6](docs/releases/3.2.6.md).
 
 - Choose a theme in the title bar or tray. The process list refreshes on open. New blank profiles require a target and actions.
 - Preserved unfinished profile edits in the tray, window selection across deletion and visible keyboard selection after scrolling.
@@ -46,6 +54,8 @@
 - Skipped redundant writes for unchanged window geometry and update schedules.
 
 ### 3.2.2
+
+Intermediate version. Included in [3.2.3](docs/releases/3.2.3.md).
 
 - Open Help with **?**. F1 can now be assigned to a row or used for activation.
 - Kept one custom title bar, updated resize hit testing and clipped icon painting to damaged regions.
@@ -83,6 +93,8 @@
 
 ### 3.0.0
 
+Historical baseline. No separate tag or release is present in this repository.
+
 - Rewrote the application in Rust and moved click scheduling out of the UI thread.
 - Added native Windows input, process targeting, profile import and export, and a standalone executable.
 - Rebuilt the interface with Win32, Direct2D, and DirectWrite.
@@ -96,10 +108,14 @@
 
 ### 3.3.1
 
+Промежуточная версия. Изменения вошли в [3.4.0](docs/releases/3.4.0.md).
+
 - В режиме низкой нагрузки интервалы повторов меняются в пределах ±15%. Действуют минимумы 500 мс для одной клавиши и 30 мс между разными. Просроченные повторы пропускаются.
 - Исправлена обработка задержек и неудачных отправок. Обновлены справка и подсказки. Подробнее в [описании версии](docs/releases/3.3.1.md).
 
 ### 3.3.0
+
+Промежуточная версия. Изменения вошли в [3.4.0](docs/releases/3.4.0.md).
 
 - Режим низкой нагрузки разносит повторы строк во времени и временно задаёт минимум 500 мс для каждой клавиши. Профили хранят выбор режима и исходные интервалы.
 - Программа проверяет интервалы перед применением, объединяет совпавшие повторы одной клавиши и пропускает запоздавшие повторы без мгновенного догоняющего нажатия.
@@ -112,11 +128,15 @@
 
 ### 3.2.5
 
+Промежуточная версия. Изменения вошли в [3.2.6](docs/releases/3.2.6.md).
+
 - Доступны 97 действий и 37 вариантов активации. Pause и Scroll Lock оставлены только для активации.
 - Запуск и остановка работают по одному жесту колеса. Назначения мыши можно найти по русским, английским и техническим названиям.
 - Старые идентификаторы профилей сохраняются. Перед запуском проверяются конфликты и неподдерживаемые назначения. Подробнее в [описании выпуска](docs/releases/3.2.5.md#русский).
 
 ### 3.2.4
+
+Промежуточная версия. Изменения вошли в [3.2.6](docs/releases/3.2.6.md).
 
 - Тема выбирается в заголовке и трее. Список процессов обновляется при открытии. В пустом профиле нужно выбрать цель и действия.
 - Сохраняются правка профиля при сворачивании, привязка оставшегося профиля при удалении и видимое выделение после прокрутки.
@@ -131,6 +151,8 @@
 - Убраны лишние записи при неизменных размерах и положении окна или расписании обновлений.
 
 ### 3.2.2
+
+Промежуточная версия. Изменения вошли в [3.2.3](docs/releases/3.2.3.md).
 
 - Справка открывается через «?». Теперь F1 можно назначить действием строки или клавишей активации.
 - Оставили один собственный заголовок, уточнили области изменения размера и ограничили отрисовку значков обновляемыми участками.
@@ -167,6 +189,8 @@
 - Для стабильных выпусков введено семантическое версионирование. Публикация зависит от успешных тестов и сборки Windows x64.
 
 ### 3.0.0
+
+Исходная версия. В этом репозитории нет отдельного тега или выпуска.
 
 - Приложение переписано на Rust, планировщик нажатий вынесен из потока интерфейса.
 - Добавлены нативная обработка ввода Windows, привязка к процессу, импорт и экспорт профилей, автономный исполняемый файл.

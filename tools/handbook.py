@@ -49,13 +49,20 @@ def local_links(path: Path):
     for raw in md + html:
         link = raw.strip().split()[0].strip("<>")
         url = urlsplit(link)
-        if url.scheme or url.netloc or not url.path:
+        if url.scheme or url.netloc:
             continue
         dest = (path.parent / unquote(url.path)).resolve()
-        if url.path.startswith("docs/screenshots/"):
-            continue
+        if not url.path:
+            dest = path
+        if not dest.is_relative_to(ROOT):
+            fail("link outside the repository")
         if not dest.is_file():
-            fail(f"broken local link in {path.relative_to(ROOT)}: {link}")
+            fail(f"broken local link in {path.relative_to(ROOT)}")
+        if url.fragment:
+            headings = re.findall(r"^#{1,6} (.+)$", dest.read_text(encoding="utf8"), re.M)
+            anchors = {re.sub(r"[^\w -]", "", h.lower()).replace(" ", "-") for h in headings}
+            if unquote(url.fragment).lower() not in anchors:
+                fail(f"broken anchor in {path.relative_to(ROOT)}")
 
 
 def check() -> None:
@@ -66,7 +73,7 @@ def check() -> None:
     for path in [ROOT / "README.md", ROOT / "README.ru.md", *[ROOT / f for _, _, a, b in DOCS for f in (a, b)],
                  ROOT / "SECURITY.md", ROOT / "SECURITY.ru.md",
                  ROOT / "CHANGELOG.md", ROOT / "docs/INDEX.md", ROOT / "docs/INDEX.ru.md",
-                 NOTES]:
+                 *NOTES.parent.glob("*.md")]:
         local_links(path)
 
     english = (ROOT / "README.md").read_text(encoding="utf-8")

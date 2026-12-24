@@ -6,7 +6,7 @@
 
 [Stable releases](https://github.com/hector-geek/HecLoop/releases) · [Changelog](CHANGELOG.md) · Maintainer: [Hector Geek](https://github.com/hector-geek)
 
-Lightweight, open-source keyboard and mouse automation for Windows. HecLoop is written in Rust and runs as a single EXE on Windows 10 22H2 and Windows 11 x64.
+Lightweight, open-source keyboard and mouse automation for Windows. HecLoop is written in Rust and runs as a single EXE on 64-bit Windows 10 (22H2) and Windows 11.
 
 ## Features
 

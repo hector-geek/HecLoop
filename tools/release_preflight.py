@@ -16,62 +16,18 @@ def fail(message: str) -> None:
 
 
 CATEGORIES = [
-    ("✨ New Features", "✨ Новые возможности"),
-    ("⚡ Improvements", "⚡ Улучшения"),
-    ("🐛 Bug Fixes", "🐛 Исправления ошибок"),
-    ("🔒 Security", "🔒 Безопасность"),
-    ("📝 Important Notes", "📝 Важная информация"),
-]
-
-
-SECTIONS = [
-    ("What's New", "Что нового"),
-    ("Interface", "Интерфейс"),
-    ("Performance", "Производительность"),
-    ("Reliability", "Стабильность"),
-    ("Updates", "Обновления"),
-    ("Bug Fixes", "Исправления"),
-    ("Compatibility", "Совместимость"),
-    ("Known Limitations", "Известные ограничения"),
-]
-
-
-ASSIGNMENT_SECTIONS = [
-    ("What's New", "Что нового"),
-    ("Key Assignments", "Назначение клавиш"),
-    ("Mouse Wheel Activation", "Активация колесом мыши"),
-    ("Profile Compatibility", "Совместимость профилей"),
-    ("Reliability Improvements", "Улучшения стабильности"),
-]
-
-
-SEARCH_SECTIONS = [
-    ("What's New", "Что нового"),
-    ("Smart Search", "Умный поиск"),
-    ("Keyboard & Mouse Categories", "Категории клавиатуры и мыши"),
-    ("Window and Process Selection", "Выбор окон и процессов"),
-    ("Smart Profile Icons", "Игровые иконки профилей"),
-    ("Interface Refinements", "Улучшения интерфейса"),
-    ("Compatibility", "Совместимость"),
-]
-
-
-DYNAMIC_SECTIONS = [
-    ("New features", "Новые возможности"),
-    ("Interface improvements", "Улучшения интерфейса"),
-    ("Profile management", "Управление профилями"),
-    ("Compatibility", "Совместимость"),
-    ("Performance and stability", "Производительность и стабильность"),
-    ("Bug fixes", "Исправления ошибок"),
-]
-
-
-LOW_LOAD_SECTIONS = [
-    ("Low Load Mode", "Режим низкой нагрузки"),
-    ("Profiles and intervals", "Профили и интервалы"),
-    ("Automation engine", "Ядро автоматизации"),
-    ("Interface and Help", "Интерфейс и справка"),
-    ("Compatibility", "Совместимость"),
+    ('✨ New Features', '✨ Новые возможности'),
+    ('⚡ Improvements', '⚡ Улучшения'),
+    ('🎨 Interface Improvements', '🎨 Улучшения интерфейса'),
+    ('👤 Profile Management', '👤 Управление профилями'),
+    ('⌨️ Keyboard & Mouse', '⌨️ Клавиатура и мышь'),
+    ('🔍 Search & Navigation', '🔍 Поиск и навигация'),
+    ('🚀 Performance & Stability', '🚀 Производительность и стабильность'),
+    ('🐛 Bug Fixes', '🐛 Исправления ошибок'),
+    ('🔒 Security', '🔒 Безопасность'),
+    ('🔄 Compatibility', '🔄 Совместимость'),
+    ('📥 Downloads', '📥 Загрузки'),
+    ('📝 Important Notes', '📝 Важная информация'),
 ]
 
 
@@ -87,29 +43,27 @@ def render_notes(groups, categories=CATEGORIES):
                 lines.extend(["", "### " + headings[lang], ""])
                 lines.extend("- " + item for item in pair[lang])
         blocks.append("\n".join(lines))
-    return "\n\n".join(blocks) + "\n"
+    return "\n\n---\n\n".join(blocks) + "\n"
 
 
 def check_notes(notes, version, tag):
     if (not SEMVER.fullmatch(version) or notes.name != version + ".md" or tag != "v" + version):
         raise ValueError("release filename, version or tag mismatch")
-    if tuple(map(int, version.split("."))) < (3, 1, 0):
-        body = notes.read_text(encoding="utf-8")
-        if "## English" not in body or "## Русский" not in body:
-            raise ValueError("release notes must include English and Russian sections")
-        return
-    body = notes.read_text(encoding="utf-8")
-    if tuple(map(int, version.split("."))) < (3, 2, 2):
-        body = body.replace("### 🐛 Исправления\n", "### 🐛 Исправления ошибок\n")
-    categories = SECTIONS if tuple(map(int, version.split("."))) >= (3, 2, 4) else CATEGORIES
-    if version == "3.2.5":
-        categories = ASSIGNMENT_SECTIONS
-    elif version == "3.2.6":
-        categories = SEARCH_SECTIONS
-    elif version == "3.3.0":
-        categories = LOW_LOAD_SECTIONS
-    elif version == "3.4.0":
-        categories = DYNAMIC_SECTIONS
+    title, separator, body = notes.read_text(encoding="utf-8").partition("\n\n")
+    brand = "TenKeyClicker" if version == "3.0.1" else "HecLoop"
+    prefix = f"# {brand} {version} — "
+    label = title.removeprefix(prefix)
+    if (not separator or not title.startswith(prefix) or len(label) > 80
+            or not re.fullmatch(r"[A-Z][a-zA-Z0-9-]*(?: (?:&|and|for|of|in|to|[A-Z][a-zA-Z0-9-]*))*", label)
+            or not label.split()[-1][0].isupper() or brand in label.split()
+            or re.search(r"\bv?\d+\.\d+\.\d+\b", label)):
+        raise ValueError("invalid descriptive title")
+    categories = CATEGORIES
+    seen = set()
+    if body.count("\n\n---\n\n") != 1:
+        raise ValueError("expected one language separator")
+    original = body
+    body = body.replace("\n\n---\n\n", "\n\n")
     groups = [([], []) for _ in categories]
     lang = section = -1
     for line in body.splitlines():
@@ -130,28 +84,42 @@ def check_notes(notes, version, tag):
             if (not re.search(("[a-zA-Z]{2,}", "[А-Яа-яёЁ]{2,}")[lang], text)
                     or (not lang and re.search("[А-Яа-яёЁ]", text))):
                 raise ValueError("missing localized list item")
+            key = " ".join(text.casefold().split())
+            if (key in seen or not text.endswith(".") or text.startswith(("- ", "#", "* "))
+                    or re.search(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\ufe0f]", text)
+                    or text.count("`") % 2 or text.count("**") % 2
+                    or text.count("[") != text.count("]") or text.count("(") != text.count(")")
+                    or re.search(r"\]\((?!https://)[^)]*\)", text)):
+                raise ValueError("duplicate, malformed or unpunctuated bullet")
+            seen.add(key)
             groups[section][lang].append(text)
         else:
             raise ValueError("expected release heading or list item")
     if lang != 1 or section < 0 or not groups[section][lang]:
         raise ValueError("missing language or empty section")
-    if version in ("3.2.5", "3.2.6", "3.3.0") and any(not en or not ru for en, ru in groups):
-        raise ValueError("missing required release section")
-    if render_notes(groups, categories).strip() != body.strip():
-        raise ValueError("missing translation, empty section or incorrect Markdown spacing")
+    if render_notes(groups) != original:
+        raise ValueError("incorrect Markdown, empty section or missing translation")
+    return title[2:], original
+
+
+def verify_published(release, notes):
+    expected = check_notes(notes, notes.stem, release["tag_name"])
+    actual = release["name"], release["body"].replace("\r\n", "\n").rstrip("\n") + "\n"
+    if expected != actual or release["html_url"] != "https://github.com/hector-geek/HecLoop/releases/tag/v" + notes.stem:
+        raise ValueError("release title, body or URL mismatch")
 
 
 def main() -> None:
     sys.path.insert(0, str(ROOT / "tools"))
     import author_preflight
-    import public_preflight
+    import handbook
     if (ROOT / ".git").exists():
         author_preflight.main()
     elif os.environ.get("CI"):
         fail("full Git history is mandatory in CI")
     else:
         print("No Git metadata in source export. Publication is disabled.")
-    public_preflight.validate()
+    handbook.check()
 
     cargo = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
     version = cargo["package"]["version"]
@@ -191,6 +159,9 @@ def main() -> None:
         fail(f"missing bilingual release notes: {notes.relative_to(ROOT)}")
     tag = os.environ.get("GITHUB_REF_NAME") if os.environ.get("GITHUB_REF_TYPE") == "tag" else "v" + version
     check_notes(notes, version, tag)
+    for other in notes.parent.glob("*.md"):
+        if other != notes:
+            check_notes(other, other.stem, "v" + other.stem)
     import update_sign
     key = update_sign.key_bytes()
     if hashlib.sha256(key).hexdigest() != "f6fee5e1367a9936e9ebc8ada973f7049eff5d8c0314830f8084d7f7f919b0a6":
@@ -206,6 +177,9 @@ def main() -> None:
     if f"### {version}" not in changelog or "## English" not in changelog or "## Русский" not in changelog:
         fail("CHANGELOG.md must have bilingual entries for the current version")
 
+    for document in (english, russian):
+        if f"docs/releases/{version}.md" not in document:
+            fail("README must link to the current notes")
     for section in ["English", "Русский"]:
         if f"### {version}" not in changelog.split("## " + section + "\n", 1)[1].split("\n## ", 1)[0]:
             fail("missing localized changelog")
