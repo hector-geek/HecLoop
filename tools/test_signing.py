@@ -129,7 +129,7 @@ class Signing(unittest.TestCase):
                    GITHUB_REF="refs/heads/hecloop", APPROVED_COMMIT=commit, GITHUB_SHA=commit,
                    GITHUB_REPOSITORY_ID="1502955877", GITHUB_REPOSITORY="hector-geek/HecLoop",
                    GITHUB_ACTOR_ID="370945328", GITHUB_ACTOR="hector-geek", GITHUB_RUN_ID="1",
-                   REVIEWS=json.dumps([review]), BRANCH=commit, TAG=commit, LAST="v3.0.1")
+                   REVIEWS=json.dumps([review]), BRANCH=commit, TAG=commit, LAST="v3.0.1", RESUME_ID="", FIXTURE="", GITHUB_JOB="publish")
         responses = r"""
         api_fixture() {
           case "$*" in
@@ -137,7 +137,7 @@ class Signing(unittest.TestCase):
             */git/ref/heads/*) jq -nc --arg s "$BRANCH" '{type:"commit",sha:$s}' ;;
             */git/ref/tags/*) echo '{"type":"tag","sha":"mock"}' ;;
             */git/tags/mock*) jq -nc --arg s "$TAG" '{type:"commit",sha:$s}' ;;
-            */releases\?per_page=100*) jq -nc --arg t "$LAST" '[[{tag_name:$t,draft:false,prerelease:false}]]' ;;
+            */releases\?per_page=100*) if [[ -n "$FIXTURE" ]]; then echo "$FIXTURE"; return; fi; jq -nc --arg t "$LAST" '[[{tag_name:$t,draft:false,prerelease:false}]]' ;;
             *) return 1 ;;
           esac
         }
@@ -153,6 +153,19 @@ class Signing(unittest.TestCase):
                                         env={**env, **changes}, timeout=10)
                 self.assertEqual(result.returncode == 0, not changes)
 
+        result = subprocess.run(["bash", "-c", script], cwd=self.root, capture_output=True,
+                                env=dict(env, RESUME_ID="42", GITHUB_JOB="sign"), timeout=10)
+        self.assertEqual(result.returncode, 0)
+        draft = dict(id=42, tag_name="v3.1.0", author={"login":"github-actions[bot]"},
+                     target_commitish=commit, draft=True, prerelease=False)
+        for rid, matches, ok in [("42", [], False), ("42", [draft], True), ("", [draft], False), ("43", [draft], False),
+                                 ("42", [draft, draft], False), ("42", [dict(draft, draft=False)], False),
+                                 ("42", [dict(draft, author={"login":"other"})], False),
+                                 ("42", [dict(draft, target_commitish="b"*40)], False)]:
+            result = subprocess.run(["bash", "-c", script], cwd=self.root, capture_output=True,
+                                    env=dict(env, RESUME_ID=rid, FIXTURE=json.dumps([matches])), timeout=10)
+            self.assertEqual(result.returncode == 0, ok)
+
     def test_draft_and_published_assets(self):
         signature = self.sign()
         self.step(VERIFY, True, SIGNATURE_B64=signature)
@@ -164,7 +177,8 @@ class Signing(unittest.TestCase):
           case "$*" in
             "api -H "*"/contents/docs/releases/"*) cat source.md ;;
             "release create "*)
-              [[ "$*" == *" --verify-tag --draft --title $TITLE --notes-file "* ]]
+              [[ "$*" == *" --verify-tag --target $APPROVED_COMMIT --draft --title $TITLE --notes-file "* ]]
+              test -z "$RESUME_ID"
               cmp "$RUNNER_TEMP/body.md" expected.md
               echo "$URL" ;;
             "api --paginate "*) cat pages.json ;;
@@ -185,7 +199,7 @@ class Signing(unittest.TestCase):
         sha = "a" * 40
         project = "hector-geek/HecLoop"
         url = "https://github.com/" + project + "/releases/tag/"
-        draft = dict(id=42, tag_name="v" + self.version, name=title[2:], body=body,
+        draft = dict(id=42, author={"login":"github-actions[bot]"}, target_commitish=sha, tag_name="v" + self.version, name=title[2:], body=body,
                      draft=True, prerelease=False, html_url=url + "untagged-example",
                      assets=[dict(name=p.name, size=p.stat().st_size, state="uploaded",
                                   digest="sha256:" + hashlib.sha256(p.read_bytes()).hexdigest())
@@ -193,7 +207,7 @@ class Signing(unittest.TestCase):
         public = dict(draft, draft=False, immutable=True, html_url=url + draft["tag_name"])
         env = dict(self.env, GITHUB_REPOSITORY=project, RUNNER_TEMP=str(self.root),
                    APPROVED_COMMIT=sha, HEAD_SHA=sha, TAG_SHA=sha, URL=draft["html_url"],
-                   NOTES_SHA=hashlib.sha256(source).hexdigest(), TITLE=title[2:])
+                   NOTES_SHA=hashlib.sha256(source).hexdigest(), TITLE=title[2:], RESUME_ID="")
 
         def run(*, success=False, published=False, before=draft, after=public, listing=None, **extra):
             marker = self.root / "patches"
@@ -209,6 +223,11 @@ class Signing(unittest.TestCase):
                              ["publish"] if published else [])
 
         run(success=True, published=True)
+        run(success=True, published=True, RESUME_ID="42")
+        run(RESUME_ID="42", before=dict(draft, author={"login":"other"}))
+        run(RESUME_ID="42", before=dict(draft, target_commitish="b"*40))
+        run(RESUME_ID="42", before=dict(draft, assets=draft["assets"][:-1]))
+        run(RESUME_ID="43")
         run(TAG_SHA="b" * 40)
         run(HEAD_SHA="b" * 40)
         run(listing=[])

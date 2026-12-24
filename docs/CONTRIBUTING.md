@@ -9,7 +9,6 @@ HecLoop uses `hecloop` as its only long-lived repository branch. Prepare changes
 1. Keep source code, comments, and commit messages in English. Do not put private user requests, personal details, local paths, or credentials in a commit message.
 2. If documentation changes, update both English and Russian versions in the same pull request. If an interface string changes, update both application localizations.
 3. Do not add executables, profile exports, registry files, credentials, local logs, or backup archives to the source tree. `tools/public-files.txt` is the reviewed public file list; update it only when the new files are appropriate for public distribution.
-
 4. Screenshots are optional. Both galleries must link only to images present in the repository. If you add or update one, use a genuine, unedited capture and remove README links when an image is removed. PNG privacy metadata is checked automatically.
 
 ## External contributors
@@ -24,6 +23,8 @@ cargo test --locked --test regression
 ```
 
 Push to your fork and open a PR against hecloop. The official attribution check may block a PR. Arrange an identity and privacy review with the maintainer before integration.
+
+Optionally run `python tools/handbook.py check --external` to check public GitHub links over HTTPS. Retry temporary network failures later. The default check works offline.
 
 ## Repository owner
 

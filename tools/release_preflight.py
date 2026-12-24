@@ -46,6 +46,19 @@ def render_notes(groups, categories=CATEGORIES):
     return "\n\n---\n\n".join(blocks) + "\n"
 
 
+def typography(line, russian):
+    prose = re.sub(r"`[^`]*`|https?://\S+|<[^>]*>|\]\([^)]*\)", "", line)
+    # Restrict number checks to measurements. Do not reinterpret versions or identifiers.
+    for number, space, unit in re.findall(r"(?<![\w.])(\d+(?:[., ]\d+)*)( *)(ms|мс|Hz|Гц|s|с)\b", prose):
+        grouping, decimal = (" ", ",") if russian else (",", ".")
+        integer, _, fraction = number.partition(decimal)
+        if (not space or (fraction and (not fraction.isdigit() or (unit in ("ms", "мс") and integer != "0" and fraction == "000"))) or not re.fullmatch(
+                rf"\d{{1,3}}(?:{grouping}\d{{3}})*", integer)):
+            raise ValueError("invalid measurement")
+    if re.search(r"\d\s*-\s*\d[\d ,]*\s*(?:ms|мс|rows|строк)\b", prose):
+        raise ValueError("use an en dash for a range")
+
+
 def check_notes(notes, version, tag):
     if (not SEMVER.fullmatch(version) or notes.name != version + ".md" or tag != "v" + version):
         raise ValueError("release filename, version or tag mismatch")
@@ -84,6 +97,9 @@ def check_notes(notes, version, tag):
             if (not re.search(("[a-zA-Z]{2,}", "[А-Яа-яёЁ]{2,}")[lang], text)
                     or (not lang and re.search("[А-Яа-яёЁ]", text))):
                 raise ValueError("missing localized list item")
+            typography(text, bool(lang))
+            if "  " in re.sub(r"`[^`]*`", "code", text):
+                raise ValueError("extra space in release text")
             key = " ".join(text.casefold().split())
             if (key in seen or not text.endswith(".") or text.startswith(("- ", "#", "* "))
                     or re.search(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\ufe0f]", text)

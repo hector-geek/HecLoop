@@ -97,6 +97,7 @@ tests/regression.rs
 tools/author_preflight.py
 tools/build_windows.ps1
 tools/cross_build.py
+tools/external_links.py
 tools/handbook.py
 tools/msvc_typeinfo.cc
 tools/package_windows.py

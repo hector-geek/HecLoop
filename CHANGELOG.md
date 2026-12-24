@@ -13,14 +13,14 @@
 
 Intermediate version. Included in [3.4.0](docs/releases/3.4.0.md).
 
-- Low Load Mode now varies repeats by up to ±15%, keeps 500 ms per key and leaves 30 ms between different inputs. Expired repeats are skipped.
+- Low load mode now varies repeats by up to ±15%, keeps 500 ms per key and leaves 30 ms between different inputs. Expired repeats are skipped.
 - Corrected the handling of delayed and failed sends. Updated Help and tooltips. See the [release notes](docs/releases/3.3.1.md).
 
 ### 3.3.0
 
 Intermediate version. Included in [3.4.0](docs/releases/3.4.0.md).
 
-- Low Load Mode spreads repeats across rows and temporarily applies a 500 ms minimum per key. Each profile stores its own choice and original intervals.
+- Low load mode spreads repeats across rows and temporarily applies a 500 ms minimum per key. Each profile stores its own choice and original intervals.
 - Interval edits are validated before use. Coincident repeats of the same key are merged and late wakes no longer trigger an immediate catch-up press.
 - Updated the settings and tray menus, Help and category dividers. See the [release notes](docs/releases/3.3.0.md).
 

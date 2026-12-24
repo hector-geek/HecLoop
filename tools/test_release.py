@@ -33,12 +33,52 @@ class Notes(unittest.TestCase):
     def test_historical_coverage(self):
         for version, terms in [("3.2.5", ("97", "37", "Pause", "Scroll Lock", "200")),
                                ("3.2.6", ("97", "37", "PID", "WheelUp")),
-                               ("3.3.0", ("500", "600000", "3.2.6", ".tkc")),
+                               ("3.3.0", ("500", "600", "3.2.6", ".tkc")),
                                ("3.4.0", ("500", "30", "15%", "PoE"))]:
             path = Path(__file__).resolve().parents[1] / "docs/releases" / (version + ".md")
             for block in path.read_text(encoding="utf8").split("## Русский"):
                 for term in terms:
                     self.assertIn(term, block)
+
+    def test_measurements(self):
+        for value in ("500-600,000 ms", "600000 ms", "600 000 ms", "500ms", "0,5 s", "a  gap"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.validate(self.body.replace("Open Help", value + " in Help"))
+        self.validate(self.body.replace("Open Help", "Use 500–600,000 ms or 0.5 s and `600000ms`")
+                      .replace("Откройте справку", "Задайте 500–600 000 мс или 0,5 с"))
+        for bad in ("0.5 с", "500мс", "600,000 мс"):
+            with self.assertRaises(ValueError):
+                self.validate(self.body.replace("Откройте справку", "Задайте " + bad))
+        notes = Path(__file__).resolve().parents[1] / "docs/releases"
+        for v in ("3.3.0", "3.4.0"):
+            body = (notes / (v + ".md")).read_text(encoding="utf8")
+            for unit in ("600,000 ms", "600 000 мс"):
+                self.assertIn("500–" + unit, body)
+                self.assertIn("1–" + unit, body)
+
+    @patch("external_links.socket.getaddrinfo", return_value=[(0,0,0,0,("8.8.8.8",443))])
+    @patch("external_links.request")
+    def test_network_checks(self, request, dns):
+        from external_links import check, probe
+        url = "https://github.com/hector-geek/HecLoop/releases/latest"
+        request.side_effect = [(405, {}, b""), (206, {}, b"")]
+        self.assertEqual(check([url, url]), {url: "OK"})
+        self.assertEqual(request.call_count, 2)
+        request.side_effect = None
+        for code, status in [(403,"HTTP 403"),(429,"HTTP 429"),(503,"HTTP 503"),(404,"broken")]:
+            request.return_value = code, {}, b""
+            self.assertEqual(probe(url), status)
+        request.return_value = 403, {"X-RateLimit-Remaining":"0"}, b""
+        self.assertEqual(probe(url), "API limit")
+        request.side_effect = TimeoutError()
+        self.assertEqual(probe(url), "network error")
+        request.side_effect = None
+        asset = url + "/download/HecLoop.exe"
+        for dest, status in [(asset, "redirect loop"), ("https://localhost/", "disallowed destination")]:
+            request.return_value = 302, {"Location":dest}, b""
+            self.assertEqual(probe(asset), status)
+        dns.return_value = [(0,0,0,0,("127.0.0.1",443))]
+        self.assertEqual(probe(url), "disallowed destination")
 
     def test_format(self):
         for before, after in [("3.1.0", "03.1.0"), ("3.1.0", "v3.1.0"), (" — ", " - "),

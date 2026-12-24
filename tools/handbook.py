@@ -46,11 +46,13 @@ def local_links(path: Path):
     text = path.read_text(encoding="utf-8")
     md = re.findall(r"\]\(([^)\n]+)\)", text)
     html = re.findall(r"(?:src|href)=\"([^\"]+)\"", text)
+    local = 0
     for raw in md + html:
         link = raw.strip().split()[0].strip("<>")
         url = urlsplit(link)
         if url.scheme or url.netloc:
             continue
+        local += 1
         dest = (path.parent / unquote(url.path)).resolve()
         if not url.path:
             dest = path
@@ -64,17 +66,35 @@ def local_links(path: Path):
             if unquote(url.fragment).lower() not in anchors:
                 fail(f"broken anchor in {path.relative_to(ROOT)}")
 
+    return local
+
+
+def documents():
+    return [*ROOT.glob("README*.md"), *ROOT.glob("SECURITY*.md"),
+            ROOT / "CHANGELOG.md", *(ROOT / "docs").rglob("*.md")]
+
 
 def check() -> None:
     sys.path.insert(0, str(ROOT / "tools"))
     import public_preflight
     public_preflight.validate()
 
-    for path in [ROOT / "README.md", ROOT / "README.ru.md", *[ROOT / f for _, _, a, b in DOCS for f in (a, b)],
-                 ROOT / "SECURITY.md", ROOT / "SECURITY.ru.md",
-                 ROOT / "CHANGELOG.md", ROOT / "docs/INDEX.md", ROOT / "docs/INDEX.ru.md",
-                 *NOTES.parent.glob("*.md")]:
-        local_links(path)
+    count = sum(local_links(path) for path in documents())
+    print(f"Checked {count} internal links.")
+    from release_preflight import typography
+    for path in documents():
+        ru = path.name.endswith(".ru.md")
+        fence = False
+        for n, line in enumerate(path.read_text(encoding="utf8").splitlines(), 1):
+            if line.startswith(("```", "~~~")):
+                fence = not fence
+            elif not fence:
+                if line in ("## English", "## Русский"):
+                    ru = line == "## Русский"
+                try:
+                    typography(line, ru)
+                except ValueError as error:
+                    fail(f"{path.name}:{n} {error}")
 
     english = (ROOT / "README.md").read_text(encoding="utf-8")
     russian = (ROOT / "README.ru.md").read_text(encoding="utf-8")
@@ -96,11 +116,14 @@ def check() -> None:
 
 
 def main() -> None:
-    if len(sys.argv) > 1 and sys.argv[1] == "build":
+    if sys.argv[1:] == ["build"]:
         build()
-    elif len(sys.argv) > 1 and sys.argv[1] not in ("check",):
-        raise SystemExit("usage: python tools/handbook.py [build|check]")
+    elif sys.argv[1:] not in ([], ["check"], ["check", "--external"]):
+        raise SystemExit("usage: python tools/handbook.py [build|check [--external]]")
     check()
+    if "--external" in sys.argv:
+        import external_links
+        external_links.check(p.read_text(encoding="utf8") for p in documents())
 
 
 if __name__ == "__main__":
