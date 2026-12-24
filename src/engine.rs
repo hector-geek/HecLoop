@@ -1,6 +1,7 @@
 use crate::{
-    profiles::{LOW_LOAD_MIN_MS, Row},
-    scheduler::Clock,
+    keys::KEYS,
+    profiles::{MIN_KEY_INTERVAL_MS, Row},
+    scheduler::{Clock, GLOBAL_MIN_GAP_MS, TimingRng, ticks},
 };
 pub trait Sink {
     fn eligible(&mut self, mouse: bool) -> bool;
@@ -8,6 +9,12 @@ pub trait Sink {
     // None indicates loss of eligibility before the system call.
     fn attempt(&mut self, key: usize, kind: Kind) -> Option<u32> {
         Some(self.send(key, kind))
+    }
+    fn attempt_before(&mut self, key: usize, kind: Kind, expiry: i64) -> Option<u32> {
+        if self.now() >= expiry {
+            return None;
+        }
+        self.attempt(key, kind)
     }
     fn now(&self) -> i64;
 }
@@ -18,14 +25,34 @@ pub enum Kind {
     Pair,
     Wheel,
 }
+// Per-key history outlives a session. Only accepted ordinary downs update it.
+// IDs in the action catalog have distinct physical sources (including wheel directions).
+struct History {
+    at: [i64; KEYS.len()],
+    last: i64,
+}
+impl Default for History {
+    fn default() -> Self {
+        Self {
+            at: [i64::MIN; KEYS.len()],
+            last: i64::MIN,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Engine {
     rows: [Row; 10],
     clocks: [Clock; 10],
     held: [bool; 10],
     paused: [bool; 10],
-    spacing: i64,
-    repeat_after: i64,
+    low: bool,
+    rng: TimingRng,
+    history: History,
+    // The clock keeps the original deadline. A retry never changes its age.
+    retry_at: [i64; 10],
+    selected_ms: [u32; 10],
+    phase: [i64; 10],
     cursor: usize,
     pending: Option<usize>,
     failures: u8,
@@ -42,21 +69,30 @@ impl Engine {
         }
         self.failures = 0;
         self.release_failures = 0;
-        self.cursor = 0;
-        self.repeat_after = t;
-        let repeats = rows.iter().filter(|r| r.on && !r.hold).count() as i64;
-        self.spacing = if low_load && repeats != 0 {
-            let slots = repeats * 1000;
-            (hz * i64::from(LOW_LOAD_MIN_MS) + slots - 1) / slots
-        } else {
-            0
-        };
-        self.rows = rows.map(|r| Row {
-            ms: r.effective_ms(low_load),
-            ..r
-        });
+        self.low = low_load;
+        self.retry_at.fill(i64::MIN);
+        self.selected_ms.fill(0);
+        self.rows = rows;
         self.paused.fill(false);
-        self.clocks = self.rows.map(|r| Clock::new(t, hz, r.ms));
+        self.clocks = rows.map(|r| Clock::new(t, hz, r.effective_ms(low_load)));
+        if low_load {
+            let repeats = || rows.iter().filter(|r| r.on && !r.hold);
+            // Spread one cycle of the shortest base evenly, skipping holds.
+            if let Some(ms) = repeats().map(|r| r.effective_ms(true)).min() {
+                let count = repeats().count() as i64;
+                let cycle = ticks(hz, ms);
+                let mut rank = 0;
+                for (i, row) in rows.iter().enumerate() {
+                    if row.on && !row.hold {
+                        self.phase[i] = (rank * cycle + count - 1) / count;
+                        self.clocks[i].due = t.saturating_add(self.phase[i]);
+                        rank += 1;
+                    }
+                }
+            }
+        } else {
+            self.cursor = 0;
+        }
         self.enabled = true;
     }
     pub fn blocked(&self) -> bool {
@@ -98,6 +134,51 @@ impl Engine {
         };
         ok
     }
+    fn ready(&self, i: usize, hz: i64) -> i64 {
+        self.clocks[i]
+            .due
+            .max(self.retry_at[i])
+            .max(
+                self.history
+                    .last
+                    .saturating_add(ticks(hz, GLOBAL_MIN_GAP_MS)),
+            )
+            .max(self.history.at[self.rows[i].key].saturating_add(ticks(hz, MIN_KEY_INTERVAL_MS)))
+    }
+
+    fn expired(&self, i: usize, hz: i64) -> i64 {
+        self.clocks[i]
+            .due
+            .saturating_add(ticks(hz, self.rows[i].effective_ms(true)))
+    }
+    fn send_repeat(&mut self, s: &mut impl Sink, i: usize, hz: i64) -> (Option<u32>, i64) {
+        let r = self.rows[i];
+        let kind = if crate::keys::is_wheel(r.key) {
+            Kind::Wheel
+        } else {
+            Kind::Pair
+        };
+        let result = if self.low {
+            s.attempt_before(r.key, kind, self.expired(i, hz))
+        } else {
+            s.attempt(r.key, kind)
+        };
+        // SendInput reports acceptance of the pair, not a separate timestamp for
+        // the down. Using its return time is conservative even on a slow call.
+        let now = s.now();
+        if let Some(n) = result {
+            self.note(n == if kind == Kind::Wheel { 1 } else { 2 });
+            if n > 0 {
+                self.history.at[r.key] = now;
+                self.history.last = now;
+            }
+            if n == 1 && kind == Kind::Pair && s.send(r.key, Kind::Up) != 1 {
+                self.pending = Some(r.key);
+                self.release_failures = 1;
+            }
+        }
+        (result, now)
+    }
     pub fn tick(&mut self, s: &mut impl Sink, hz: i64) -> (bool, Option<i64>) {
         let retry_ticks = if self.release_error() || self.blocked() {
             hz / 5
@@ -107,7 +188,7 @@ impl Engine {
         let retry = || retry_ticks;
         if !self.enabled || self.pending.is_some() || self.release_failures != 0 {
             if !self.release(s) {
-                return (false, Some(s.now() + retry()));
+                return (false, Some(s.now().saturating_add(retry())));
             }
             if !self.enabled {
                 return (false, None);
@@ -116,7 +197,7 @@ impl Engine {
         if !s.eligible(false) {
             self.pause();
             let ok = self.release(s);
-            return (false, (!ok).then(|| s.now() + retry()));
+            return (false, (!ok).then(|| s.now().saturating_add(retry())));
         }
         let mut next = i64::MAX;
         let mut active = false;
@@ -124,6 +205,10 @@ impl Engine {
         let mut delivered = 0u128;
         let mut now = s.now();
         let mut next_repeat = i64::MAX;
+        let mut ready_rows = 0u16;
+        let mut chosen = None;
+        let mut oldest = i64::MAX;
+        let mut candidates = 0_u128;
         let first = self.cursor;
         for offset in 0..10 {
             let i = (first + offset) % 10;
@@ -132,8 +217,8 @@ impl Engine {
                 continue;
             }
             let mouse = crate::keys::is_mouse(r.key);
-            let due = self.clocks[i].due.max(self.repeat_after);
-            if !r.hold && due > now && !mouse {
+            let due = self.clocks[i].due;
+            if !self.low && !r.hold && due > now && !mouse {
                 next_repeat = next_repeat.min(due);
                 active = true;
                 continue;
@@ -143,7 +228,7 @@ impl Engine {
                 if !s.eligible(false) {
                     self.pause();
                     let ok = self.release(s);
-                    return (false, (!ok).then(|| s.now() + retry()));
+                    return (false, (!ok).then(|| s.now().saturating_add(retry())));
                 }
                 if self.held[i] {
                     sent = true;
@@ -151,11 +236,11 @@ impl Engine {
                         self.held[i] = false
                     } else {
                         self.release_failures = 1;
-                        return (false, Some(now + retry()));
+                        return (false, Some(now.saturating_add(retry())));
                     }
                 }
                 now = s.now();
-                next = next.min(now + hz / 60);
+                next = next.min(now.saturating_add(hz / 60));
                 continue;
             }
             active = true;
@@ -169,63 +254,109 @@ impl Engine {
                         self.note(self.held[i]);
                     }
                     if !self.held[i] {
-                        next = next.min(now + retry());
+                        next = next.min(now.saturating_add(retry()));
                     }
                 }
                 // Keep a single deadline. A keyboard hold alone must not wait
                 // forever if the foreground event was lost.
-                next = next.min(now + if mouse { hz / 60 } else { hz / 5 });
+                next = next.min(now.saturating_add(if mouse { hz / 60 } else { hz / 5 }));
+            } else if self.low {
+                // On resume replace old work, without shortening an unelapsed draw.
+                if self.paused[i] {
+                    self.paused[i] = false;
+                    self.clocks[i].due = due.max(now.saturating_add(self.phase[i]));
+                    self.retry_at[i] = i64::MIN;
+                } else if now >= self.expired(i, hz) {
+                    // Discard the stale occurrence. Never catch up from a backlog.
+                    // Duplicates restart in the same slot so their row number
+                    // cannot become a permanent advantage after each expiry.
+                    let slot = self
+                        .rows
+                        .iter()
+                        .position(|other| other.on && !other.hold && other.key == r.key)
+                        .unwrap_or(i);
+                    self.clocks[i].due =
+                        now.saturating_add(self.phase[slot].max(ticks(hz, GLOBAL_MIN_GAP_MS)));
+                    self.retry_at[i] = i64::MIN;
+                    self.selected_ms[i] = 0;
+                }
+                ready_rows |= 1 << i;
+                // Nominate at most one row per physical input in circular order.
+                // Otherwise an expired duplicate can always lose to the first row.
+                let bit = 1u128 << r.key;
+                if candidates & bit == 0 && self.ready(i, hz) <= now {
+                    candidates |= bit;
+                    if self.clocks[i].due < oldest {
+                        oldest = self.clocks[i].due;
+                        chosen = Some(i);
+                    }
+                }
             } else {
                 if now >= due {
-                    // Merge simultaneous rows, not their clocks. The catalog
-                    // uses distinct action IDs for the two wheel directions.
                     let bit = 1u128 << r.key;
-                    if delivered & bit != 0 {
-                        self.clocks[i].advance(now);
-                        next_repeat = next_repeat.min(self.clocks[i].due);
-                        continue;
-                    }
-                    let kind = if crate::keys::is_wheel(r.key) {
-                        Kind::Wheel
-                    } else {
-                        Kind::Pair
-                    };
-                    sent = true;
-                    // A missed deadline on focus loss can fall just before the next
-                    // phase boundary. Send once and start a fresh period on return.
-                    let n = s.attempt(r.key, kind);
-                    now = s.now();
-                    if let Some(count) = n {
-                        delivered |= bit;
-                        self.note(count == if kind == Kind::Pair { 2 } else { 1 });
-                    }
-                    if self.paused[i] {
-                        self.clocks[i] = Clock::new(now, hz, r.ms);
-                        self.paused[i] = false;
-                    }
-                    self.clocks[i].advance(now);
-                    if self.spacing > 0 && n.is_some() {
-                        self.cursor = (i + 1) % 10;
-                        self.repeat_after = now + self.spacing;
-                        // Two rows can share a physical key. Move every matching
-                        // deadline past the same cooldown, even after a pause.
-                        let ready = now + (hz * i64::from(LOW_LOAD_MIN_MS) + 999) / 1000;
-                        for (row, clock) in self.rows.iter().zip(&mut self.clocks) {
-                            if row.on && !row.hold && row.key == r.key {
-                                clock.due = clock.due.max(ready);
-                            }
+                    if delivered & bit == 0 {
+                        sent = true;
+                        let (n, at) = self.send_repeat(s, i, hz);
+                        now = at;
+                        if n.is_some() {
+                            delivered |= bit;
+                        }
+                        if self.paused[i] {
+                            self.clocks[i] = Clock::new(now, hz, r.ms);
+                            self.paused[i] = false;
+                        }
+                        if self.pending.is_some() {
+                            return (false, Some(now.saturating_add(retry())));
                         }
                     }
-                    if n == Some(1) && kind == Kind::Pair && s.send(r.key, Kind::Up) != 1 {
-                        self.pending = Some(r.key);
-                        self.release_failures = 1;
-                        return (false, Some(s.now() + retry()));
-                    }
+                    self.clocks[i].advance(now);
                 }
                 next_repeat = next_repeat.min(self.clocks[i].due);
             }
         }
-        next = next.min(next_repeat.max(self.repeat_after));
+        if let Some(i) = chosen {
+            let r = self.rows[i];
+            if !s.eligible(false) {
+                self.pause();
+                return (
+                    false,
+                    (!self.release(s)).then(|| s.now().saturating_add(retry())),
+                );
+            }
+            if s.eligible(crate::keys::is_mouse(r.key))
+                && self.ready(i, hz) <= s.now()
+                && !self
+                    .held
+                    .iter()
+                    .enumerate()
+                    .any(|(j, held)| *held && self.rows[j].key == r.key)
+            {
+                let (n, at) = self.send_repeat(s, i, hz);
+                if matches!(n, Some(1..)) {
+                    let ms = self.rng.draw(r.ms);
+                    self.selected_ms[i] = ms;
+                    self.clocks[i].due = at.saturating_add(ticks(hz, ms));
+                    self.retry_at[i] = i64::MIN;
+                    self.cursor = (i + 1) % 10;
+                    if self.pending.is_some() {
+                        return (false, Some(at.saturating_add(retry())));
+                    }
+                } else {
+                    self.retry_at[i] = at.saturating_add(retry());
+                }
+            } else {
+                self.retry_at[i] = s.now().saturating_add(retry());
+            }
+        }
+        while ready_rows != 0 {
+            let i = ready_rows.trailing_zeros() as usize;
+            ready_rows &= ready_rows - 1;
+            next_repeat = next_repeat.min(self.ready(i, hz));
+        }
+        next = next.min(next_repeat);
         (active, (next != i64::MAX).then_some(next))
     }
 }
+
+#[cfg(test)]
+mod tests;

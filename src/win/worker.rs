@@ -214,7 +214,11 @@ impl Worker {
                                 handles[count] = t.0;
                                 count += 1;
                             } else {
-                                timeout = ((remaining.max(0) * 1000 + hz - 1) / hz).clamp(1, 600000)
+                                // Include the upper end of randomized waits. INFINITE is reserved.
+                                timeout = ((i128::from(remaining.max(0)) * 1000 + i128::from(hz)
+                                    - 1)
+                                    / i128::from(hz))
+                                .clamp(1, i128::from(INFINITE - 1))
                                     as u32;
                             }
                         } else if let Some(t) = &timer {

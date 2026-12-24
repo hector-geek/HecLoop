@@ -50,8 +50,12 @@ impl Sink for processes::Target {
         self.accepts(mouse)
     }
     fn attempt(&mut self, key: usize, kind: Kind) -> Option<u32> {
+        self.attempt_before(key, kind, i64::MAX)
+    }
+    fn attempt_before(&mut self, key: usize, kind: Kind, expiry: i64) -> Option<u32> {
         if occupied(key, kind, |vk| unsafe { GetAsyncKeyState(vk) < 0 })
             || !self.accepts(is_mouse(key))
+            || (expiry != i64::MAX && counter() >= expiry)
             || self.session.as_ref().is_some_and(|(current, session)| {
                 current.load(std::sync::atomic::Ordering::Acquire) != *session
             })

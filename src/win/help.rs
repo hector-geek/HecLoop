@@ -79,7 +79,7 @@ impl Panel {
         self.height - self.growth(l)
     }
     fn visible_rows(&self, l: &Layout) -> usize {
-        if self.lift(l) > 10 { 3 } else { 4 }
+        if self.lift(l) > 2 { 3 } else { 4 }
     }
     fn items(&self) -> impl Iterator<Item = Item> {
         let main = [
@@ -705,8 +705,8 @@ impl App {
                     "Choose a window from the list or turn on",
                 ),
                 l(
-                    "автоопределение игры в настройках.",
-                    "automatic game detection in Settings.",
+                    "автовыбор. Верните фокус целевому окну.",
+                    "auto-detection. Refocus the target to send input.",
                 ),
                 "",
                 "",
@@ -731,8 +731,8 @@ impl App {
                     "Keeps the key pressed instead of repeating it.",
                 ),
                 l(
-                    "В этом режиме интервал не используется.",
-                    "The interval has no effect in this mode.",
+                    "Настройки повторов не влияют на удержание.",
+                    "Timing and Low Load Mode do not affect holds.",
                 ),
                 "",
                 "",
@@ -764,27 +764,30 @@ impl App {
                     "Work everywhere targets the foreground window.",
                 ),
                 l(
-                    "Авто — игры выбранной серии. Вручную — одно",
-                    "Auto targets a game series. Manual targets one",
+                    "Авто — серия игр, вручную — одно активное окно.",
+                    "Auto targets a game series, manual targets one window.",
                 ),
-                l(
-                    "окно. Потеря фокуса цели приостанавливает ввод.",
-                    "window. Input pauses when the target loses focus.",
-                ),
+                "",
                 "",
             ),
             (
                 language::setting(LOW_LOAD_SETTING, self.cfg.en),
                 l(
-                    "Разносит повторы во времени. Минимум — 500 мс.",
-                    "Spreads repeats out, with a 500 ms minimum.",
+                    "Включите лист в настройках или трее для профиля.",
+                    "Each profile saves the leaf setting. Toggle it in the tray.",
                 ),
                 l(
-                    "Исходные интервалы сохраняются в профиле.",
-                    "Your original intervals stay in the profile.",
+                    "Повторы ±15%, от 500 мс. Между клавишами ≥30 мс.",
+                    "Repeats ±15%, min 500 ms. Keys are ≥30 ms apart.",
                 ),
-                "",
-                "",
+                l(
+                    "Выключите, чтобы вернуть короткие интервалы.",
+                    "Turn it off to restore shorter intervals.",
+                ),
+                l(
+                    "При нагрузке возможны задержки и пропуски.",
+                    "Heavy load may delay or skip repeats.",
+                ),
             ),
             (
                 l("Системный трей", "System tray"),
@@ -813,7 +816,7 @@ impl App {
             g.label(at(x, 62, 390, 26), title, 17, t.fg, true, false);
             // The compact right column has one extra row. Both columns
             // share one scroll position when troubleshooting is expanded.
-            let right = [0, 60, 138, 198, 240];
+            let right = [0, 56, 112, 202, 241];
             for row in first..first + count + col {
                 let i = 4 * col + row;
                 let y = 94
@@ -851,7 +854,7 @@ impl App {
                         .take_while(|s| !s.is_empty())
                         .enumerate()
                     {
-                        let spacing = if col == 0 { 20 } else { 18 };
+                        let spacing = if col == 0 { 20 } else { 17 };
                         g.txt(
                             at(x + 32, y + 22 + line as i32 * spacing, 374, spacing),
                             text,

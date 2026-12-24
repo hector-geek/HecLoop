@@ -4,6 +4,11 @@
 
 ## English
 
+### 3.3.1
+
+- Low Load Mode now varies repeats by up to ±15%, keeps 500 ms per key and leaves 30 ms between different inputs. Expired repeats are skipped.
+- Corrected the handling of delayed and failed sends. Updated Help and tooltips. See the [release notes](docs/releases/3.3.1.md).
+
 ### 3.3.0
 
 - Low Load Mode spreads repeats across rows and temporarily applies a 500 ms minimum per key. Each profile stores its own choice and original intervals.
@@ -78,6 +83,11 @@
 - Rebuilt the interface with Win32, Direct2D, and DirectWrite.
 
 ## Русский
+
+### 3.3.1
+
+- В режиме низкой нагрузки интервалы повторов меняются в пределах ±15%. Действуют минимумы 500 мс для одной клавиши и 30 мс между разными. Просроченные повторы пропускаются.
+- Исправлена обработка задержек и неудачных отправок. Обновлены справка и подсказки. Подробнее в [описании версии](docs/releases/3.3.1.md).
 
 ### 3.3.0
 

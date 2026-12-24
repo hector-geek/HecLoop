@@ -269,10 +269,10 @@ impl App {
                     .interval
                     .as_ref()
                     .and_then(|(_, text)| text.parse::<u32>().ok())
-                    .is_some_and(|ms| ms < LOW_LOAD_MIN_MS)
+                    .is_some_and(|ms| ms < MIN_KEY_INTERVAL_MS)
             {
                 return self.l(
-                    "В режиме низкой нагрузки минимальный интервал — 500 мс.",
+                    "В режиме низкой нагрузки минимальный интервал составляет 500 мс.",
                     "The minimum interval in Low Load Mode is 500 ms.",
                 );
             }

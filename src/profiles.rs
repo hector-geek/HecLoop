@@ -38,12 +38,12 @@ impl Binding {
 }
 pub const SLOTS: usize = 24;
 pub const MAX_MS: u32 = 600_000;
-pub const LOW_LOAD_MIN_MS: u32 = 500;
+pub const MIN_KEY_INTERVAL_MS: u32 = 500;
 pub const SNAPSHOT_VERSION: u8 = 4;
 const LOW_LOAD_FLAG: u8 = 0x80;
 
 pub fn minimum_ms(low_load: bool) -> u32 {
-    if low_load { LOW_LOAD_MIN_MS } else { 1 }
+    if low_load { MIN_KEY_INTERVAL_MS } else { 1 }
 }
 
 pub fn parse_interval(s: &str, low_load: bool) -> Option<u32> {

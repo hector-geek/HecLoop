@@ -135,8 +135,8 @@ pub fn tip(c: Control, en: bool) -> &'static str {
             "Sends input only to a Diablo game in the foreground. Turn off to clear the selection.",
         ],
         Setting(LOW_LOAD_SETTING) => [
-            "Распределяет повторные нажатия во времени. Минимальный интервал каждой клавиши — 500 мс.",
-            "Spreads repeated key presses over time. Minimum interval per key is 500 ms.",
+            "Распределяет нажатия во времени и меняет интервалы до ±15%. Минимум на клавишу — 500 мс.",
+            "Spreads key presses over time and varies intervals by up to ±15%. Minimum per key — 500 ms.",
         ],
         Setting(4) => [
             "Удерживает окно HecLoop поверх других приложений.",

@@ -29,6 +29,6 @@ A very short windowless process can run between snapshots. Renamed clients can r
 
 ## Timing and backward compatibility
 
-- Low Load Mode limits the rate at which HecLoop sends repeats. Processing delays, other rows and Windows delivery can change the spacing observed by another application. A long configured interval stays in effect, but the actual send can be later.
+- In Low Load Mode the ±15% range describes the chosen interval. Conflicts, system load and Windows delivery can change the interval seen by the receiving application. The 500 ms and 30 ms limits apply at the sender.
 - If Windows already reports a key or button as down, HecLoop skips a new press. Windows does not identify the owner of every held input. Avoid pressing the same key manually during a hold.
-- Version 3.2.6 cannot read a snapshot with Low Load Mode enabled. To go back, turn it off in **every** profile in 3.3.0, exit normally and use exports made with the mode off.
+- Version 3.2.6 cannot read a snapshot with Low Load Mode enabled. To go back, turn it off in **every** profile in 3.3.1, exit normally and use exports made with the mode off.

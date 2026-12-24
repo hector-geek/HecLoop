@@ -16,7 +16,7 @@ fn fixture() {
         assert_eq!(marker, b"3.2.6");
         return;
     }
-    assert_eq!(marker, b"3.3.0");
+    assert_eq!(marker, b"3.3.1");
     let parent = env::var("HECLOOP_PARENT_ID").unwrap().parse().unwrap();
     match kind.as_str() {
         "exit" => std::process::exit(2),
@@ -60,7 +60,7 @@ fn windows_replace_restart_and_recover() {
     let mut old = read(&env::current_exe().unwrap()).unwrap();
     let mut new = old.clone();
     old.extend(b"3.2.6");
-    new.extend(b"3.3.0");
+    new.extend(b"3.3.1");
     new_file(&live, &[&old]).unwrap();
     let db = Sandbox::new();
     let (mut store, mut cfg) = db.read().unwrap();

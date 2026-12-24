@@ -165,9 +165,13 @@ impl App {
                 let original = p.rows[i].ms;
                 let applied = p.rows[i].effective_ms(true);
                 Some(if self.cfg.en {
-                    format!("Original interval: {original} ms. Temporarily using {applied} ms.")
+                    format!(
+                        "Base raised to {applied} ms. Turn off Low Load Mode to restore {original} ms."
+                    )
                 } else {
-                    format!("Исходный интервал — {original} мс. Временно применяется {applied} мс.")
+                    format!(
+                        "База временно увеличена до {applied} мс. Выключите режим, чтобы вернуть {original} мс."
+                    )
                 })
             } else if !error
                 && matches!(self.motion.hint, Some(Interval(_)))

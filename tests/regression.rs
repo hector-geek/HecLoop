@@ -987,8 +987,9 @@ fn low_load_spacing_handles_repeated_keys_holds_and_release_failures() {
     };
     e.start_mode(r, 1000, 0, true);
     assert_eq!(e.tick(&mut s, 1000).1, Some(200));
-    assert_eq!(s.sent, [(3, Kind::Down)]);
-    let mut last = [None; 3];
+    // Low Load now starts the first row at activation, after acquiring holds.
+    assert_eq!(s.sent, [(3, Kind::Down), (0, Kind::Pair)]);
+    let mut last = [Some(0), None, None];
     let mut prev = 0;
     for t in 1..=10000 {
         s.sent.clear();
@@ -997,7 +998,7 @@ fn low_load_spacing_handles_repeated_keys_holds_and_release_failures() {
         if let Some(&(key, kind)) = s.sent.first() {
             assert_eq!(s.sent.len(), 1);
             assert_eq!(kind, Kind::Pair);
-            assert!(t - prev >= 167);
+            assert!(t - prev >= i64::from(GLOBAL_MIN_GAP_MS));
             prev = t;
             if let Some(old) = last[key].replace(t) {
                 assert!(t - old >= 500);
@@ -1040,10 +1041,12 @@ fn million_events_through_the_engine_with_virtual_time() {
                 let mut counts = [0u32; 10];
                 let mut serviced = [0; 10];
                 let mut last = [None; 10];
-                let mut prev = 0;
+                let mut prev = -30;
                 e.start_mode(profile.rows, 1000, s.t, profile.low_load_mode_enabled);
-                let gap = (500 + n as i64 - 1) / n as i64;
-                for wake in 0..100_000 {
+                let gap = i64::from(GLOBAL_MIN_GAP_MS);
+                // Include time for skipped stale wakes without reducing the required send count.
+                let wakes = if low { 100_200 } else { 100_000 };
+                for wake in 0..wakes {
                     s.sent.clear();
                     let (_, deadline) = e.tick(&mut s, 1000);
                     let due = deadline.unwrap();
@@ -1070,7 +1073,7 @@ fn million_events_through_the_engine_with_virtual_time() {
                     s.t = due + if wake % 997 == 0 { 91_000 } else { 0 };
                 }
                 assert!(counts[..n].iter().all(|&v| v >= 40), "{counts:?}");
-                assert!(serviced[..n].iter().all(|v| 100_000 - v <= 2500));
+                assert!(serviced[..n].iter().all(|v| wakes - v <= 2500));
                 assert_eq!(original, profile.export());
                 e.enabled = false;
                 s.sent.clear();
@@ -1101,9 +1104,19 @@ fn rapid_sessions_cancel_deadlines_and_release_only_owned_holds() {
         rows[1].hold = true;
         engine.start_mode(rows, 1000, sink.t, low);
         engine.tick(&mut sink, 1000);
-        assert_eq!(sink.sent, [(held, Kind::Down)]);
+        if low {
+            assert_eq!(sink.sent, [(held, Kind::Down), (key, Kind::Pair)]);
+        } else {
+            assert_eq!(sink.sent, [(held, Kind::Down)]);
+        }
         sink.sent.clear();
-        sink.t += if low { 500 } else { 1 };
+        let next = engine.tick(&mut sink, 1000).1.unwrap();
+        if low {
+            assert_eq!(next, sink.t + 16); // held mouse watchdog
+            sink.t += 575;
+        } else {
+            sink.t = next;
+        }
         engine.tick(&mut sink, 1000);
         assert_eq!(sink.sent, [(key, Kind::Pair)]);
         sink.sent.clear();

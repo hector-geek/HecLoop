@@ -34,3 +34,5 @@ python tools/update_sign.py --verify --approved SHA256
 Для [3.2.6](releases/3.2.6.md) сохраните все семь двуязычных разделов в порядке, который проверяет скрипт выпуска. Заголовок — **HecLoop 3.2.6 — Smart Search & Interface Refinements**.
 
 В [описании 3.3.0](releases/3.3.0.md) нужны все пять пар разделов в порядке `LOW_LOAD_SECTIONS`. Заголовок выпуска — **HecLoop 3.3.0 — Low Load Mode, Engine & Interface Improvements**.
+
+Для [3.3.1](releases/3.3.1.md) используются стандартные парные разделы. Исправления приведены относительно 3.3.0. Для перехода с 3.2.6 учитывайте также [предыдущее описание](releases/3.3.0.md).
