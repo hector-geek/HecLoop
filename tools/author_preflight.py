@@ -53,6 +53,8 @@ def metadata(kind, oid, historical):
     if required or re.search(r"(?im)^\s*(?:co-authored-by:|signed-off-by:|-----BEGIN )", message):
         fail(f"missing identity, extra attribution or signature at {oid[:12]}")
     public.audit_text(message, f"{kind} {oid[:12]}")
+    if kind == "commit" and not historical and public.CYRILLIC.search(message):
+        fail(f"use English for commit messages at {oid[:12]}")
 
 
 @lru_cache(maxsize=512)

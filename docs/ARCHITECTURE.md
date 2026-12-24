@@ -1,7 +1,5 @@
 # Architecture
 
-[English](ARCHITECTURE.md) | [Русский](ARCHITECTURE.ru.md)
-
 HecLoop separates the Windows interface from the click scheduler. The UI owns configuration and window messages; a worker thread advances the click engine and sends input through a platform interface. Commands, a signal event, and atomic counters connect the two without polling the UI or doing file work on the input path.
 
 ```text
@@ -63,7 +61,7 @@ The window keeps the native resizing and system commands without a Windows capti
 
 ## Profile binding
 
-A single Binding describes the current scope. Columns represent user actions. Manual selection saves the executable name. Each profile keeps an in-memory process handle, PID and creation time for the chosen client. A background snapshot checks for a unique candidate before reconnecting. A client that overlapped the former selection cannot take over. Cancelling the list, losing the target or pressing Stop keeps the binding. Changes are locked while automation is enabled.
+A single Binding describes the current scope. Columns represent user actions. Manual selection saves the executable name. Each profile keeps an in-memory process handle, PID and creation time for the chosen client. A background snapshot checks for a unique candidate before reconnecting. A client that overlapped the former selection cannot take over. Canceling the list, losing the target or pressing Stop keeps the binding. Changes are locked while automation is enabled.
 
 | Current target | Toggle everywhere | Toggle PoE | Toggle Diablo | Select EXE | Clear selection |
 |---|---|---|---|---|---|

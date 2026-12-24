@@ -1,4 +1,4 @@
-# Rust dependency notices · Лицензии зависимостей Rust
+# Rust dependency notices
 
 ## block-buffer 0.12.3
 

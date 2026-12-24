@@ -1,7 +1,5 @@
 # Security
 
-[English](SECURITY.md) · [Русский](SECURITY.ru.md)
-
 ## Reporting a vulnerability
 
 Use **Report a vulnerability** under [Security](https://github.com/hector-geek/HecLoop/security) when available. Include the HecLoop version, Windows version, expected behavior and steps to reproduce with sample data. If the button is missing, ask for a private channel in an issue without describing the vulnerability.

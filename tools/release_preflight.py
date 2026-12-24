@@ -1,10 +1,12 @@
-"""Check stable version metadata and bilingual public release documents."""
+"""Check stable version metadata and US English release notes."""
 import hashlib
 import os
 import re
 import sys
 import tomllib
 from pathlib import Path
+
+from public_preflight import check_public_language
 
 ROOT = Path(__file__).resolve().parents[1]
 SEMVER = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z")
@@ -16,47 +18,43 @@ def fail(message: str) -> None:
 
 
 CATEGORIES = [
-    ('✨ New Features', '✨ Новые возможности'),
-    ('⚡ Improvements', '⚡ Улучшения'),
-    ('🎨 Interface Improvements', '🎨 Улучшения интерфейса'),
-    ('👤 Profile Management', '👤 Управление профилями'),
-    ('⌨️ Keyboard & Mouse', '⌨️ Клавиатура и мышь'),
-    ('🔍 Search & Navigation', '🔍 Поиск и навигация'),
-    ('🚀 Performance & Stability', '🚀 Производительность и стабильность'),
-    ('🐛 Bug Fixes', '🐛 Исправления ошибок'),
-    ('🔒 Security', '🔒 Безопасность'),
-    ('🔄 Compatibility', '🔄 Совместимость'),
-    ('📥 Downloads', '📥 Загрузки'),
-    ('📝 Important Notes', '📝 Важная информация'),
+    "✨ New Features",
+    "⚡ Improvements",
+    "🎨 Interface Improvements",
+    "👤 Profile Management",
+    "⌨️ Keyboard & Mouse",
+    "🔍 Search & Navigation",
+    "🚀 Performance & Stability",
+    "🐛 Bug Fixes",
+    "🔒 Security",
+    "🔄 Compatibility",
+    "📥 Downloads",
+    "📝 Important Notes",
 ]
 
 
-def render_notes(groups, categories=CATEGORIES):
-    """Omit a category only if both languages are empty."""
-    blocks = []
-    for lang, title in enumerate(("English", "Русский")):
-        lines = ["## " + title]
-        for pair, headings in zip(groups, categories, strict=True):
-            if len(pair) != 2 or len(pair[0]) != len(pair[1]):
-                raise ValueError("missing translation")
-            if pair[lang]:
-                lines.extend(["", "### " + headings[lang], ""])
-                lines.extend("- " + item for item in pair[lang])
-        blocks.append("\n".join(lines))
-    return "\n\n---\n\n".join(blocks) + "\n"
+def render_notes(groups):
+    sections = []
+    for items, title in zip(groups, CATEGORIES, strict=True):
+        if items:
+            sections.append(f"### {title}\n\n" + "\n".join("- " + item for item in items))
+    return "\n\n".join(sections) + "\n"
 
 
-def typography(line, russian):
+def typography(line):
     prose = re.sub(r"`[^`]*`|https?://\S+|<[^>]*>|\]\([^)]*\)", "", line)
-    # Restrict number checks to measurements. Do not reinterpret versions or identifiers.
-    for number, space, unit in re.findall(r"(?<![\w.])(\d+(?:[., ]\d+)*)( *)(ms|мс|Hz|Гц|s|с)\b", prose):
-        grouping, decimal = (" ", ",") if russian else (",", ".")
-        integer, _, fraction = number.partition(decimal)
-        if (not space or (fraction and (not fraction.isdigit() or (unit in ("ms", "мс") and integer != "0" and fraction == "000"))) or not re.fullmatch(
-                rf"\d{{1,3}}(?:{grouping}\d{{3}})*", integer)):
-            raise ValueError("invalid measurement")
-    if re.search(r"\d\s*-\s*\d[\d ,]*\s*(?:ms|мс|rows|строк)\b", prose):
-        raise ValueError("use an en dash for a range")
+    # Only inspect measurements. Leave versions, identifiers and code intact.
+    for first, dash, last, space, unit in re.findall(
+            r"(?<![\w.])(?:(\d+(?:[., ]\d+)*)(\s*[-–—]\s*))?"
+            r"(\d+(?:[., ]\d+)*)( *)(ms|Hz|s|rows)\b", prose):
+        if first and dash != "–":
+            raise ValueError("use an en dash for a range")
+        for number in (first, last) if first else (last,):
+            if (space != " " or not re.fullmatch(r"\d{1,3}(?:,\d{3})*(?:\.\d+)?", number)
+                    or (unit == "ms" and number.endswith(".000") and not number.startswith("0."))):
+                raise ValueError("invalid measurement")
+    if re.search(r"(?:± +\d|\d +%)", prose):
+        raise ValueError("unexpected space in percentage")
 
 
 def check_notes(notes, version, tag):
@@ -71,33 +69,25 @@ def check_notes(notes, version, tag):
             or not label.split()[-1][0].isupper() or brand in label.split()
             or re.search(r"\bv?\d+\.\d+\.\d+\b", label)):
         raise ValueError("invalid descriptive title")
-    categories = CATEGORIES
+    check_public_language(notes.name, body)
     seen = set()
-    if body.count("\n\n---\n\n") != 1:
-        raise ValueError("expected one language separator")
-    original = body
-    body = body.replace("\n\n---\n\n", "\n\n")
-    groups = [([], []) for _ in categories]
-    lang = section = -1
+    groups = [[] for _ in CATEGORIES]
+    section = -1
     for line in body.splitlines():
         if not line.strip():
             continue
-        if line in ("## English", "## Русский"):
-            if line != { -1: "## English", 0: "## Русский" }.get(lang):
-                raise ValueError("unexpected language order")
-            lang += 1
-            section = -1
-        elif line.startswith("### ") and lang >= 0:
-            i = [h[lang] for h in categories].index(line[4:])
-            if i <= section or (section >= 0 and not groups[section][lang]):
+        if line.startswith("### "):
+            if line[4:] not in CATEGORIES:
+                raise ValueError("unknown release category")
+            i = CATEGORIES.index(line[4:])
+            if i <= section or (section >= 0 and not groups[section]):
                 raise ValueError("empty or misplaced category")
             section = i
         elif line.startswith("- ") and section >= 0:
             text = line[2:].strip()
-            if (not re.search(("[a-zA-Z]{2,}", "[А-Яа-яёЁ]{2,}")[lang], text)
-                    or (not lang and re.search("[А-Яа-яёЁ]", text))):
-                raise ValueError("missing localized list item")
-            typography(text, bool(lang))
+            if not re.search("[a-zA-Z]{2,}", text) or title[2:].casefold() in text.casefold():
+                raise ValueError("expected an English change without a repeated title")
+            typography(text)
             if "  " in re.sub(r"`[^`]*`", "code", text):
                 raise ValueError("extra space in release text")
             key = " ".join(text.casefold().split())
@@ -108,14 +98,12 @@ def check_notes(notes, version, tag):
                     or re.search(r"\]\((?!https://)[^)]*\)", text)):
                 raise ValueError("duplicate, malformed or unpunctuated bullet")
             seen.add(key)
-            groups[section][lang].append(text)
+            groups[section].append(text)
         else:
             raise ValueError("expected release heading or list item")
-    if lang != 1 or section < 0 or not groups[section][lang]:
-        raise ValueError("missing language or empty section")
-    if render_notes(groups) != original:
-        raise ValueError("incorrect Markdown, empty section or missing translation")
-    return title[2:], original
+    if section < 0 or not groups[section] or render_notes(groups) != body:
+        raise ValueError("incorrect Markdown or empty category")
+    return title[2:], body
 
 
 def verify_published(release, notes):
@@ -159,25 +147,16 @@ def main() -> None:
     if 'version="@VERSION@"' not in manifest or 'name="@NAME@"' not in manifest:
         fail("manifest must use the build templates")
 
-    english = (ROOT / "README.md").read_text(encoding="utf-8")
-    russian = (ROOT / "README.ru.md").read_text(encoding="utf-8")
-    if f"HecLoop {version}" not in english or f"HecLoop {version}" not in russian:
-        fail("README version headings do not match Cargo.toml")
-    for name, document, required in (
-        ("README.md", english, ("## Features", "## Download and run", "## Build and test on Windows")),
-        ("README.ru.md", russian, ("## Возможности", "## Загрузка и запуск", "## Сборка и тестирование в Windows")),
-    ):
-        if any(section not in document for section in required):
-            fail(f"{name} is missing a required public section")
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    if f"HecLoop {version}" not in readme or f"docs/releases/{version}.md" not in readme:
+        fail("README version or release notes link does not match Cargo.toml")
+    for section in ("## Features", "## Download and run", "## Build and test on Windows"):
+        if section not in readme:
+            fail("README.md is missing a required public section")
 
     notes = ROOT / "docs" / "releases" / f"{version}.md"
-    if not notes.is_file():
-        fail(f"missing bilingual release notes: {notes.relative_to(ROOT)}")
     tag = os.environ.get("GITHUB_REF_NAME") if os.environ.get("GITHUB_REF_TYPE") == "tag" else "v" + version
     check_notes(notes, version, tag)
-    for other in notes.parent.glob("*.md"):
-        if other != notes:
-            check_notes(other, other.stem, "v" + other.stem)
     import update_sign
     key = update_sign.key_bytes()
     if hashlib.sha256(key).hexdigest() != "f6fee5e1367a9936e9ebc8ada973f7049eff5d8c0314830f8084d7f7f919b0a6":
@@ -190,16 +169,12 @@ def main() -> None:
         if os.environ.get("RELEASE_VERSION") != version:
             fail("approved version differs from Cargo.toml")
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    if f"### {version}" not in changelog or "## English" not in changelog or "## Русский" not in changelog:
-        fail("CHANGELOG.md must have bilingual entries for the current version")
-
-    for document in (english, russian):
-        if f"docs/releases/{version}.md" not in document:
-            fail("README must link to the current notes")
-    for section in ["English", "Русский"]:
-        if f"### {version}" not in changelog.split("## " + section + "\n", 1)[1].split("\n## ", 1)[0]:
-            fail("missing localized changelog")
-    print(f"Stable version and bilingual release documentation are synchronized: {version}")
+    versions = re.findall(r"^## (\d+\.\d+\.\d+)$", changelog, re.M)
+    if (not versions or versions[0] != version
+            or sorted(set(versions), key=lambda v: tuple(map(int, v.split("."))), reverse=True) != versions
+            or any(path.stem not in versions for path in notes.parent.glob("*.md"))):
+        fail("CHANGELOG.md must cover the release notes in descending version order")
+    print(f"Stable version and English release documentation are synchronized: {version}")
 
 
 if __name__ == "__main__":

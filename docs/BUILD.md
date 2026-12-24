@@ -1,7 +1,5 @@
 # Build and test
 
-[English](BUILD.md) | [Русский](BUILD.ru.md)
-
 ## Windows x64
 
 Install Rust via rustup, Python 3.11+, Visual Studio Build Tools with Desktop development with C++ and a Windows SDK. Use an x64 Developer PowerShell in the source root. The toolchain file selects Rust 1.93.1, rustfmt and Clippy. The Windows SDK supplies `rc.exe`. Only the build machine needs these tools.

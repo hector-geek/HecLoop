@@ -12,6 +12,7 @@ import textwrap
 import unittest
 
 import update_sign
+from release_preflight import check_notes
 
 WORKFLOW = (update_sign.ROOT / ".github/workflows/windows.yml").read_text(encoding="utf8")
 SIGN, VERIFY = [textwrap.dedent(script) for script in re.findall(
@@ -192,14 +193,19 @@ class Signing(unittest.TestCase):
           esac
         }
         """
-        source = (update_sign.ROOT / "docs/releases" / (self.version + ".md")).read_bytes()
-        title, body = source.decode().split("\n\n", 1)
+        notes = update_sign.ROOT / "docs/releases" / (self.version + ".md")
+        source = notes.read_bytes()
+        title, body = check_notes(notes, self.version, "v" + self.version)
+        self.assertTrue(body.startswith("### "))
+        self.assertNotIn(title, body)
+        self.assertNotIn("## English", body)
+        self.assertNotIn("\n---\n", body)
         (self.root / "source.md").write_bytes(source)
         (self.root / "expected.md").write_bytes(body.encode())
         sha = "a" * 40
         project = "hector-geek/HecLoop"
         url = "https://github.com/" + project + "/releases/tag/"
-        draft = dict(id=42, author={"login":"github-actions[bot]"}, target_commitish=sha, tag_name="v" + self.version, name=title[2:], body=body,
+        draft = dict(id=42, author={"login":"github-actions[bot]"}, target_commitish=sha, tag_name="v" + self.version, name=title, body=body,
                      draft=True, prerelease=False, html_url=url + "untagged-example",
                      assets=[dict(name=p.name, size=p.stat().st_size, state="uploaded",
                                   digest="sha256:" + hashlib.sha256(p.read_bytes()).hexdigest())
@@ -207,7 +213,7 @@ class Signing(unittest.TestCase):
         public = dict(draft, draft=False, immutable=True, html_url=url + draft["tag_name"])
         env = dict(self.env, GITHUB_REPOSITORY=project, RUNNER_TEMP=str(self.root),
                    APPROVED_COMMIT=sha, HEAD_SHA=sha, TAG_SHA=sha, URL=draft["html_url"],
-                   NOTES_SHA=hashlib.sha256(source).hexdigest(), TITLE=title[2:], RESUME_ID="")
+                   NOTES_SHA=hashlib.sha256(source).hexdigest(), TITLE=title, RESUME_ID="")
 
         def run(*, success=False, published=False, before=draft, after=public, listing=None, **extra):
             marker = self.root / "patches"

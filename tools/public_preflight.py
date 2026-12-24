@@ -5,6 +5,8 @@ import os
 from functools import lru_cache
 import struct
 import zlib
+from html import unescape
+from urllib.parse import unquote
 import subprocess
 import sys
 
@@ -169,6 +171,33 @@ def check_list(manifest: bytes, paths: list[str]) -> None:
         fail("unreviewed or missing files, compare the tree with tools/public-files.txt locally")
 
 
+# Apply the current language policy to the working tree only. Historical blobs
+# still go through the same privacy and integrity checks as before.
+CYRILLIC = re.compile(r"[\u0400-\u052f\u1c80-\u1c8f\u2de0-\u2dff\ua640-\ua69f\ufe2e\ufe2f\U0001e030-\U0001e08f]")
+FLAG = re.compile(r"[\U0001f1e6-\U0001f1ff]{2}|\U0001f3f4[\U000e0020-\U000e007f]")
+RETIRED = re.compile(r"(?i)\.ru\.md\b|-ru\.png\b")
+LANGUAGE_SWITCH = re.compile(
+    r"(?im)^\s*#{1,6}\s+(?:english|russian)\s*#*\s*$"
+    r"|\[(?:english|russian|ru|en)\]\s*\("
+    r"|\b(?:EN\s*[/|]\s*RU|RU\s*[/|]\s*EN)\b"
+)
+
+
+def check_public_language(rel: str, text: str) -> None:
+    if CYRILLIC.search(rel) or RETIRED.search(rel) or FLAG.search(rel):
+        fail("unexpected public file name")
+    if rel.endswith(".rs"):
+        # Application strings, keyboard mappings, and their tests are localized.
+        text = "\n".join(line for line in text.splitlines()
+                         if line.lstrip().startswith(("//", "/*", "* ")))
+    if rel.lower().endswith(".md"):
+        text = unquote(unescape(text))
+        if RETIRED.search(text) or LANGUAGE_SWITCH.search(text):
+            fail(f"obsolete language link or heading in {rel}")
+    if CYRILLIC.search(text) or FLAG.search(text):
+        fail(f"use US English without national flags in {rel}")
+
+
 def validate() -> None:
     actual = published_paths()
     check_list(MANIFEST.read_bytes(), actual)
@@ -176,7 +205,9 @@ def validate() -> None:
         path = ROOT / rel
         if path.is_symlink() or not path.resolve().is_relative_to(ROOT):
             fail("symlink or unsafe path")
-        audit_blob(rel, path.read_bytes())
+        data = path.read_bytes()
+        audit_blob(rel, data)
+        check_public_language(rel, "" if path.suffix in {".png", ".ico"} else data.decode("utf-8"))
 
 
 def main() -> None:

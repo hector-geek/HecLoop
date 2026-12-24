@@ -323,6 +323,7 @@ jobs:
           title=${title:2}
           test -z "$(sed -n '2p' "$notes")"
           tail -n +3 "$notes" > "$RUNNER_TEMP/body.md"
+          [[ "$(head -n 1 "$RUNNER_TEMP/body.md")" == "### "* ]]
           (cd dist && sha256sum --check --status SHA256.txt)
           test "$(sha256sum dist/HecLoop.exe | cut -d' ' -f1)" = "${APPROVED,,}"
           rid="$RESUME_ID"

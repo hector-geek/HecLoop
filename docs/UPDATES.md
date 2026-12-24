@@ -1,7 +1,5 @@
 # Updates and migration
 
-[English](UPDATES.md) | [Русский](UPDATES.ru.md)
-
 Get the initial EXE and SHA-256 from [Releases](https://github.com/hector-geek/HecLoop/releases). Only published Stable tags matching `vMAJOR.MINOR.PATCH` are eligible. A missing release (404) is an error. Existing versions cannot be downgraded through the updater.
 
 - **Manual check**. Select **?** in the title bar and choose **Check for updates**, then **Download**. You can also choose **Check again** when a package is ready. A dot on Help marks a verified download. Choose **Install and restart**. If automation is armed, confirm **Stop and install** or press Esc to cancel. HecLoop waits for held keys to be released. Clicking does not resume after a restart.

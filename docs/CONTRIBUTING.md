@@ -1,15 +1,18 @@
 # Contributing
 
-[English](CONTRIBUTING.md) | [Русский](CONTRIBUTING.ru.md)
-
 HecLoop uses `hecloop` as its only long-lived repository branch. Prepare changes on a fork and submit a pull request to `hecloop`.
+
+## Language policy
+
+All public documentation, release notes, code comments and commit messages must be written in English. Use US English throughout the repository, including issue and pull request templates, workflow messages, and artifact descriptions.
+
+The application supports English and Russian. Changes to user-facing application strings must preserve both localizations. Keep the language selector, saved preferences, search aliases, and keyboard layout tests working in both languages.
 
 ## Before submitting
 
-1. Keep source code, comments, and commit messages in English. Do not put private user requests, personal details, local paths, or credentials in a commit message.
-2. If documentation changes, update both English and Russian versions in the same pull request. If an interface string changes, update both application localizations.
-3. Do not add executables, profile exports, registry files, credentials, local logs, or backup archives to the source tree. `tools/public-files.txt` is the reviewed public file list; update it only when the new files are appropriate for public distribution.
-4. Screenshots are optional. Both galleries must link only to images present in the repository. If you add or update one, use a genuine, unedited capture and remove README links when an image is removed. PNG privacy metadata is checked automatically.
+1. Write code in English. Keep private requests, personal details, local paths, and credentials out of commits.
+2. Do not add executables, profile exports, registry files, credentials, local logs, or backup archives to the source tree. `tools/public-files.txt` is the reviewed public file list. Update it only when the new files are appropriate for public distribution.
+3. Use genuine, unedited screenshots of the English interface with a sample profile. Check for personal data and notifications. Link only to files in the gallery and remove obsolete links. The public file check rejects PNG text and EXIF metadata.
 
 ## External contributors
 

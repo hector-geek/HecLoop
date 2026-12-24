@@ -1,4 +1,4 @@
-"""Release notes must remain bilingual and usable verbatim on GitHub."""
+"""Release notes must use US English and be usable verbatim on GitHub."""
 from pathlib import Path
 import os
 from unittest.mock import patch, call
@@ -22,9 +22,9 @@ class Notes(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.file = Path(self.temp.name) / "3.1.0.md"
-        self.groups = [([], []) for _ in CATEGORIES]
-        self.groups[0] = (["Open Help."], ["Откройте справку."])
-        self.groups[-1] = (["Check the checksum."], ["Сверьте хеш."])
+        self.groups = [[] for _ in CATEGORIES]
+        self.groups[0] = ["Open Help."]
+        self.groups[-1] = ["Check the checksum."]
         self.body = "# HecLoop 3.1.0 — Help Center\n\n" + render_notes(self.groups)
 
     def validate(self, body, tag="v3.1.0"):
@@ -42,25 +42,20 @@ class Notes(unittest.TestCase):
                                ("3.3.0", ("500", "600", "3.2.6", ".tkc")),
                                ("3.4.0", ("500", "30", "15%", "PoE"))]:
             path = Path(__file__).resolve().parents[1] / "docs/releases" / (version + ".md")
-            for block in path.read_text(encoding="utf8").split("## Русский"):
-                for term in terms:
-                    self.assertIn(term, block)
+            block = path.read_text(encoding="utf8")
+            for term in terms:
+                self.assertIn(term, block)
 
     def test_measurements(self):
-        for value in ("500-600,000 ms", "600000 ms", "600 000 ms", "500ms", "0,5 s", "a  gap"):
+        for value in ("500-600,000 ms", "600000 ms", "600 000 ms", "500ms", "0,5 s", "a  gap",
+                      "1-15 rows", "1000–2,000 ms", "1.000 ms", "±15 %", "± 15%"):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 self.validate(self.body.replace("Open Help", value + " in Help"))
-        self.validate(self.body.replace("Open Help", "Use 500–600,000 ms or 0.5 s and `600000ms`")
-                      .replace("Откройте справку", "Задайте 500–600 000 мс или 0,5 с"))
-        for bad in ("0.5 с", "500мс", "600,000 мс"):
-            with self.assertRaises(ValueError):
-                self.validate(self.body.replace("Откройте справку", "Задайте " + bad))
-        notes = Path(__file__).resolve().parents[1] / "docs/releases"
+        self.validate(self.body.replace("Open Help", "Use 500–600,000 ms or 0.5 s and `600000ms`"))
         for v in ("3.3.0", "3.4.0"):
-            body = (notes / (v + ".md")).read_text(encoding="utf8")
-            for unit in ("600,000 ms", "600 000 мс"):
-                self.assertIn("500–" + unit, body)
-                self.assertIn("1–" + unit, body)
+            body = (handbook.ROOT / "docs/releases" / (v + ".md")).read_text(encoding="utf8")
+            for first in ("500", "1"):
+                self.assertIn(first + "–600,000 ms", body)
 
     @patch("external_links.time.sleep", lambda _: None)
     @patch.dict(os.environ, GITHUB_STEP_SUMMARY="")
@@ -91,7 +86,7 @@ class Notes(unittest.TestCase):
     def test_format(self):
         for before, after in [("3.1.0", "03.1.0"), ("3.1.0", "v3.1.0"), (" — ", " - "),
                               ("Help Center", ""), ("Help Center", "Help Center 3.1.0"),
-                              ("Help Center", "Help center"), ("---", ""), ("---", "---\n---"),
+                              ("Help Center", "Help center"), ("✨ New Features", "✨ New features"),
                               ("✨", "⚡"), ("✨ ", ""), ("Open Help.", "Open Help"),
                               ("Open Help.", "Open Help.\n- Open Help."),
                               ("- Open", "* Open"), ("Open", "🚀 Open"),
@@ -139,24 +134,50 @@ class Notes(unittest.TestCase):
     def test_historical_categories(self):
         for v, count in [("3.2.5", 5), ("3.2.6", 10), ("3.3.0", 5)]:
             source = Path(__file__).resolve().parents[1] / "docs/releases" / (v + ".md")
-            en, ru = source.read_text(encoding="utf8").split("## Русский")
-            self.assertEqual(en.count("### "), count)
-            self.assertEqual(ru.count("### "), count)
+            self.assertEqual(source.read_text(encoding="utf8").count("### "), count)
 
-    def test_omit_empty_pairs(self):
+    def test_publication_format(self):
         self.assertNotIn("Improvements", self.body)
-        self.assertNotIn("Улучшения", self.body)
         self.validate(self.body)
+        title, body = check_notes(self.file, "3.1.0", "v3.1.0")
+        self.assertEqual(title, "HecLoop 3.1.0 — Help Center")
+        self.assertEqual(body, "### ✨ New Features\n\n- Open Help.\n\n"
+                               "### 📝 Important Notes\n\n- Check the checksum.\n")
+        self.assertEqual(self.body, "# " + title + "\n\n" + body)
 
-    def test_untranslated(self):
-        for mutation in (self.body.split("## Русский")[0], self.body.replace("Откройте справку.", "Open Help."),
-                         self.body.replace("Open Help.", "Open Help.\n- Click the button.")):
-            with self.assertRaises(ValueError):
-                self.validate(mutation)
+    def test_no_language_blocks_or_repeated_titles(self):
+        for extra in ("## English", "## Russian", "## \u0420\u0443\u0441\u0441\u043a\u0438\u0439",
+                      "---", "- English \u044f.", "- HecLoop 3.1.0 — Help Center.", "- OPEN HELP."):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                self.validate(self.body.replace("Open Help.", "Open Help.\n\n" + extra))
+
+    def test_public_document_language(self):
+        for rel, text in (("guide.ru.md", "Text"), ("docs/screenshots/main-dark-ru.png", ""),
+                          ("SECURITY.md", "[Read](old.RU.md#report)"),
+                          ("docs/guide.md", "[News](guide%2Eru.md)"),
+                          ("README.md", "[English](README.md) | [RU](guide.md)"),
+                          ("README.md", "English \u0430"), ("README.md", "&#x410;"),
+                          ("README.md", "\U0001f1fa\U0001f1f8"), ("CHANGELOG.md", "## English"),
+                          (".github/workflows/test.yml", "name: \u042f"), ("src/lib.rs", "// \u044f")):
+            with self.subTest(rel=rel), self.assertRaises(ValueError):
+                privacy.check_public_language(rel, text)
+
+    def test_localization_is_embedded_and_allowed(self):
+        for module, pair in (
+                ("ui", 'Lang(false) => "\u0420\u0443\u0441\u0441\u043a\u0438\u0439"'),
+                ("ui", 'Lang(true) => "English"'),
+                ("ui", '"\u0421\u0442\u0430\u0440\u0442", "Start"'),
+                ("help", '"\u0421\u043f\u0440\u0430\u0432\u043a\u0430", "Help"'),
+                ("access", '"\u0417\u0430\u043a\u0440\u044b\u0442\u044c", "Close"')):
+            rel = f"src/win/{module}.rs"
+            text = (handbook.ROOT / rel).read_text(encoding="utf8")
+            self.assertIn(pair, text)
+            privacy.check_public_language(rel, text)
 
     def test_empty_category(self):
-        with self.assertRaises(ValueError):
-            self.validate(self.body.replace("- Откройте справку.", ""))
+        for missing in ("- Open Help.", "- Check the checksum."):
+            with self.assertRaises(ValueError):
+                self.validate(self.body.replace(missing, ""))
 
     def test_wrong_tag_or_path(self):
         with self.assertRaises(ValueError):
@@ -185,7 +206,11 @@ class ExternalLinks(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, GITHUB_STEP_SUMMARY='', GH_TOKEN=''))
 
     def test_real_documents(self):
-        docs = {p.name: p.read_text(encoding='utf8') for p in handbook.documents()}
+        docs = {p.relative_to(handbook.ROOT).as_posix(): p.read_text(encoding='utf8')
+                for p in handbook.documents()}
+        self.assertEqual(set(docs), {name for name in privacy.published_paths()
+                                     if name.lower().endswith(".md")})
+        self.assertTrue({"README.md", "SECURITY.md", "CHANGELOG.md"} <= docs.keys())
         urls = links.check(docs)
         self.assertTrue({self.latest, self.asset, links.REPO + '/releases',
                          links.REPO + '/security', 'https://github.com/hector-geek'} <= urls.keys())
@@ -197,10 +222,10 @@ class ExternalLinks(unittest.TestCase):
             self.http.reset_mock()
             self.http.return_value = code, {}, b''
             with self.assertRaises(ValueError):
-                links.check({'README.md': self.asset, 'README.ru.md': '\n' + self.asset})
+                links.check({'README.md': self.asset, 'SECURITY.md': '\n' + self.asset})
             self.assertEqual(self.http.call_count, 1)
             self.assertIn('README.md:1', self.output.getvalue())
-            self.assertIn('README.ru.md:2', self.output.getvalue())
+            self.assertIn('SECURITY.md:2', self.output.getvalue())
             self.assertIn('::error::', self.output.getvalue())
             self.assertIn(f'HTTP {code}', self.output.getvalue())
 
@@ -313,7 +338,7 @@ class ExternalLinks(unittest.TestCase):
         self.assertRegex(text, r'uses: actions/checkout@[a-f0-9]{40} ')
         self.assertEqual(text.count('uses:'), 1)
         self.assertEqual(text.count('run:'), 1)
-        for forbidden in ('secrets.', 'environment:', 'production', 'write', 'pull_request', 'tags:'):
+        for forbidden in ('.ru.md', 'secrets.', 'environment:', 'production', 'write', 'pull_request', 'tags:'):
             self.assertNotIn(forbidden, text)
 
 

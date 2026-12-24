@@ -1,7 +1,5 @@
 # Stable releases
 
-[English](RELEASES.md) · [Русский](RELEASES.ru.md)
-
 ## Download and verify
 
 Download the files from the [latest Stable release](https://github.com/hector-geek/HecLoop/releases/latest). In PowerShell, open the download folder and run the following commands before starting the app.
@@ -25,15 +23,29 @@ The Ed25519 signature in `update.json.sig` covers the exact bytes of `update.jso
 
 ## How releases are published
 
-Stable releases use tags of the form `vMAJOR.MINOR.PATCH`. A push or tag alone cannot publish a release. The owner reviews the Windows build, commit and checksum. A mismatch stops publication. Signing and publishing run separately. Release notes are available in English and Russian.
+Stable releases use tags of the form `vMAJOR.MINOR.PATCH`. A push or tag alone cannot publish a release. The owner reviews the Windows build, commit and checksum. A mismatch stops publication. Signing and publishing run separately.
 
 [Build and test](BUILD.md) · [Updates](UPDATES.md) · [Security](../SECURITY.md)
 
 ## One release source
 
-Use `docs/releases/X.Y.Z.md` for both the title and the body. Start with `# HecLoop X.Y.Z — Short Descriptive Title`, a blank line and the English and Russian blocks in [this example](releases/3.4.0.md). Separate the blocks with one `---` line. Keep the v prefix on the tag. Version 3.0.1 retains the TenKeyClicker name.
+Write the title and body in US English in `docs/releases/X.Y.Z.md`. The workflow takes the title from the first line without the `# ` prefix, skips the blank line, and publishes the remaining Markdown verbatim. Use `v` only on the Git tag. Version 3.0.1 keeps the TenKeyClicker name.
 
-Use the heading pairs in [CATEGORIES](../tools/release_preflight.py) in order. Omit empty pairs. Translate each hyphen bullet in place. Review meaning by hand and account for intermediate changes since the previous Stable release. Run `python tools/test_release.py` and `python tools/release_preflight.py`.
+```markdown
+# HecLoop X.Y.Z — Short Descriptive Title
+
+### ✨ New Features
+
+- Search for a key by name.
+
+### 🐛 Bug Fixes
+
+- Fixed a delay when opening the window list.
+```
+
+Start with the first nonempty category. Use the exact headings, emoji, and order in [CATEGORIES](../tools/release_preflight.py). Omit unused categories, language headings, flags, dividers, and repeated titles. Use one distinct change per bullet and keep emoji in headings only. Write measurements as 1,000 ms, 0.5 s, 850–1,150 ms, and ±15%.
+
+Compare the notes with the changelog and all changes since the previous Stable release, including intermediate versions. See [an example](releases/3.4.1.md). Run `python tools/test_release.py` and `python tools/release_preflight.py`. After publication, [External Links](CONTRIBUTING.md#external-links) compares the public title and body with this file.
 
 The unsigned test archive contains only HecLoop.exe and SHA256.txt. After testing, the owner dispatches Windows x64 from hecloop with the version, full commit SHA and executable SHA-256. Signing requires a separate production review.
 
@@ -42,7 +54,7 @@ The unsigned test archive contains only HecLoop.exe and SHA256.txt. After testin
 Keep release immutability enabled in the repository. The workflow does not change this setting.
 
 1. The workflow verifies the signed package and the notes digest from the approved commit. It uploads the four files to a new draft and identifies it by its tag, draft URL and release ID.
-2. Before publication, it rechecks the branch and tag against the approved commit. It reads the draft from GitHub and checks the title, bilingual body, tag and status. Exactly four uploads must be complete. Their names, sizes and server SHA-256 digests must match the verified local files.
+2. Before publication, it rechecks the branch and tag against the approved commit. It reads the draft from GitHub and checks the title, body, tag, and status. Exactly four uploads must be complete. Their names, sizes and server SHA-256 digests must match the verified local files.
 3. Only that draft ID can be published. The workflow then fetches the public release by tag, checks the same ID, text and files again, and verifies the public URL, Stable status and GitHub's Immutable flag.
 
 If a check stops before publication, inspect the draft on GitHub. To resume, start a fresh manual run with the same version, commit and SHA-256, supply the numeric `resume_draft_id` and approve production again. Leave the field empty for a new release. Only a single draft created by GitHub Actions for that tag and approved commit qualifies. Its text and all four assets must pass verification again. A conflict stops the run without replacing or deleting files. A failed final check cannot undo publication. Investigate any discrepancy and use a new version for corrected files.

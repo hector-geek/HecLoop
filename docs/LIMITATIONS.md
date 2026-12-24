@@ -1,7 +1,5 @@
 # Known limitations
 
-[English](LIMITATIONS.md) | [Русский](LIMITATIONS.ru.md)
-
 - Cancellation takes effect between Windows network calls. A call in progress may take several seconds to return. A timed-out export may still finish in the background. Check the destination before retrying.
 - Detection uses executable names and file details. These hints cannot authenticate a program. An unrelated program with the same name may match. Renamed clients without accessible local metadata may be missed. Check the foreground window. Both Path of Exile titles can share one executable name.
 - Timing depends on Windows scheduling and system load. An interval of 1 ms can be configured, but the application cannot guarantee an input event every millisecond.
@@ -24,7 +22,7 @@ A very short windowless process can run between snapshots. Renamed clients can r
 
 ## Search and icons
 
-- Queries are single-line and limited to 128 Unicode scalar values. Alternate layout matching covers US QWERTY and Russian ЙЦУКЕН, with no fuzzy spelling correction. A single letter is searched literally.
+- Queries are single-line and limited to 128 Unicode scalar values. Alternate layout matching covers the US QWERTY and standard Russian keyboard layouts, with no fuzzy spelling correction. A single letter is searched literally.
 - The window list is a snapshot of up to 256 accessible visible processes with titles. Windows from the same PID share an entry. Reopen the list to refresh. A title containing a recognizable local path can be omitted.
 - Icons use the name dictionary and the saved target. Automatic name recognition does not confirm support for an installed client. Version resources can vary by distribution.
 
