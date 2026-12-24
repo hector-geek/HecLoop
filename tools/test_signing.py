@@ -153,6 +153,85 @@ class Signing(unittest.TestCase):
                                         env={**env, **changes}, timeout=10)
                 self.assertEqual(result.returncode == 0, not changes)
 
+    def test_draft_and_published_assets(self):
+        signature = self.sign()
+        self.step(VERIFY, True, SIGNATURE_B64=signature)
+        # Run the actual publish step with a shell function in place of GitHub CLI.
+        step = WORKFLOW.split("      - name: Verify the draft assets", 1)[1]
+        script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+        fixture = r"""
+        gh() {
+          case "$*" in
+            "api -H "*"/contents/docs/releases/"*) cat source.md ;;
+            "release create "*)
+              [[ "$*" == *" --verify-tag --draft --title $TITLE --notes-file "* ]]
+              cmp "$RUNNER_TEMP/body.md" expected.md
+              echo "$URL" ;;
+            "api --paginate "*) cat pages.json ;;
+            "api $repo/commits/$tag --jq .sha") echo "$TAG_SHA" ;;
+            "api $repo/git/ref/heads/hecloop --jq .object.sha") echo "$HEAD_SHA" ;;
+            "api $repo/releases/42") cat draft.json ;;
+            "api --method PATCH $repo/releases/42 -F draft=false -f make_latest=true --silent")
+              echo publish >> patches ;;
+            "api $repo/releases/tags/$tag") test -f patches && cat public.json ;;
+            *) return 1 ;;
+          esac
+        }
+        """
+        source = (update_sign.ROOT / "docs/releases" / (self.version + ".md")).read_bytes()
+        title, body = source.decode().split("\n\n", 1)
+        (self.root / "source.md").write_bytes(source)
+        (self.root / "expected.md").write_bytes(body.encode())
+        sha = "a" * 40
+        project = "hector-geek/HecLoop"
+        url = "https://github.com/" + project + "/releases/tag/"
+        draft = dict(id=42, tag_name="v" + self.version, name=title[2:], body=body,
+                     draft=True, prerelease=False, html_url=url + "untagged-example",
+                     assets=[dict(name=p.name, size=p.stat().st_size, state="uploaded",
+                                  digest="sha256:" + hashlib.sha256(p.read_bytes()).hexdigest())
+                             for p in sorted(self.dist.iterdir())])
+        public = dict(draft, draft=False, immutable=True, html_url=url + draft["tag_name"])
+        env = dict(self.env, GITHUB_REPOSITORY=project, RUNNER_TEMP=str(self.root),
+                   APPROVED_COMMIT=sha, HEAD_SHA=sha, TAG_SHA=sha, URL=draft["html_url"],
+                   NOTES_SHA=hashlib.sha256(source).hexdigest(), TITLE=title[2:])
+
+        def run(*, success=False, published=False, before=draft, after=public, listing=None, **extra):
+            marker = self.root / "patches"
+            marker.unlink(missing_ok=True)
+            for name, obj in (("draft", before), ("public", after)):
+                (self.root / (name + ".json")).write_text(json.dumps(obj))
+            pages = [draft] if listing is None else listing
+            (self.root / "pages.json").write_text("[]\n" + json.dumps(pages))
+            result = subprocess.run(["bash", "-c", fixture + script], cwd=self.root,
+                                    env={**env, **extra}, capture_output=True, timeout=15)
+            self.assertEqual(result.returncode == 0, success)
+            self.assertEqual(marker.read_text().splitlines() if marker.exists() else [],
+                             ["publish"] if published else [])
+
+        run(success=True, published=True)
+        run(TAG_SHA="b" * 40)
+        run(HEAD_SHA="b" * 40)
+        run(listing=[])
+        run(listing=[draft, draft])
+        run(listing=[public])
+        run(URL=url + "another-draft")
+        for change in (dict(id=43), dict(draft=False), dict(prerelease=True),
+                       dict(name="changed"), dict(body="changed"), dict(tag_name="v0.0.0")):
+            run(before={**draft, **change})
+        assets = draft["assets"]
+        for altered in (assets[:-1], assets + assets[:1], assets[:3] + assets[:1]):
+            run(before=dict(draft, assets=altered))
+        for i, asset in enumerate(assets):
+            with self.subTest(asset=asset["name"]):
+                changed = assets.copy()
+                changed[i] = dict(asset, digest="sha256:" + "0" * 64)
+                run(before=dict(draft, assets=changed))
+                run(after=dict(public, assets=changed), published=True)
+        for change in (dict(digest=None), dict(state="starter"), dict(size=0)):
+            run(before=dict(draft, assets=[{**assets[0], **change}, *assets[1:]]))
+        for change in (dict(immutable=False), dict(id=43), dict(draft=True), dict(html_url="wrong")):
+            run(after={**public, **change}, published=True)
+
     def test_workflow_boundary(self):
         self.assertEqual(WORKFLOW.count(SIGNING_INPUT + ":"), 1)
         self.assertEqual(WORKFLOW.count("secrets."), 1)

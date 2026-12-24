@@ -35,4 +35,14 @@ Use `docs/releases/X.Y.Z.md` for both the title and the body. Start with `# HecL
 
 Use the heading pairs in [CATEGORIES](../tools/release_preflight.py) in order. Omit empty pairs. Translate each hyphen bullet in place. Review meaning by hand and account for intermediate changes since the previous Stable release. Run `python tools/test_release.py` and `python tools/release_preflight.py`.
 
-The unsigned test archive contains only HecLoop.exe and SHA256.txt. After testing, the owner dispatches Windows x64 from hecloop with the version, full commit SHA and executable SHA-256. Signing requires a separate production review. Publication checks the notes digest from the approved commit and then verifies the title, body, URL, tag, status and four asset digests. If post-publication verification fails, stop and inspect the existing release.
+The unsigned test archive contains only HecLoop.exe and SHA256.txt. After testing, the owner dispatches Windows x64 from hecloop with the version, full commit SHA and executable SHA-256. Signing requires a separate production review.
+
+## Draft and immutable release checks
+
+Keep release immutability enabled in the repository. The workflow does not change this setting.
+
+1. The workflow verifies the signed package and the notes digest from the approved commit. It uploads the four files to a new draft and identifies it by its tag, draft URL and release ID.
+2. Before publication, it rechecks the branch and tag against the approved commit. It reads the draft from GitHub and checks the title, bilingual body, tag and status. Exactly four uploads must be complete. Their names, sizes and server SHA-256 digests must match the verified local files.
+3. Only that draft ID can be published. The workflow then fetches the public release by tag, checks the same ID, text and files again, and verifies the public URL, Stable status and GitHub's Immutable flag.
+
+If a digest is missing or a check fails before publication, inspect the draft. The workflow does not publish, delete or reuse a failed draft. If publication returns an error, check the release on GitHub before retrying. A failed final check cannot undo publication. Investigate any discrepancy and use a new version for corrected files.
