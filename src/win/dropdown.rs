@@ -21,7 +21,8 @@ impl Editor {
     }
     pub fn replace(&mut self, input: &str) {
         let r = self.range();
-        let left = 128 - (self.text.chars().count() - self.text[r.clone()].chars().count());
+        let left = 128usize
+            .saturating_sub(self.text.chars().count() - self.text[r.clone()].chars().count());
         let value: String = input
             .chars()
             .filter(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}'))
@@ -34,6 +35,22 @@ impl Editor {
         self.text.replace_range(r, &value);
         self.move_to(end, false);
         self.points.get_mut().clear()
+    }
+    // Numeric edits preserve every character, including invalid separators.
+    // A rejected oversized paste must never leave a valid prefix behind.
+    pub fn number(&mut self, input: &str) {
+        let r = self.range();
+        let start = r.start;
+        let value = if self.text.len() - r.len() + input.len() > 256
+            || input.chars().any(char::is_control)
+        {
+            "…"
+        } else {
+            input
+        };
+        self.text.replace_range(r, value);
+        self.move_to(start + value.len(), false);
+        self.points.get_mut().clear();
     }
     fn boundary(&self, right: bool, word: bool) -> usize {
         let s = &self.text;
@@ -98,17 +115,27 @@ pub struct Choice {
     pub subtitle: String,
     pub badge: Badge,
     pub group: Option<Category>,
-    pub index: Index,
+    pub index: std::rc::Rc<Index>,
     pub pid: String,
 }
 impl Choice {
     pub fn keys(cat: Catalog, en: bool) -> Vec<Self> {
+        // Only two catalogs and two languages exist. Keep their immutable terms
+        // across menu openings without retaining user queries or process data.
+        type Terms = std::collections::HashMap<(bool, bool, usize), std::rc::Rc<Index>>;
+        thread_local! {static CACHE:RefCell<Terms>=RefCell::default();}
         cat.ids()
             .iter()
             .map(|&id| Self {
                 id,
                 name: cat.name(id, en).into(),
-                index: Index::key(cat, id, en).unwrap(),
+                index: CACHE.with(|cache| {
+                    cache
+                        .borrow_mut()
+                        .entry((cat == Catalog::Action, en, id))
+                        .or_insert_with(|| Index::key(cat, id, en).unwrap().into())
+                        .clone()
+                }),
                 group: Category::of(cat, id),
                 ..Default::default()
             })
@@ -128,14 +155,14 @@ impl Choice {
                     "Цель не выбрана"
                 }
             }
-        }
-        .into();
+        };
+        let subtitle = format!("{} / {} · {}", p.enabled_rows(), p.rows.len(), subtitle);
         Self {
             id,
             name: p.name.clone(),
             subtitle,
             badge,
-            index: Index::profile(&p.name, &p.target, badge),
+            index: Index::profile(&p.name, &p.target, badge).into(),
             ..Default::default()
         }
     }
@@ -154,10 +181,18 @@ impl Choice {
         };
         Self {
             id: i + 1,
-            name: p.exe.clone(),
-            subtitle: title.into(),
+            name: if title.is_empty() {
+                p.exe.clone()
+            } else {
+                title.into()
+            },
+            subtitle: if title.is_empty() {
+                String::new()
+            } else {
+                p.exe.clone()
+            },
             pid: format!("PID {}", p.pid),
-            index: Index::process(&p.exe, title, p.pid),
+            index: Index::process(&p.exe, title, p.pid).into(),
             ..Default::default()
         }
     }
@@ -174,12 +209,19 @@ pub struct Popup {
     pub box_: Rect,
     pub all: Vec<Choice>,
     pub filtered: Vec<usize>,
+    ranked: Vec<(u8, usize)>,
+    pub has_clear: bool,
     pub top: usize,
     pub cursor: usize,
     pub selected: usize,
     pub editor: Editor,
     pub drag: Option<i32>,
     pub disable_delete: bool,
+    pub row: Option<(usize, usize)>,
+    pub protect: bool,
+    pub bound: bool,
+    pub spin: u8,
+    pub resize_from: Option<(std::time::Instant, i32)>,
     pub hover: Option<usize>,
     pub focus: FocusPart,
     pub last_tip: std::cell::Cell<Option<Rect>>,
@@ -191,7 +233,7 @@ pub struct Popup {
     cap: i32,
     limit: usize,
 }
-const START: i32 = 50;
+const START: i32 = 70;
 const HEADER: i32 = 28;
 pub(super) const SEPARATOR_HEIGHT: i32 = 1;
 pub(super) const SEPARATOR_AFTER: i32 = 4;
@@ -218,19 +260,30 @@ impl Popup {
         };
         let below = layout.h - anchor.y - anchor.h - 14;
         let above = anchor.y - 78;
-        let cap = if list == List::Manage { 264 } else { 410 };
+        let cap = if list == List::Manage {
+            if all.len() == 4 { 178 } else { 264 }
+        } else {
+            410
+        };
         let flip = below < cap && above > below;
         let mut p = Self {
             list,
             box_: rect(x.clamp(8, layout.w - w - 8), 0, w, 0),
             all,
             filtered: Vec::new(),
+            ranked: Vec::new(),
+            has_clear: false,
             top: 0,
             cursor: 0,
             selected,
             editor: Editor::default(),
             drag: None,
             disable_delete,
+            row: None,
+            protect: false,
+            bound: list == List::Processes,
+            spin: 0,
+            resize_from: None,
             hover: None,
             focus: if list == List::Manage {
                 FocusPart::Results
@@ -248,6 +301,16 @@ impl Popup {
         };
         p.rebuild();
         p
+    }
+    pub fn visible_height(&self, now: std::time::Instant) -> i32 {
+        if let Some((at, h)) = self.resize_from {
+            let f = hecloop::motion::ease(
+                (now.saturating_duration_since(at).as_secs_f32() / 0.115).min(1.),
+            );
+            h + ((self.box_.h - h) as f32 * f).round() as i32
+        } else {
+            self.box_.h
+        }
     }
     pub fn detail_area(&self, layout: &Layout) -> Rect {
         let d = self.box_;
@@ -276,7 +339,28 @@ impl Popup {
     }
     pub fn field(&self) -> Rect {
         let d = self.box_;
-        rect(d.x + 8, d.y + 8, d.w - 16, 34)
+        rect(
+            d.x + 8,
+            d.y + 8,
+            d.w - 16 - if self.list == List::Processes { 42 } else { 0 },
+            34,
+        )
+    }
+    pub fn refresh(&self) -> Rect {
+        let f = self.field();
+        rect(f.x + f.w + 8, f.y, 34, 34)
+    }
+    pub fn disabled(&self, i: usize) -> bool {
+        if let Some((k, n)) = self.row {
+            return match i {
+                0 => n >= MAX_ACTION_ROWS,
+                1 => k == 0,
+                2 => k + 1 == n,
+                3 => n <= 1,
+                _ => true,
+            };
+        }
+        i == 5 && self.disable_delete || self.protect && matches!(i, 2 | 5)
     }
     pub fn erase(&self) -> Rect {
         let f = self.field();
@@ -287,7 +371,7 @@ impl Popup {
         rect(d.x + 8, d.y + d.h - 41, d.w - 16, 34)
     }
     fn reserved(&self) -> i32 {
-        START + if self.list == List::Processes { 48 } else { 8 }
+        START + if self.bound { 48 } else { 8 }
     }
     fn height(&self) -> i32 {
         if matches!(self.list, List::Processes | List::Profiles) {
@@ -297,38 +381,30 @@ impl Popup {
         }
     }
     fn group(&self, i: usize) -> Option<Category> {
-        self.all[self.filtered[i]].group
+        if self.editor.text.trim().is_empty() {
+            self.all[self.filtered[i]].group
+        } else {
+            None
+        }
     }
     fn starts_group(&self, i: usize, top: usize) -> bool {
         self.group(i).is_some() && (i == top || self.group(i) != self.group(i - 1))
     }
     pub fn rebuild(&mut self) {
         let q = Query::new(&self.editor.text);
-        let mut ranked: Vec<_> = self
-            .all
-            .iter()
-            .enumerate()
-            .filter_map(|(i, c)| Some((c.index.rank(&q)?, i)))
-            .collect();
-        ranked.sort_unstable();
-        // Keep each heading unique. Order groups by their strongest match.
         self.filtered.clear();
-        if self.list.catalog().is_some() && !q.empty() {
-            let mut groups = Vec::with_capacity(8);
-            for &(_, i) in &ranked {
-                let group = self.all[i].group;
-                if !groups.contains(&group) {
-                    groups.push(group);
-                    self.filtered.extend(
-                        ranked
-                            .iter()
-                            .map(|&(_, j)| j)
-                            .filter(|&j| self.all[j].group == group),
-                    );
-                }
-            }
+        if q.empty() {
+            self.filtered.extend(0..self.all.len());
         } else {
-            self.filtered.extend(ranked.into_iter().map(|(_, i)| i))
+            self.ranked.clear();
+            self.ranked.extend(
+                self.all
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, c)| Some((c.index.rank(&q)?, i))),
+            );
+            self.ranked.sort_unstable();
+            self.filtered.extend(self.ranked.iter().map(|&(_, i)| i));
         }
         self.hover = None;
         self.drag = None;
@@ -344,7 +420,7 @@ impl Popup {
         self.limit = 0;
         let mut h = 0;
         if self.list == List::Manage {
-            self.box_.h = 264
+            self.box_.h = self.cap
         } else {
             for i in (0..n).rev() {
                 let header =
@@ -364,19 +440,11 @@ impl Popup {
             self.box_.h = if self.limit > 0 {
                 self.cap
             } else {
-                // Keep short result sets in the same height band while editing.
-                self.reserved()
-                    + if n == 0 {
-                        66
-                    } else if n <= 2 && !q.empty() {
-                        h.max(92)
-                    } else {
-                        h
-                    }
+                (self.reserved() + if n == 0 { 36 } else { h }).min(self.cap)
             };
         }
         self.box_.y = if self.above {
-            self.anchor.y - 6 - self.box_.h
+            self.anchor.y - 6 - self.cap
         } else {
             self.anchor.y + self.anchor.h + 6
         };
@@ -418,6 +486,17 @@ impl Popup {
         while self.top < self.limit && self.cursor >= self.top + self.rows.len() {
             self.top += 1;
             self.layout_rows();
+        }
+    }
+    pub fn restore_view(&mut self, top: usize, entry: Option<usize>) {
+        self.scroll_to(top);
+        if let Some(pos) =
+            entry.and_then(|id| self.filtered.iter().position(|&i| self.all[i].id == id))
+        {
+            self.cursor = pos;
+            if self.focus == FocusPart::Results {
+                self.reveal();
+            }
         }
     }
     pub fn scroll_to(&mut self, top: usize) {
@@ -462,7 +541,7 @@ impl Popup {
     }
     pub fn index(&self, x: i32, y: i32) -> Option<usize> {
         if self.list == List::Manage {
-            return (0..6).find(|&i| (i != 5 || !self.disable_delete) && self.action(i).has(x, y));
+            return (0..self.all.len()).find(|&i| !self.disabled(i) && self.action(i).has(x, y));
         }
         self.rows.iter().find(|r| r.2.has(x, y)).map(|r| r.0)
     }
@@ -470,8 +549,20 @@ impl Popup {
         self.focus = FocusPart::Results;
         self.cursor = (self.cursor as i32 + delta)
             .clamp(0, self.filtered.len().saturating_sub(1) as i32) as usize;
-        if self.list == List::Manage && self.disable_delete {
-            self.cursor = self.cursor.min(4)
+        if self.list == List::Manage && self.disabled(self.cursor) {
+            let next = if delta > 0 {
+                self.cursor + 1
+            } else {
+                self.cursor.saturating_sub(1)
+            };
+            self.cursor = if next < self.all.len() && !self.disabled(next) {
+                next
+            } else {
+                (0..self.all.len())
+                    .filter(|i| !self.disabled(*i))
+                    .min_by_key(|i| i.abs_diff(self.cursor))
+                    .unwrap_or(0)
+            };
         }
         self.reveal();
     }
@@ -496,7 +587,7 @@ impl Popup {
         use FocusPart::*;
         self.focus = match (self.focus, reverse) {
             (Edit, false) | (Clear, true) => Results,
-            (Results, false) | (Edit, true) if self.list == List::Processes => Clear,
+            (Results, false) | (Edit, true) if self.bound => Clear,
             _ => Edit,
         };
     }
@@ -577,7 +668,12 @@ mod tests {
         assert_eq!(m.filtered.len(), 3);
         assert_eq!(m.selected, 66);
         assert_eq!(m.all[m.filtered[m.active().unwrap()]].id, 0);
-        assert_eq!(m.rows.iter().filter(|r| r.1.is_some()).count(), 1);
+        assert!(m.rows.iter().all(|r| r.1.is_none()));
+        assert!(
+            m.rows
+                .iter()
+                .all(|r| m.all[m.filtered[r.0]].group.is_some())
+        );
         m.hover = Some(2);
         m.tab(false);
         assert_eq!(m.focus, FocusPart::Results);
@@ -617,7 +713,7 @@ mod tests {
         for (id, pid) in [(1, 200), (2, 201)] {
             entries.push(Choice {
                 id,
-                index: Index::process("probe.exe", "Window", pid),
+                index: Index::process("probe.exe", "Window", pid).into(),
                 ..Default::default()
             })
         }
@@ -642,6 +738,61 @@ mod tests {
         assert_eq!(m.focus, FocusPart::Edit)
     }
     #[test]
+    fn upward_search_is_stationary() {
+        let mut l = Layout::for_rows(1080, 754, 96, 15);
+        l.reveal(14);
+        let mut p = keys(&l, Control::Key(14));
+        assert!(p.above);
+        let field = p.field();
+        for t in ["F", "1", "1", "x"] {
+            p.insert(t);
+            assert_eq!(field, p.field());
+            assert!(!p.box_.overlaps(l.at(Control::Key(14))));
+        }
+        p.clear();
+        assert_eq!(field, p.field());
+    }
+    #[test]
+    fn short_results_fit_without_moving_search() {
+        for list in [
+            List::Actions(0),
+            List::Hotkeys,
+            List::Profiles,
+            List::Processes,
+        ] {
+            for anchor in [rect(200, 80, 320, 34), rect(200, 620, 320, 34)] {
+                let layout = Layout::new(1080, 754, 96);
+                let choices = (1..=30)
+                    .map(|id| Choice {
+                        id,
+                        index: Index::process("probe.exe", "Window", id as u32 + 100).into(),
+                        ..Default::default()
+                    })
+                    .collect();
+                let mut m = Popup::new(list, anchor, &layout, choices, 18, false);
+                let field = m.field();
+                m.scroll_to(4);
+                m.focus = FocusPart::Results;
+                m.rebuild();
+                m.restore_view(4, Some(6));
+                assert_eq!((m.top, m.cursor), (4, 5));
+                for n in [2, 1, 0] {
+                    m.all.truncate(n);
+                    m.clear();
+                    m.insert("probe");
+                    assert_eq!(m.field(), field);
+                    assert_eq!(m.limit(), 0);
+                    assert_eq!(
+                        m.box_.h,
+                        m.reserved() + if n == 0 { 36 } else { n as i32 * m.height() }
+                    );
+                    assert_eq!(m.rows.len(), n);
+                    assert_eq!(m.active().is_some(), n != 0);
+                }
+            }
+        }
+    }
+    #[test]
     fn badges_are_independent_of_serialized_state() {
         let mut p = Profile::new("D4 Hero");
         p.choose_target(Binding::Everywhere, false);
@@ -649,7 +800,7 @@ mod tests {
         p.hot = 68;
         let original = p.export();
         let choice = Choice::profile(2, &p, true);
-        assert_eq!(choice.subtitle, "Work everywhere");
+        assert_eq!(choice.subtitle, "0 / 9 · Work everywhere");
         assert_eq!(choice.badge, Badge::Diablo);
         for mode in [1, 2, 3] {
             let mut edit = ProfileDialog::new(p.clone(), mode);
@@ -695,7 +846,11 @@ mod tests {
                     assert_eq!(l.hit(a.x + a.w + 2, a.y + 1), None);
                 }
                 for c in (0..MAX_ACTION_ROWS).map(Key).chain([Hot, Profile, Process]) {
+                    if let Key(i) = c {
+                        l.reveal(i);
+                    }
                     let anchor = l.at(c);
+                    assert!(l.interactive(c));
                     let mut m = if matches!(c, Profile | Process) {
                         let list = if c == Profile {
                             List::Profiles
@@ -764,6 +919,78 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn interval_edits_never_join_digits_across_invalid_input() {
+    for input in [
+        "",
+        "0",
+        "1",
+        "9",
+        "10",
+        "11",
+        "000100",
+        "499",
+        "500",
+        "501",
+        "599999",
+        "600000",
+        "600001",
+        "9999999999999",
+        "-1",
+        "-10",
+        "--1",
+        "-500",
+        "0,5",
+        "１2３",
+        "1−0",
+        &(u64::from(u32::MAX) + 1).to_string(),
+        "–1",
+        "+100",
+        "1-5",
+        "10a5",
+        "1.5",
+        "1,5",
+        "0.5",
+        "10.5",
+        "100.25",
+        "500,50",
+        "1.000",
+        " ",
+        " 1",
+        "1 ",
+        "−1",
+    ] {
+        for paste in [true, false] {
+            let mut e = Editor::default();
+            e.number("999");
+            e.anchor = 0;
+            if paste {
+                e.number(input)
+            } else {
+                e.number("");
+                for ch in input.chars() {
+                    e.number(ch.encode_utf8(&mut [0; 4]));
+                }
+            }
+            assert_eq!(e.text, input);
+            let valid = matches!(
+                input,
+                "1" | "9" | "10" | "11" | "000100" | "499" | "500" | "501" | "599999" | "600000"
+            );
+            assert_eq!(parse_interval(&e.text, false).is_some(), valid);
+            e.anchor = 0;
+            e.number("2.3");
+            e.anchor = 0;
+            e.number("-1");
+            e.move_to(0, false);
+            e.delete(true, false);
+            assert_eq!(e.text, "1");
+            e.number(&"0".repeat(500));
+            assert!(parse_interval(&e.text, false).is_none());
         }
     }
 }

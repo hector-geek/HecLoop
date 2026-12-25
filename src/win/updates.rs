@@ -11,10 +11,43 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 pub const TIMER: usize = 12;
+pub const PREPARE_TIMER: usize = 31;
+const ACK_LIMIT: Duration = Duration::from_secs(2);
+
+// A fresh channel is the operation identity. Retiring the receiver invalidates
+// all previous replies without changing the input command generation.
+struct Preparation {
+    started: Instant,
+    reply: mpsc::Receiver<bool>,
+    _wake: files::Wake,
+}
+impl Preparation {
+    fn begin(h: HWND, send: impl FnOnce(mpsc::Sender<bool>) -> bool) -> Option<Self> {
+        let wake = files::Wake::every(h, PREPARE_TIMER, 50)?;
+        let (tx, reply) = mpsc::channel();
+        let started = Instant::now();
+        send(tx).then_some(Self {
+            started,
+            reply,
+            _wake: wake,
+        })
+    }
+    fn poll(&self, now: Instant) -> Option<bool> {
+        if now.duration_since(self.started) >= ACK_LIMIT {
+            return Some(false);
+        }
+        match self.reply.try_recv() {
+            Ok(idle) => Some(idle),
+            Err(mpsc::TryRecvError::Disconnected) => Some(false),
+            Err(mpsc::TryRecvError::Empty) => None,
+        }
+    }
+}
+
 fn schedule_timer(delay: u64, set: impl FnOnce(u32) -> usize) -> bool {
     set(delay.saturating_mul(1000).clamp(1, i32::MAX as u64) as u32) != 0
 }
@@ -180,6 +213,7 @@ pub struct Updates {
     pub auto: bool,
     pub timer_failed: bool,
     pub ready: Option<Ready>,
+    preparation: Option<Preparation>,
     job: Option<Job>,
     watch: Option<guard::Watch>,
     manual: bool,
@@ -198,6 +232,7 @@ impl Updates {
             timer_failed: false,
             auto,
             ready: None,
+            preparation: None,
             job: None,
             watch: None,
             manual: false,
@@ -500,6 +535,7 @@ impl App {
         }
     }
     pub fn pause_updates(&mut self) {
+        self.cancel_preparation();
         unsafe {
             KillTimer(self.h, TIMER);
         }
@@ -659,9 +695,9 @@ impl App {
                 self.update_ui();
                 return;
             }
-            self.worker.send(worker::Command::Stop);
-            self.running = false;
-            self.state = 0;
+            if !self.request_engine(worker::Command::Stop, true) {
+                return;
+            }
             self.sync_tray();
             self.refresh_help();
             self.redraw();
@@ -811,7 +847,9 @@ impl App {
                             self.updates.startup = false;
                         }
                     }
-                    self.arm_timer();
+                    if self.updates.state != Preparing {
+                        self.arm_timer();
+                    }
                     break;
                 }
                 _ => {}
@@ -832,21 +870,33 @@ impl App {
             || self.file_job.is_some()
             || self.down.is_some()
     }
+    fn input_idle(&self) -> bool {
+        !self.running
+            && !self.stop_pending
+            && self.command_started.is_none()
+            && self.state == 0
+            && self.worker.status() == Some(0)
+    }
     pub fn consider_install(&mut self) {
+        if self.updates.state != Pending {
+            return;
+        }
         let Some(file) = self.updates.ready else {
             return;
         };
         let manual = self.updates.manual;
-        if !self.updates.original
+        if self.exiting
+            || self.ending_session
+            || !self.input_idle()
+            || !self.updates.original
             || self.updates.deferred == Some(file.version)
-            || self.running
             || self.suspended
             || !(manual || file.auto && self.updates.auto)
         {
             self.updates.watch = None;
             return;
         }
-        if self.updates.locked() || self.updates.job.is_some() {
+        if self.updates.job.is_some() {
             return;
         }
         let target = &self.cfg.active().target;
@@ -889,19 +939,44 @@ impl App {
         unsafe {
             KillTimer(self.h, TIMER);
         }
-        // Never send this command while armed, including waiting for focus.
-        if !self.worker.try_send(worker::Command::PrepareInstall) {
-            self.released(false);
+        self.updates.preparation = Preparation::begin(self.h, |tx| {
+            self.worker.try_send(worker::Command::PrepareInstall(tx))
+        });
+        if self.updates.preparation.is_none() {
+            self.cancel_preparation();
         }
     }
-    pub fn released(&mut self, idle: bool) {
+    pub fn cancel_preparation(&mut self) {
+        if self.updates.state == Preparing {
+            self.updates.preparation = None;
+            self.updates.startup = false;
+            self.updates.reset_install();
+            self.updates.state = Failed(Error::Cancelled);
+            self.arm_timer();
+            self.update_ui();
+        }
+    }
+    pub fn prepare_event(&mut self) {
         if self.updates.state != Preparing {
             return;
         }
-        let target = self.cfg.active().target.clone();
-        let Some(file) = self.updates.ready else {
+        let Some(operation) = &self.updates.preparation else {
+            self.cancel_preparation();
             return;
         };
+        let Some(idle) = operation.poll(Instant::now()) else {
+            return;
+        };
+        let Some(file) = self.updates.ready else {
+            self.cancel_preparation();
+            return;
+        };
+        if !idle || !self.input_idle() || self.updates.deferred == Some(file.version) {
+            self.cancel_preparation();
+            return;
+        }
+        self.updates.preparation = None;
+        let target = self.cfg.active().target.clone();
         let automatic = !self.updates.manual;
         let startup = std::mem::take(&mut self.updates.startup);
         let allowed = match permission(&target, self.running, self.suspended, !automatic, startup) {
@@ -914,21 +989,25 @@ impl App {
             _ => false,
         };
         self.updates.watch = None;
-        let result =
-            if !idle || !allowed || self.editing() || automatic && !registry::auto_updates() {
-                Err(Error::Cancelled)
+        let result = if self.exiting
+            || self.ending_session
+            || !allowed
+            || self.editing()
+            || automatic && (!file.auto || !self.updates.auto || !registry::auto_updates())
+        {
+            Err(Error::Cancelled)
+        } else {
+            self.commit_interval();
+            self.remember();
+            if !self.flush() {
+                Err(Error::Storage)
             } else {
-                self.commit_interval();
-                self.remember();
-                if !self.flush() {
-                    Err(Error::Storage)
-                } else {
-                    self.updates.spawn(self.h, automatic, move |_, _| {
-                        install::launch(file, &target, automatic, automatic && !startup)?;
-                        Ok(Outcome::Handoff)
-                    })
-                }
-            };
+                self.updates.spawn(self.h, automatic, move |_, _| {
+                    install::launch(file, &target, automatic, automatic && !startup)?;
+                    Ok(Outcome::Handoff)
+                })
+            }
+        };
         match result {
             Ok(()) => self.updates.state = Installing,
             Err(e) => {
@@ -985,4 +1064,191 @@ fn validation_reuses_only_a_tagged_response_and_withdrawal_clears_the_offer() {
         fetch(true, None, &cache, &cancelled, |_| panic!()),
         Err(Error::Cancelled)
     ));
+}
+
+#[cfg(test)]
+mod preparation_tests {
+    use super::*;
+
+    fn window() -> HWND {
+        let h = unsafe {
+            CreateWindowExW(
+                0,
+                wide("STATIC").as_ptr(),
+                null(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                null_mut(),
+                null_mut(),
+                null(),
+            )
+        };
+        assert!(!h.is_null());
+        h
+    }
+    fn request(h: HWND) -> (Preparation, mpsc::Sender<bool>) {
+        let mut sender = None;
+        let wait = Preparation::begin(h, |tx| {
+            sender = Some(tx);
+            true
+        })
+        .unwrap();
+        (wait, sender.unwrap())
+    }
+    #[test]
+    fn replies_are_private_single_use_and_deadline_bound() {
+        let h = window();
+        for _ in 0..100 {
+            assert!(Preparation::begin(null_mut(), |_| panic!("sent without timer")).is_none());
+            assert!(Preparation::begin(h, |_| false).is_none());
+            let (cancelled, late) = request(h);
+            drop(cancelled);
+            let (pending, tx) = request(h);
+            let start = pending.started;
+            assert!(late.send(true).is_err());
+            assert_eq!(pending.poll(start), None);
+            assert_eq!(pending.poll(start + Duration::from_millis(50)), None);
+            tx.send(true).unwrap();
+            // No window message is needed. A duplicate wake cannot replay the reply.
+            assert_eq!(
+                pending.poll(start + Duration::from_millis(1999)),
+                Some(true)
+            );
+            assert_eq!(pending.poll(start + Duration::from_millis(1999)), None);
+            drop(pending);
+            let (expired, tx) = request(h);
+            tx.send(true).unwrap();
+            assert_eq!(expired.poll(expired.started + ACK_LIMIT), Some(false));
+            drop(expired);
+            assert!(tx.send(true).is_err());
+            let (failed, tx) = request(h);
+            tx.send(false).unwrap();
+            assert_eq!(failed.poll(failed.started), Some(false));
+            drop(failed);
+            let (missing, tx) = request(h);
+            drop(tx);
+            assert_eq!(missing.poll(missing.started), Some(false));
+            drop(missing);
+            let (retry, tx) = request(h);
+            tx.send(true).unwrap();
+            assert_eq!(retry.poll(retry.started), Some(true));
+            drop(retry);
+            assert_eq!(unsafe { KillTimer(h, PREPARE_TIMER) }, 0);
+        }
+        unsafe {
+            DestroyWindow(h);
+        }
+    }
+    #[test]
+    fn reordered_wakes_cannot_authorize_another_attempt() {
+        let h = window();
+        let mut seed = 0x350a11u32;
+        for _ in 0..1024 {
+            let (attempt, tx) = request(h);
+            let start = attempt.started;
+            let mut active = Some(attempt);
+            let mut sent = None;
+            let mut count = 0;
+            let mut cancelled = false;
+            for tick in 0..=24 {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                match seed >> 29 {
+                    0 => {
+                        cancelled = true;
+                        active = None;
+                    }
+                    1 | 2 if sent.is_none() => {
+                        let idle = seed & 1 != 0;
+                        assert_eq!(tx.send(idle).is_ok(), active.is_some());
+                        sent = Some(idle);
+                    }
+                    _ => (),
+                }
+                let elapsed = Duration::from_millis(tick * 100);
+                if (tick == 24 || seed & 4 != 0)
+                    && let Some(done) = active.as_ref().and_then(|p| p.poll(start + elapsed))
+                {
+                    assert_eq!(
+                        done,
+                        !cancelled && sent == Some(true) && elapsed < ACK_LIMIT
+                    );
+                    count += usize::from(done);
+                    active = None;
+                }
+            }
+            assert!(active.is_none() && count <= 1);
+            assert!(tx.send(true).is_err());
+            assert_eq!(unsafe { KillTimer(h, PREPARE_TIMER) }, 0);
+        }
+        unsafe {
+            DestroyWindow(h);
+        }
+    }
+    #[test]
+    fn worker_answers_without_changing_input_generation() {
+        let h = window();
+        let worker = worker::Worker::new(h).unwrap();
+        for _ in 0..100 {
+            let (tx, rx) = mpsc::channel();
+            assert!(worker.try_send(worker::Command::PrepareInstall(tx)));
+            assert_eq!(rx.recv_timeout(ACK_LIMIT), Ok(true));
+            assert_eq!(worker.status(), Some(0));
+        }
+        drop(worker);
+        unsafe {
+            DestroyWindow(h);
+        }
+    }
+    #[test]
+    fn pending_requires_an_eligible_policy_event() {
+        for mode in [Binding::Unselected, Binding::Everywhere] {
+            assert_eq!(
+                permission(&mode, false, false, false, false),
+                Permission::Wait
+            );
+            assert_eq!(
+                permission(&mode, false, false, true, false),
+                Permission::Direct
+            );
+            assert_eq!(
+                permission(&mode, false, false, false, true),
+                Permission::Direct
+            );
+        }
+        for mode in [
+            Binding::Poe,
+            Binding::Diablo,
+            Binding::Manual("Client.exe".into()),
+        ] {
+            for manual in [false, true] {
+                assert_eq!(
+                    permission(&mode, false, false, manual, false),
+                    Permission::Watch
+                );
+                assert_eq!(
+                    permission(&mode, false, true, manual, false),
+                    Permission::Wait
+                );
+                assert_eq!(
+                    permission(&mode, true, false, manual, false),
+                    if manual {
+                        Permission::ConfirmStop
+                    } else {
+                        Permission::Wait
+                    }
+                );
+            }
+        }
+        for ms in [1000, 15000, 29000, 30000, 31000] {
+            let mut grace = hecloop::update_policy::Grace::default();
+            assert_eq!(grace.observe(0, true), Some(30000));
+            assert_eq!(grace.observe(ms, false), None);
+            assert_eq!(grace.observe(ms + 1, true), Some(30000));
+            assert_eq!(grace.observe(ms + 30001, true), Some(0));
+        }
+    }
 }

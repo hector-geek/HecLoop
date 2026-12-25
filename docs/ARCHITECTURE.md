@@ -43,9 +43,9 @@ The library tests cover scheduler and version behavior. [`tests/regression.rs`](
 
 ## Help, icons and privacy
 
-[Help](../src/win/help.rs) uses the main window's canvas and input events. The **?** button opens the overlay. Use the arrow keys, Tab, Enter and Escape to navigate it. The expandable troubleshooting section uses the active profile and automation state. For a restricted target, a window event subscription exists only while this section is expanded. A background window, a minimized window and a confirmed process exit are distinct states. No input statistics are accumulated. Only explicit actions can open HTTPS links through the shell.
+[Help](../src/win/help.rs) uses the main window's canvas and input events. The **?** button opens the overlay. Use the arrow keys, Tab, Enter and Escape to navigate it. The footer explains unavailable actions and shows interval errors. No input statistics are accumulated. Only explicit actions can open HTTPS links through the shell.
 
-[Transitions](../src/motion.rs) use monotonic time. A reversal starts at the current value. The main window shares a timer across control fades, the hint bar, theme changes, dialogs and Help. The tray popup owns its own short-lived transitions. Each timer stops when its queue is empty. GDI reuses stock brush and pen objects on the private memory DC. The renderer clips updates to damaged areas, including the final icon pass.
+[Transitions](../src/motion.rs) use monotonic time. A reversal starts at the current value. The main window shares a timer across control fades, list transitions, theme changes, dialogs and Help. The tray popup owns its own short-lived transitions. Each timer stops when its queue is empty. GDI reuses stock brush and pen objects on the private memory DC. The renderer clips updates to damaged areas, including the final icon pass.
 
 [Tray](../src/win/tray.rs) caches icon handles by role and size. State, language, DPI or a shell restart can refresh the icon. The window class, restore message and named locks retain their old identifiers to coordinate with 3.0.1. See [migration](UPDATES.md).
 
@@ -57,7 +57,7 @@ The [schedule](../src/update_policy.rs) stores the last successful check, valida
 
 The [installation guard](../src/win/guard.rs) waits on process handles, rescans for other clients and observes window creation during a 30-second grace period. The input worker acknowledges idle state and key release before handoff. The helper checks the saved binding, process snapshot and file again before replacement. No game, window or profile data goes into the update request.
 
-The window keeps the native resizing and system commands without a Windows caption. [Transitions](../src/motion.rs) use elapsed time, a 180 ms grace period for hint gaps and a timer only while work is pending. After device loss the renderer retries on a later paint. Shell enumeration and profile file transfers use short-lived workers.
+The window keeps the native resizing and system commands without a Windows caption. [Transitions](../src/motion.rs) use elapsed time and a timer only while work is pending. Footer hints follow the pointer immediately. After device loss the renderer retries on a later paint. Shell enumeration and profile file transfers use short-lived workers.
 
 ## Profile binding
 
@@ -91,13 +91,13 @@ The registry reads TKC3 v1–5 and import reads TKP3 v1–4. Variable counts, bl
 
 ## Search, selection and profile icons
 
-[Search](../src/search.rs) builds a local index of allowed entries when a list opens. Exact visible names precede technical names and synonyms, then prefixes, substrings, groups and alternate-layout matches. Each group follows its strongest match. Ties retain catalog order. [Dropdown state](../src/win/dropdown.rs) separates UTF-8 cursor and selection boundaries, hover, keyboard position and stored ID. Painting and hit testing use the same visible row rectangles. Only a visible result can be accepted. Mouse scrolling and keyboard navigation stay inside the popup.
+[Search](../src/search.rs) caches the immutable action and activation terms for each language. The process and profile indexes belong to the list snapshot. Results sort by exact match, prefix, word start, substring, synonym and category. Alternate-layout matches follow direct matches. Ties retain catalog order. [Dropdown state](../src/win/dropdown.rs) separates UTF-8 cursor and selection boundaries, hover, keyboard position and stored ID. Painting and hit testing use the same visible row rectangles. Only a visible result can be accepted. Mouse scrolling and keyboard navigation stay inside the popup.
 
 A scan updates the process entries without replacing the editor. Reopening during a pending scan discards its results and requests fresh data. Selection checks the live process, PID, creation time and executable path. A heading or window title cannot authorize automation. Icons use the explicit game mode, then a recognized manual image, then whole name tokens. An ambiguous name stays neutral. Icons are computed in memory and reuse the settings glyphs. The header uses the measured brand width, content origin and remaining space before the window controls.
 
 ## Timing and Low load mode
 
-The profile stores raw intervals and the preference in bit 7 of the mode byte. Profile::low_load also applies the target policy. PoE auto-detection and recognized manual clients share the game classifier. Focus changes do not alter the policy. The editor and engine use Row::effective_ms. The worker receives a validated snapshot. Draft edits do not change the profile.
+The profile stores raw intervals and the preference in bit 7 of the mode byte. Profile::low_load also applies the target policy. PoE auto-detection and recognized manual clients share the game classifier. Focus changes do not alter the policy. The editor validates the full draft against the saved interval range. The readout and the engine use Row::effective_ms. The worker receives a validated snapshot. Draft edits do not change the profile.
 
 Both modes use up to 15 clocks on one worker. Before sending, the worker checks the key, target and command generation. Stop invalidates the session before waking the worker. Pending releases take priority. In standard mode a bit set merges identical repeats in one pass. Clocks keep their phase unless less than half a period remains after a late wake. Focus recovery starts a fresh phase.
 
@@ -111,7 +111,7 @@ The action and activation lists share one geometry calculation. At a change of v
 
 A profile owns a vector of 1–15 rows. At start the engine copies them into a fixed array of 15 slots. A structure edit saves before replacing the live model. Renaming uses the icon dictionary only while the target is automatic. Choosing or clearing a target manually clears that flag. Legacy targets remain explicit.
 
-Layout::for_rows computes controls for two layouts. With 1–5 rows the settings span two columns below the controls. Reflow samples the current geometry on the UI timer. A departing row cannot receive clicks. Disabling animation applies the final geometry immediately.
+Layout::for_rows sizes the two columns from the client area. Only the row viewport scrolls. Reflow samples the current geometry on the UI timer. A departing row cannot receive clicks. Disabling animation applies the final geometry immediately.
 
 ## Targets and background work
 

@@ -7,7 +7,7 @@ use std::{
 };
 use windows_sys::Win32::UI::Controls::Dialogs::*;
 pub enum Transfer {
-    Import(Option<Box<Profile>>),
+    Import(Result<Box<Profile>, ReadError>),
     Export(bool),
 }
 // A job owns a low-frequency completion fallback. Set it before spawning:
@@ -19,7 +19,10 @@ pub const UPDATE_JOB: usize = 22;
 pub struct Wake(HWND, usize);
 impl Wake {
     pub fn new(h: HWND, id: usize) -> Option<Self> {
-        if h.is_null() || unsafe { SetTimer(h, id, 750, None) } == 0 {
+        Self::every(h, id, 750)
+    }
+    pub fn every(h: HWND, id: usize, ms: u32) -> Option<Self> {
+        if h.is_null() || unsafe { SetTimer(h, id, ms, None) } == 0 {
             return None;
         }
         Some(Self(h, id))
@@ -110,14 +113,71 @@ pub fn choose(h: HWND, save: bool) -> Option<PathBuf> {
         Some(PathBuf::from(OsString::from_wide(&path[..end])))
     }
 }
-pub fn import(p: PathBuf) -> Option<Profile> {
-    let mut b = Vec::new();
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReadError {
+    Missing,
+    Denied,
+    Read,
+    Format(hecloop::profiles::ProfileError),
+}
+impl ReadError {
+    pub fn message(&self, en: bool) -> &'static str {
+        use hecloop::profiles::ProfileError::*;
+        let (ru, eng) = match self {
+            Self::Missing => ("Файл не найден", "File not found"),
+            Self::Denied => ("Нет доступа к файлу", "Access denied"),
+            Self::Read => ("Не удалось прочитать файл", "Could not read the file"),
+            Self::Format(Empty) => ("Пустой файл", "The file is empty"),
+            Self::Format(Unknown) => ("Неизвестный формат файла", "Unknown file format"),
+            Self::Format(Version) => (
+                "Версия профиля не поддерживается",
+                "Unsupported profile version",
+            ),
+            Self::Format(Corrupt) => ("Данные профиля повреждены", "Invalid profile data"),
+            Self::Format(Integrity) => (
+                "Контрольная сумма не совпадает",
+                "Profile checksum mismatch",
+            ),
+        };
+        if en { eng } else { ru }
+    }
+}
+pub fn import(p: PathBuf) -> Result<Profile, ReadError> {
+    let mut bytes = Vec::new();
+    let io = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::NotFound => ReadError::Missing,
+        std::io::ErrorKind::PermissionDenied => ReadError::Denied,
+        _ => ReadError::Read,
+    };
     std::fs::File::open(p)
-        .ok()?
+        .map_err(io)?
         .take(1024)
-        .read_to_end(&mut b)
-        .ok()?;
-    Profile::import(&b)
+        .read_to_end(&mut bytes)
+        .map_err(io)?;
+    Profile::parse_file(&bytes).map_err(ReadError::Format)
+}
+pub fn dropped(handle: WPARAM) -> Option<PathBuf> {
+    use windows_sys::Win32::UI::Shell::*;
+    unsafe {
+        let h = handle as HDROP;
+        let path = (|| {
+            if DragQueryFileW(h, u32::MAX, null_mut(), 0) != 1 {
+                return None;
+            }
+            let n = DragQueryFileW(h, 0, null_mut(), 0);
+            if !(1..32768).contains(&n) {
+                return None;
+            }
+            let mut data = vec![0u16; n as usize + 1];
+            if DragQueryFileW(h, 0, data.as_mut_ptr(), n + 1) != n {
+                return None;
+            }
+            let p = PathBuf::from(OsString::from_wide(&data[..n as usize]));
+            p.extension()?.eq_ignore_ascii_case("tkc").then_some(p)
+        })();
+        DragFinish(h);
+        path
+    }
 }
 pub fn export(p: PathBuf, profile: &Profile) -> std::io::Result<()> {
     let tmp = p.with_extension(format!("hecloop.{}.tmp", std::process::id()));
@@ -141,12 +201,12 @@ fn file_roundtrip() {
         std::env::temp_dir().join(format!("hecloop-{}-{}.tkc", std::process::id(), counter()));
     let p = Profile::new("Новое имя");
     export(path.clone(), &p).unwrap();
-    assert_eq!(import(path.clone()), Some(p));
+    assert_eq!(import(path.clone()), Ok(p));
     let mut q = Profile::new("Second");
     q.rows.push(q.rows[0]);
     q.rows[9].ms = 1;
     export(path.clone(), &q).unwrap();
-    assert_eq!(import(path.clone()), Some(q.clone()));
+    assert_eq!(import(path.clone()), Ok(q.clone()));
     for hot in [66, 68, 106, 107, 108, 109, 110] {
         q.hot = hot;
         q.rows[7].key = 114;
@@ -157,7 +217,7 @@ fn file_roundtrip() {
     }
     q.low_load_mode_enabled = true;
     export(path.clone(), &q).unwrap();
-    assert_eq!(import(path.clone()), Some(q));
+    assert_eq!(import(path.clone()), Ok(q));
     std::fs::remove_file(path).unwrap();
 }
 
@@ -191,10 +251,13 @@ fn file_errors_do_not_replace_existing_data() {
         counter()
     ));
     let p = Profile::new("Тест");
-    assert!(import(path.clone()).is_none());
+    assert_eq!(import(path.clone()), Err(ReadError::Missing));
     assert!(export(path.join("absent.tkc"), &p).is_err());
     std::fs::write(&path, b"invalid").unwrap();
-    assert!(import(path.clone()).is_none());
+    assert_eq!(
+        import(path.clone()),
+        Err(ReadError::Format(ProfileError::Unknown))
+    );
     let busy = path.with_extension(format!("hecloop.{}.tmp", std::process::id()));
     std::fs::write(&busy, b"busy").unwrap();
     assert!(export(path.clone(), &p).is_err());

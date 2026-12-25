@@ -159,10 +159,12 @@ pub struct App {
     pub confirm_exit: bool,
     pub pins: [processes::Selection; SLOTS],
     pub popup: Option<Popup>,
+    pub closing: Option<Popup>,
     pub badge: Badge,
     pub profile_dialog: Option<ProfileDialog>,
-    pub interval: Option<(usize, String)>,
+    pub interval: Option<(usize, Editor)>,
     pub interval_invalid: bool,
+    pub row_drag: Option<i32>,
     pub notice: String,
     pub info: Option<help::Panel>,
     pub updates: updates::Updates,
@@ -175,6 +177,11 @@ pub struct App {
     pub taskmsg: u32,
     pub restoremsg: u32,
     pub suspended: bool,
+    pub stop_pending: bool,
+    pub command_started: Option<std::time::Instant>,
+    pub exiting: bool,
+    pub ending_session: bool,
+    pub unconfirmed: Option<std::time::Instant>,
     pub asleep: bool,
     pub locked_session: bool,
     pub high: u16,
@@ -217,6 +224,9 @@ impl App {
         ][i - LOW_LOAD_SETTING]
     }
     pub fn available(&self, c: Control) -> bool {
+        if matches!(c, Start) && (self.state == 3 || self.stop_pending) {
+            return false;
+        }
         if self.file_job.is_some() && !matches!(c, Minimize | Maximize | Close) {
             return false;
         }
@@ -274,30 +284,10 @@ impl App {
             return &self.notice;
         }
         if self.interval_invalid {
-            let low = self.cfg.active().low_load();
-            if low
-                && self
-                    .interval
-                    .as_ref()
-                    .and_then(|(_, text)| text.parse::<u32>().ok())
-                    .is_some_and(|ms| ms < MIN_KEY_INTERVAL_MS)
-            {
-                return self.l(
-                    "В режиме низкой нагрузки минимальный интервал составляет 500 мс.",
-                    "The minimum interval in Low load mode is 500 ms.",
-                );
-            }
-            return if low {
-                self.l(
-                    "Введите целое число от 500 до 600 000 мс. Esc отменяет ввод.",
-                    "Enter a whole number from 500 to 600,000 ms. Esc cancels the edit.",
-                )
-            } else {
-                self.l(
-                    "Введите целое число от 1 до 600 000 мс. Esc отменяет ввод.",
-                    "Enter a whole number from 1 to 600,000 ms. Esc cancels the edit.",
-                )
-            };
+            return self.l(
+                "Введите целое число от 1 до 600 000 мс. Esc отменяет ввод.",
+                "Enter a whole number from 1 to 600,000 ms. Esc cancels the edit.",
+            );
         }
         let hint = if self.keyboard {
             self.focus
@@ -306,6 +296,14 @@ impl App {
         };
         let profile = self.cfg.active();
         match hint {
+            Some(Interval(i)) if profile.rows.get(i).is_some_and(|r| r.hold) => self.l(
+                "Интервал не используется во время удержания.",
+                "Intervals are not used while holding a key.",
+            ),
+            Some(Key(_)) if self.running => self.l(
+                "Остановите автоматизацию для изменения действия.",
+                "Stop automation to change this action.",
+            ),
             Some(Setting(LOW_LOAD_SETTING)) if profile.requires_low_load() => {
                 language::forced(self.cfg.en)
             }
@@ -320,6 +318,15 @@ impl App {
             Some(On(i) | Hold(i)) if !profile.rows[i].assigned() => {
                 self.l("Сначала выберите клавишу.", "Select a key first.")
             }
+            Some(Hold(i)) if !self.available(Hold(i)) && !self.running => self.l(
+                "Прокрутку нельзя удерживать.",
+                "Wheel actions cannot be held.",
+            ),
+            Some(c) if self.running && !self.available(c) => self.l(
+                "Сначала остановите автоматизацию.",
+                "Stop automation before changing this setting.",
+            ),
+            Some(Theme(_)) if !self.keyboard => "",
             Some(c) => language::tip(c, self.cfg.en),
             None => "",
         }
@@ -334,7 +341,7 @@ impl App {
         self.settle_rows();
         self.cancel_tip();
         self.motion.reset();
-        self.settle_details();
+        self.closing = None;
         self.hover = None;
         if self.motion_timer.take().is_some() {
             unsafe {
@@ -352,7 +359,9 @@ impl App {
     pub(super) fn schedule_motion(&mut self) {
         let next = if self.hidden {
             None
-        } else if self.reflow.is_some() {
+        } else if self.reflow.is_some()
+            || self.popup.as_ref().is_some_and(|p| p.resize_from.is_some())
+        {
             Some(15)
         } else {
             self.motion.delay(std::time::Instant::now())
@@ -368,7 +377,7 @@ impl App {
             }
             self.motion.reset();
             self.settle_rows();
-            self.settle_details();
+
             self.redraw();
         }
         if self.motion_timer.take().is_some() {
@@ -379,15 +388,21 @@ impl App {
     }
     pub fn tick_motion(&mut self) {
         let now = std::time::Instant::now();
+        if let Some(menu) = &mut self.popup
+            && let Some((at, h)) = menu.resize_from
+        {
+            if at.elapsed().as_millis() >= 115 {
+                menu.resize_from = None
+            }
+            let d = menu.box_;
+            self.damage(Rect { h: d.h.max(h), ..d }.inset(-5))
+        }
         let mut rows = 0u16;
         let mut help = false;
         let mut full = false;
         if let Some(flow) = &self.reflow {
             // When the other cards don't move, only the action card needs repainting.
-            let local = flow.from.left == flow.to.left
-                && flow.from.settings == flow.to.settings
-                && flow.from.split == flow.to.split
-                && flow.from.content == 1.;
+            let local = flow.from.left == flow.to.left && flow.from.settings == flow.to.settings;
             let elapsed = now
                 .saturating_duration_since(flow.start)
                 .as_millis()
@@ -403,7 +418,7 @@ impl App {
                 full = true;
             }
         }
-        let mut details = false;
+
         // Sample the layout before borrowing the fade list. Taking Motion resets enabled.
         let mut motion = std::mem::take(&mut self.motion);
         motion.tick(now, |part| {
@@ -416,7 +431,12 @@ impl App {
             } else {
                 match part {
                     Part::Footer => self.foot(),
-                    Part::Details => details = true,
+                    Part::Erase => {
+                        if let Some(menu) = &self.popup {
+                            self.damage(menu.erase())
+                        }
+                    }
+
                     Part::Help => help = true,
                     Part::Run => {
                         self.damage_control(Start);
@@ -425,7 +445,7 @@ impl App {
                     }
                     Part::Palette | Part::Dialog => full = true,
                     Part::Menu => {
-                        if let Some(menu) = &self.popup {
+                        if let Some(menu) = self.popup.as_ref().or(self.closing.as_ref()) {
                             self.damage(menu.box_.inset(-4));
                             if let Some(c) = self.focus {
                                 self.damage(self.layout.at(c));
@@ -437,8 +457,8 @@ impl App {
             }
         });
         self.motion = motion;
-        if details {
-            self.sample_details(now);
+        if self.motion.value(Part::Menu, false, now) <= 0. {
+            self.closing = None;
         }
         if full {
             self.redraw()
@@ -455,10 +475,7 @@ impl App {
     }
     fn hover_to(&mut self, next: Option<Control>) {
         let old = self.hover;
-        let old_text = self.hint();
-        let repaint = !self.notice.is_empty()
-            || matches!(next, Some(Interval(_))) && self.cfg.active().low_load()
-            || next.is_some_and(|c| language::tip(c, self.cfg.en) != old_text);
+        let repaint = old != next;
         self.motion.point(old, next, std::time::Instant::now());
         self.hover = next;
         self.schedule_motion();
@@ -599,6 +616,7 @@ impl App {
             self.commit_interval();
             self.flush();
             self.hidden = true;
+            self.reset_motion();
             self.slide = None;
             unsafe {
                 KillTimer(self.h, 11);
@@ -621,6 +639,8 @@ impl App {
         self.tray.dismiss();
         self.fit_work_area();
         self.apply_theme();
+        self.resize();
+        self.prime();
         unsafe {
             ShowWindow(
                 self.h,
@@ -630,6 +650,9 @@ impl App {
                     SW_RESTORE
                 },
             );
+            if let Some(canvas) = &self.canvas {
+                canvas.present_first(self.h)
+            }
             SetForegroundWindow(self.h);
         }
         self.resize();
@@ -676,7 +699,12 @@ impl App {
                 return;
             }
             let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(self.h).max(96);
+            let first = self.layout.first;
             self.layout = Layout::for_rows(r.right, r.bottom, dpi, self.cfg.active().rows.len());
+            self.layout.scroll_to(first);
+            if let Some((i, _)) = &self.interval {
+                self.layout.reveal(*i)
+            }
             if self.popup.is_some() {
                 self.close_popup()
             }
@@ -727,7 +755,7 @@ impl App {
             return true;
         };
         let i = *i;
-        let Some(ms) = parse_interval(text, self.cfg.active().low_load()) else {
+        let Some(ms) = parse_interval(&text.text, false) else {
             self.interval_invalid = true;
             self.focus = Some(Interval(i));
             self.damage_control(Interval(i));
@@ -741,29 +769,144 @@ impl App {
         self.discard_interval();
         true
     }
+    pub(super) fn interval_editor(&mut self, i: usize) -> &mut Editor {
+        let ms = self.cfg.active().rows[i].ms;
+        &mut self
+            .interval
+            .get_or_insert_with(|| {
+                let text = ms.to_string();
+                (
+                    i,
+                    Editor {
+                        caret: text.len(),
+                        text,
+                        ..Default::default()
+                    },
+                )
+            })
+            .1
+    }
+    fn draft_changed(&mut self, i: usize) {
+        self.interval_invalid = self
+            .interval
+            .as_ref()
+            .is_some_and(|(_, e)| !e.text.is_empty() && parse_interval(&e.text, false).is_none());
+        self.clear_notice();
+        self.damage_control(Interval(i));
+        self.foot()
+    }
     pub(super) fn paste_interval(&mut self, i: usize, text: &str) {
-        if !self.available(Interval(i)) {
+        if self.available(Interval(i)) {
+            self.interval_editor(i).number(text);
+            self.draft_changed(i)
+        }
+    }
+    pub fn stop_watch(&mut self) {
+        self.command_started = None;
+        unsafe {
+            KillTimer(self.h, 30);
+        }
+    }
+    fn engine_failure(&mut self) {
+        self.stop_watch();
+        if self.state == 3 {
             return;
         }
-        let text = text.trim();
-        let draft = &mut self.interval.get_or_insert((i, String::new())).1;
-        if self.interval_invalid {
-            draft.clear();
-        }
-        if text.is_empty()
-            || !text.bytes().all(|c| c.is_ascii_digit())
-            || draft.len() + text.len() > 6
+        self.running = false;
+        self.stop_pending = false;
+        self.state = 3;
+        self.cancel_preparation();
+        self.reset_install();
+        self.transition(Part::Run, false, 120);
+        self.sync_tray();
+        self.refresh_help();
+        self.warning(
+            "Ошибка автоматизации. Перезапустите HecLoop.",
+            "Input engine failed. Restart HecLoop.",
+        );
+        self.redraw();
+    }
+    pub fn request_engine(&mut self, cmd: worker::Command, stop: bool) -> bool {
+        let start = matches!(cmd, worker::Command::Start(..));
+        if self.state == 3
+            || self.stop_pending
+            || start
+                && (self.updates.locked() || self.exiting || self.ending_session || self.state == 5)
         {
-            draft.clear();
-            self.interval_invalid = true;
-        } else {
-            draft.push_str(text);
-            self.interval_invalid = false;
+            return false;
         }
-        self.damage_control(Interval(i));
-        self.foot();
+        // A lost PostMessage cannot strand a transition. This timer is
+        // disarmed on acknowledgment and never runs in steady state.
+        self.command_started = Some(std::time::Instant::now());
+        if unsafe { SetTimer(self.h, 30, 50, None) } == 0 || !self.worker.try_send(cmd) {
+            self.worker.try_send(worker::Command::Stop);
+            self.engine_failure();
+            return false;
+        }
+        self.running = true;
+        self.stop_pending = stop;
+        self.state = if start { 6 } else { 7 };
+        self.sync_tray();
+        self.redraw();
+        true
+    }
+    pub fn engine_event(&mut self) {
+        if self.state == 3 {
+            return;
+        }
+        let code = match self.worker.status() {
+            Some(code) => code,
+            None if self
+                .command_started
+                .is_some_and(|at| at.elapsed().as_secs() >= 2) =>
+            {
+                self.worker.try_send(worker::Command::Stop);
+                3
+            }
+            None => return,
+        };
+        self.stop_watch();
+        if code == 3 {
+            self.engine_failure();
+            if self.exiting {
+                self.close_failed();
+            }
+            return;
+        }
+        if code == 5 {
+            self.stop_pending = false;
+            self.running = true;
+            self.reset_install();
+        }
+        let stopped = code == 0 && self.stop_pending;
+        if stopped {
+            self.running = false;
+            self.stop_pending = false;
+            self.transition(Part::Run, false, 120);
+        }
+        self.state = if code == 0 && self.running && self.suspended {
+            2
+        } else {
+            code
+        };
+        self.refresh_help();
+        self.sync_tray();
+        self.redraw();
+        if self.exiting {
+            if stopped {
+                self.finish_close(false);
+            } else if code == 5 {
+                self.close_failed();
+            }
+        } else if stopped {
+            self.unconfirmed = None;
+            self.consider_install();
+        }
     }
     pub fn toggle(&mut self) {
+        if self.exiting || self.ending_session || self.state == 3 || self.stop_pending {
+            return;
+        }
         if self.updates.locked() {
             return;
         }
@@ -780,9 +923,9 @@ impl App {
             return;
         }
         if self.running {
-            self.worker.send(worker::Command::Stop);
-            self.running = false;
-            self.state = 0;
+            if !self.request_engine(worker::Command::Stop, true) {
+                return;
+            }
         } else {
             if let Err(e) = self.cfg.active().check() {
                 self.assignment_warning(e);
@@ -795,12 +938,15 @@ impl App {
             if !self.flush() {
                 return;
             }
-            self.running = true;
-            self.state = 2;
-            self.worker.send(worker::Command::Start(
-                self.cfg.active().clone(),
-                self.pins[self.cfg.current].clone(),
-            ));
+            if !self.request_engine(
+                worker::Command::Start(
+                    self.cfg.active().clone(),
+                    self.pins[self.cfg.current].clone(),
+                ),
+                false,
+            ) {
+                return;
+            }
         }
         self.reset_install();
         self.transition(Part::Run, self.running, 120);
@@ -903,7 +1049,7 @@ impl App {
         if !self.available(c) {
             return;
         }
-        if !self.commit_interval() {
+        if !self.commit_interval() && !matches!(c, Close | Minimize) {
             return;
         }
         self.focus = Some(c);
@@ -918,8 +1064,9 @@ impl App {
                 });
             }
             Subtract | Remove(_) => {
-                // The down/up pair already identifies one activation. Never debounce
-                // a subsequent click or defer a configured row to the profile dialog.
+                if self.reflow.as_ref().is_some_and(|f| f.removed.is_some()) {
+                    return;
+                }
                 let i = match c {
                     Remove(i) => i,
                     _ => self.cfg.active().rows.len() - 1,
@@ -952,7 +1099,10 @@ impl App {
                 self.schedule_motion();
                 self.damage_control(c)
             }
-            Interval(_) => self.damage_control(c),
+            Interval(i) => {
+                self.interval_editor(i);
+                self.damage_control(c)
+            }
             Start => self.toggle(),
             Setting(i) => self.option_click(i),
             Minimize | Maximize | Close => unsafe {
@@ -982,6 +1132,9 @@ impl App {
                         .then(|| (std::time::Instant::now(), from));
                     self.notice.clear();
                 }
+                if let Some(canvas) = self.canvas.as_mut() {
+                    canvas.reset_metrics()
+                }
                 self.changed();
                 self.sync_tray();
                 self.redraw()
@@ -1000,8 +1153,15 @@ impl App {
             }
         }
         self.high = 0;
-        self.popup = None;
-        self.processes.clear();
+        if self.popup.is_some() && self.motion.enabled && !self.hidden {
+            self.closing = self.popup.take();
+            self.transition(Part::Menu, false, 100);
+        } else {
+            self.popup = None;
+        }
+        unsafe {
+            KillTimer(self.h, 23);
+        }
         self.redraw()
     }
     pub fn complete_io(&mut self) {
@@ -1040,18 +1200,36 @@ impl App {
                 return;
             };
             match result {
-                Transfer::Import(Some(p)) => self.show_dialog(*p, 3),
-                Transfer::Import(None) => self.warning(
-                    "Повреждённый или неизвестный файл",
-                    "Damaged or unknown file format",
-                ),
+                Transfer::Import(Ok(p)) => self.show_dialog(*p, 3),
+                Transfer::Import(Err(e)) => self.notify(e.message(self.cfg.en)),
                 Transfer::Export(false) => self.warning("Ошибка экспорта", "Export failed"),
                 Transfer::Export(true) => {}
             }
             self.redraw()
         }
     }
+    pub fn spin(&mut self) {
+        if let Some(p) = &mut self.popup
+            && p.loading
+        {
+            p.spin = p.spin.wrapping_add(1);
+            let d = p.refresh();
+            self.damage(d);
+        } else {
+            unsafe {
+                KillTimer(self.h, 23);
+            }
+        }
+    }
     fn start_scan(&mut self) {
+        if let Some(p) = &mut self.popup {
+            p.loading = true;
+            if self.motion.enabled {
+                unsafe {
+                    SetTimer(self.h, 23, 45, None);
+                }
+            }
+        }
         if self.scan.is_some() {
             self.rescan = true;
             return;
@@ -1066,7 +1244,16 @@ impl App {
         let old = menu.box_;
         menu.loading = false;
         menu.error = items.is_none();
+        let old_top = menu.top;
+        let cursor = menu
+            .filtered
+            .get(menu.cursor)
+            .and_then(|&i| self.processes.get(i))
+            .map(processes::Process::identity);
         self.processes = items.unwrap_or_default();
+        let entry = cursor
+            .and_then(|id| self.processes.iter().position(|p| p.identity() == id))
+            .map(|i| i + 1);
         let target = &self.cfg.active().target;
         menu.selected = if matches!(target, Binding::Manual(_)) {
             self.pins[self.cfg.current].selected(target.manual(), &self.processes)
@@ -1080,9 +1267,32 @@ impl App {
             .map(|(i, p)| Choice::process(i, p))
             .collect();
         menu.rebuild();
+        if old_top != 0 || entry.is_some() {
+            menu.restore_view(old_top, entry);
+        }
         self.repaint_menu(old);
     }
-    pub fn repaint_menu(&self, old: Rect) {
+    pub fn repaint_menu(&mut self, old: Rect) {
+        if let Some(menu) = &mut self.popup
+            && menu.has_clear == menu.editor.text.is_empty()
+        {
+            menu.has_clear = !menu.has_clear;
+            self.motion
+                .animate(Part::Erase, menu.has_clear, 90, std::time::Instant::now());
+            self.schedule_motion();
+        }
+        if let Some(menu) = self.popup.as_mut()
+            && menu.box_.h != old.h
+            && self.motion.enabled
+        {
+            let now = std::time::Instant::now();
+            let target = menu.box_.h;
+            menu.box_.h = old.h;
+            let current = menu.visible_height(now);
+            menu.box_.h = target;
+            menu.resize_from = Some((now, current));
+            self.schedule_motion()
+        }
         if let Some(menu) = &self.popup
             && let Some(tip) = menu.last_tip.take()
         {
@@ -1137,11 +1347,30 @@ impl App {
                 }
                 (List::Manage, usize::MAX)
             }
-            Process => (List::Processes, usize::MAX),
+            Process => {
+                all = self
+                    .processes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| Choice::process(i, p))
+                    .collect();
+                (
+                    List::Processes,
+                    if matches!(p.target, Binding::Manual(_)) {
+                        self.pins[self.cfg.current].selected(p.target.manual(), &self.processes)
+                    } else {
+                        usize::MAX
+                    },
+                )
+            }
             _ => return,
         };
         let mut popup = Popup::new(list, a, &self.layout, all, selected, !self.cfg.can_delete());
-        popup.loading = list == List::Processes;
+        popup.protect = p.name.eq_ignore_ascii_case("General");
+        if list == List::Processes {
+            popup.bound = !matches!(p.target, Binding::Unselected);
+            popup.rebuild();
+        }
         self.high = 0;
         self.reset_motion();
         self.motion
@@ -1196,6 +1425,14 @@ impl App {
                 let before = std::mem::take(&mut self.layout);
                 self.reflow = None;
                 self.resize();
+                if !switch {
+                    self.layout.scroll_to(before.first);
+                    self.layout.reveal(
+                        removed
+                            .unwrap_or(self.layout.count - 1)
+                            .min(self.layout.count - 1),
+                    );
+                }
                 if !self.hidden
                     && self.motion.enabled
                     && before.w == self.layout.w
@@ -1211,6 +1448,14 @@ impl App {
                     };
                     flow.sample(&mut self.layout, 0);
                     self.reflow = Some(flow);
+                    if removed.is_none() && !switch {
+                        self.motion.animate(
+                            Part::Row(self.layout.count - 1),
+                            false,
+                            350,
+                            std::time::Instant::now(),
+                        );
+                    }
                     self.schedule_motion();
                 }
             }
@@ -1225,6 +1470,109 @@ impl App {
         self.reset_motion();
         self.profile_dialog = Some(ProfileDialog::new(p, n));
         self.transition(Part::Dialog, true, 160)
+    }
+    pub fn row_menu(&mut self, x: i32, y: i32) {
+        if self.running
+            || self.info.is_some()
+            || self.file_job.is_some()
+            || self.reflow.is_some()
+            || self.profile_dialog.is_some()
+            || self.popup.is_some()
+            || !self.commit_interval()
+        {
+            return;
+        }
+        let Some(k) = self.layout.hit(x, y).and_then(hecloop::motion::row) else {
+            return;
+        };
+        let all = [
+            self.l("Дублировать", "Duplicate"),
+            self.l("Переместить вверх", "Move up"),
+            self.l("Переместить вниз", "Move down"),
+            self.l("Удалить строку", "Delete row"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(id, name)| Choice {
+            id,
+            name: name.into(),
+            ..Default::default()
+        })
+        .collect();
+        let mut menu = Popup::new(
+            List::Manage,
+            rect(x, y, 1, 1),
+            &self.layout,
+            all,
+            usize::MAX,
+            false,
+        );
+        menu.row = Some((k, self.layout.count));
+        menu.step(0);
+        self.reset_motion();
+        self.focus = Some(Key(k));
+        self.popup = Some(menu);
+        self.transition(Part::Menu, true, 130);
+        self.redraw()
+    }
+    fn row_command(&mut self, k: usize, id: usize) {
+        let dest = match id {
+            0 | 2 => k + 1,
+            1 => k.saturating_sub(1),
+            _ => k,
+        };
+        if self.apply((id == 3).then_some(k), |cfg| {
+            let p = cfg.edit();
+            match id {
+                0 if p.rows.len() < MAX_ACTION_ROWS => {
+                    let mut copy = p.rows[k];
+                    copy.on = false;
+                    p.rows.insert(dest, copy);
+                }
+                1 | 2 if dest < p.rows.len() => p.rows.swap(k, dest),
+                3 if p.remove(k) => (),
+                _ => return Err(Issue::Unavailable),
+            }
+            Ok(())
+        }) {
+            if id != 3 {
+                self.settle_rows();
+                self.layout.reveal(dest);
+                self.focus = Some(Key(dest));
+                self.transition(Part::Row(dest), false, 160)
+            }
+            self.redraw()
+        }
+    }
+    pub fn drop_profile(&mut self, handle: WPARAM) {
+        let file = files::dropped(handle);
+        if self.updates.locked()
+            || self.running
+            || self.suspended
+            || self.tray.open()
+            || self.info.is_some()
+            || self.popup.is_some()
+            || self.profile_dialog.is_some()
+            || self.file_job.is_some()
+            || !self.commit_interval()
+        {
+            return;
+        }
+        if let Some(file) = file {
+            self.begin_import(file)
+        } else {
+            self.warning("Перетащите один файл .tkc", "Drop one .tkc file")
+        }
+    }
+    fn begin_import(&mut self, path: std::path::PathBuf) {
+        self.reset_install();
+        self.file_job = files::background(self.h, files::TRANSFER, move || {
+            files::Transfer::Import(files::import(path).map(Box::new))
+        });
+        if self.file_job.is_none() {
+            self.warning("Не удалось открыть файл", "Could not open file");
+        }
+        self.redraw();
     }
     fn manage(&mut self, n: usize) {
         let p = self.cfg.active().clone();
@@ -1241,12 +1589,12 @@ impl App {
             }
             3 | 4 => {
                 if let Some(path) = files::choose(self.h, n == 4) {
+                    if n == 3 {
+                        self.begin_import(path);
+                        return;
+                    }
                     self.file_job = files::background(self.h, files::TRANSFER, move || {
-                        if n == 3 {
-                            files::Transfer::Import(files::import(path).map(Box::new))
-                        } else {
-                            files::Transfer::Export(files::export(path, &p).is_ok())
-                        }
+                        files::Transfer::Export(files::export(path, &p).is_ok())
                     });
                     if self.file_job.is_none() {
                         self.warning("Не удалось открыть файл", "Could not open file");
@@ -1274,7 +1622,7 @@ impl App {
             return;
         };
         let id = menu.all[index].id;
-        if menu.list == List::Manage && id == 5 && menu.disable_delete {
+        if menu.list == List::Manage && menu.disabled(id) {
             self.popup = Some(menu);
             return;
         }
@@ -1300,7 +1648,13 @@ impl App {
                     Ok(())
                 });
             }
-            List::Manage => self.manage(id),
+            List::Manage => {
+                if let Some((k, _)) = menu.row {
+                    self.row_command(k, id)
+                } else {
+                    self.manage(id)
+                }
+            }
             List::Processes => {
                 if let Some(pin) = self.processes[id - 1].pin() {
                     self.pins[self.cfg.current] = pin;
@@ -1431,6 +1785,25 @@ impl App {
         )
     }
     pub fn motion(&mut self, x: i32, y: i32) {
+        if let Some((i, e)) = &mut self.interval
+            && e.dragging
+        {
+            e.hit(x, true, false);
+            let i = *i;
+            self.damage_control(Interval(i));
+            return;
+        }
+        if let Some(offset) = self.row_drag
+            && let Some((track, thumb)) = self.layout.scrollbar()
+        {
+            let range = track.h - thumb.h;
+            let first = (y - offset - track.y).clamp(0, range)
+                * (self.layout.count - self.layout.capacity) as i32;
+            self.layout
+                .scroll_to(((first + range / 2) / range) as usize);
+            self.damage(self.layout.left);
+            return;
+        }
         if self.info.is_some() {
             self.help_motion(x, y);
             return;
@@ -1515,6 +1888,27 @@ impl App {
         }
     }
     pub fn press(&mut self, x: i32, y: i32, double: bool) {
+        if self.info.is_none()
+            && self.profile_dialog.is_none()
+            && self.popup.is_none()
+            && let Some((track, thumb)) = self.layout.scrollbar()
+            && track.inset(-3).has(x, y)
+        {
+            if !self.commit_interval() {
+                return;
+            }
+            self.settle_rows();
+            self.row_drag = Some(if thumb.has(x, y) {
+                y - thumb.y
+            } else {
+                thumb.h / 2
+            });
+            unsafe {
+                SetCapture(self.h);
+            }
+            self.motion(x, y);
+            return;
+        }
         self.cancel_tip();
         if self.info.is_some() {
             self.help_press(x, y);
@@ -1560,7 +1954,11 @@ impl App {
                     }
                 }
                 self.repaint_menu(old);
-            } else if p.list == List::Processes && p.footer().has(x, y) {
+            } else if p.list == List::Processes && p.refresh().has(x, y) {
+                if !p.loading {
+                    self.start_scan()
+                }
+            } else if p.bound && p.footer().has(x, y) {
                 self.unpin()
             } else if p.limit() > 0 && p.track().has(x, y) {
                 let r = p.scroll();
@@ -1577,17 +1975,29 @@ impl App {
             }
             return;
         }
-        if !self.commit_interval() {
-            if matches!(
-                self.layout.hit(x, y),
-                Some(Close | Minimize | Setting(LOW_LOAD_SETTING))
-            ) {
-                self.discard_interval();
-            } else {
-                self.down = None;
-                return;
+        let at = self.layout.hit(x, y);
+        if let Some((i, e)) = &mut self.interval
+            && at == Some(Interval(*i))
+        {
+            e.hit(x, unsafe { GetKeyState(VK_SHIFT as i32) < 0 }, double);
+            if !double {
+                e.dragging = true;
+                unsafe {
+                    SetCapture(self.h);
+                }
             }
+            let index = *i;
+            self.damage_control(Interval(index));
+            return;
         }
+        if !self.commit_interval() && !matches!(at, Some(Close | Minimize)) {
+            self.down = None;
+            return;
+        }
+        if double && matches!(at, Some(Remove(_) | Subtract)) {
+            return;
+        }
+
         self.motion(x, y);
         self.cancel_tip();
         let c = self.layout.hit(x, y).filter(|c| self.available(*c));
@@ -1601,7 +2011,7 @@ impl App {
             self.foot();
         }
         if let Some(c) = c {
-            self.transition(Part::Press(c), true, 70);
+            self.transition(Part::Press(c), true, 50);
             self.damage_control(c);
             unsafe {
                 SetCapture(self.h);
@@ -1609,6 +2019,15 @@ impl App {
         }
     }
     pub fn release(&mut self, x: i32, y: i32) {
+        if let Some((_, e)) = &mut self.interval {
+            e.dragging = false;
+        }
+        if self.row_drag.take().is_some() {
+            unsafe {
+                ReleaseCapture();
+            }
+            return;
+        }
         if self.info.is_some() {
             self.help_release(x, y);
             return;
@@ -1624,7 +2043,7 @@ impl App {
             }
         }
         if let Some(c) = down {
-            self.transition(Part::Press(c), false, 70);
+            self.transition(Part::Press(c), false, 90);
             self.damage_control(c);
             if self.layout.hit(x, y) == Some(c) {
                 self.click(c)
@@ -1638,6 +2057,16 @@ impl App {
             p.scroll_to((p.top as i32 - n).clamp(0, p.limit() as i32) as usize);
             let r = p.box_;
             self.repaint_menu(r)
+        } else if self.popup.is_none()
+            && self.profile_dialog.is_none()
+            && self.layout.scrollbar().is_some()
+            && self.commit_interval()
+        {
+            self.settle_rows();
+            self.layout
+                .scroll_to((self.layout.first as i32 - n).max(0) as usize);
+            self.hover_to(None);
+            self.damage(self.layout.left)
         }
     }
     pub fn character(&mut self, ch: char) {
@@ -1672,27 +2101,9 @@ impl App {
         }
         if let Some(Interval(i)) = self.focus
             && self.available(Interval(i))
-            && (ch.is_ascii_digit() || ch == '\x08')
+            && !ch.is_control()
         {
-            let was_invalid = self.interval_invalid;
-            let (_, s) = self.interval.get_or_insert((i, String::new()));
-            if self.interval_invalid {
-                self.interval_invalid = false;
-                if ch != '\x08' {
-                    s.clear();
-                }
-            }
-            if ch == '\x08' {
-                s.pop();
-            } else if s.len() < 7 {
-                // Retain an overflow digit so an overlong number never becomes
-                // an accidentally valid six-digit interval.
-                s.push(ch)
-            }
-            if was_invalid {
-                self.foot();
-            }
-            self.damage_control(Interval(i));
+            self.paste_interval(i, ch.encode_utf8(&mut [0; 4]));
         }
     }
     pub fn key(&mut self, key: u16, extended: bool) {
@@ -1792,7 +2203,13 @@ impl App {
         }
         // The raw-input path owns this key. Do not also invoke a focused
         // button through WM_KEYDOWN (notably Space and Return).
-        if self.hot.owns_key(key, extended) && self.interval.is_none() {
+        if self.hot.owns_key(key, extended)
+            && (self.interval.is_none()
+                || !matches!(
+                    key,
+                    VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_HOME | VK_END | VK_DELETE
+                ))
+        {
             return;
         }
         if key == VK_TAB {
@@ -1817,7 +2234,14 @@ impl App {
             for _ in 0..all.len() {
                 i = (i + next).rem_euclid(all.len() as i32);
                 let c = all[i as usize].0;
-                if self.available(c) && self.layout.interactive(c) {
+                if self.available(c) {
+                    if let Some(index) = hecloop::motion::row(c)
+                        && !self.layout.interactive(c)
+                    {
+                        self.settle_rows();
+                        self.layout.reveal(index);
+                        self.damage(self.layout.left);
+                    }
                     self.focus = Some(c);
                     break;
                 }
@@ -1840,6 +2264,13 @@ impl App {
         if let Some(c) = self.focus
             && self.available(c)
         {
+            if let Some(i) = row(c)
+                && !self.layout.interactive(c)
+            {
+                self.settle_rows();
+                self.layout.reveal(i);
+                self.damage(self.layout.left);
+            }
             if matches!(c, Lang(_) | Theme(_)) && matches!(key, VK_LEFT | VK_RIGHT) {
                 let next = if matches!(c, Theme(_)) {
                     Theme(key == VK_RIGHT)
@@ -1854,12 +2285,10 @@ impl App {
                         if !self.commit_interval() {
                             return;
                         }
-                        let low = self.cfg.active().low_load();
                         let r = &mut self.cfg.edit().rows[i];
-                        let old = r.effective_ms(low);
+                        let old = r.ms;
                         let value = (old as i32 + if key == VK_UP { 1 } else { -1 })
-                            .clamp(minimum_ms(low) as i32, MAX_MS as i32)
-                            as u32;
+                            .clamp(1, MAX_MS as i32) as u32;
                         if old == value {
                             return;
                         }
@@ -1870,10 +2299,27 @@ impl App {
                     VK_RETURN => {
                         self.commit_interval();
                     }
-                    VK_DELETE => {
-                        self.discard_interval();
-                        self.interval = Some((i, String::new()));
-                        self.damage_control(c)
+                    VK_DELETE | VK_BACK | VK_LEFT | VK_RIGHT | VK_HOME | VK_END | VK_C | VK_X => {
+                        let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) < 0 };
+                        let shift = unsafe { GetKeyState(VK_SHIFT as i32) < 0 };
+                        let hwnd = self.h;
+                        let e = self.interval_editor(i);
+                        match key {
+                            VK_DELETE | VK_BACK => e.delete(key == VK_DELETE, ctrl),
+                            VK_LEFT | VK_RIGHT => e.arrow(key == VK_RIGHT, ctrl, shift),
+                            VK_HOME | VK_END => {
+                                e.move_to(if key == VK_HOME { 0 } else { e.text.len() }, shift)
+                            }
+                            _ if ctrl => {
+                                let r = e.range();
+                                if !r.is_empty() && help::copy_text(hwnd, &e.text[r]) && key == VK_X
+                                {
+                                    e.number("")
+                                }
+                            }
+                            _ => return,
+                        }
+                        self.draft_changed(i);
                     }
                     _ => {}
                 }
@@ -2026,7 +2472,7 @@ impl App {
                 return;
             }
             area.x = area.x.clamp(low, high);
-            if SetTimer(self.h, 10, 400, None) != 0 {
+            if SetTimer(self.h, 10, 300, None) != 0 {
                 self.tip = Some((area, label, None))
             }
         }
@@ -2132,7 +2578,7 @@ fn management_separators_and_disabled_delete_are_not_targets() {
             .map(|id| Choice {
                 id,
                 name: id.to_string(),
-                index: hecloop::search::Index::process("app.exe", "", id as u32),
+                index: hecloop::search::Index::process("app.exe", "", id as u32).into(),
                 ..Default::default()
             })
             .collect(),

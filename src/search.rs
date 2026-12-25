@@ -286,13 +286,12 @@ impl Term {
     fn score(&self, q: &Self) -> Option<u8> {
         if self.value == q.value {
             Some(0)
-        } else if self.compact == q.compact {
+        } else if self.compact.starts_with(&q.compact) {
             Some(1)
-        } else if self.compact.starts_with(&q.compact)
-            || self
-                .value
-                .split_whitespace()
-                .any(|w| w.starts_with(&q.value))
+        } else if self
+            .value
+            .split_whitespace()
+            .any(|w| w.starts_with(&q.value))
         {
             Some(2)
         } else if self.compact.contains(&q.compact) {
@@ -321,6 +320,7 @@ impl Query {
 pub struct Index {
     fields: Vec<Term>,
     group: Vec<Term>,
+    alias_start: Option<usize>,
 }
 impl Index {
     fn add(&mut self, s: &str) {
@@ -340,6 +340,7 @@ impl Index {
         index.add(cat.name(id, en));
         index.add(technical);
         index.add(cat.name(id, !en));
+        index.alias_start = Some(index.fields.len());
         index.extend(aliases(technical));
         index.group.extend(
             [a, b]
@@ -406,7 +407,15 @@ impl Index {
             .fields
             .iter()
             .enumerate()
-            .filter_map(|(i, t)| t.score(q).map(|s| s.max(u8::from(i > 0))))
+            .filter_map(|(i, t)| {
+                t.score(q).map(|s| {
+                    if self.alias_start.is_some_and(|n| i >= n) {
+                        4
+                    } else {
+                        s
+                    }
+                })
+            })
             .min();
         if best.is_some() {
             return best;
@@ -421,14 +430,14 @@ impl Index {
         self.group
             .iter()
             .any(|t| t.score(q).is_some_and(|s| s <= 2))
-            .then_some(4)
+            .then_some(5)
     }
     pub fn rank(&self, q: &Query) -> Option<u8> {
         if q.empty() {
             return Some(0);
         }
         self.direct(&q.primary)
-            .or_else(|| self.direct(q.other.as_ref()?).map(|v| v + 5))
+            .or_else(|| self.direct(q.other.as_ref()?).map(|v| v + 6))
     }
 }
 

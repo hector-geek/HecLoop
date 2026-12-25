@@ -10,6 +10,9 @@ pub struct Tray {
 }
 pub(super) fn tray_status(state: usize, en: bool) -> &'static str {
     match state {
+        3 => return ["Ошибка ввода", "Engine error"][en as usize],
+        6 => return ["Запуск…", "Starting…"][en as usize],
+        7 => return ["Остановка…", "Stopping…"][en as usize],
         4 => return ["Ввод заблокирован", "Input blocked"][en as usize],
         5 => return ["Сбой отпускания", "Release failed"][en as usize],
         _ => {}
@@ -129,7 +132,10 @@ const LAST_SETTING: usize = FIRST_SETTING + SETTING_COUNT - 1;
 const THEME_ROW: usize = LAST_SETTING + 1;
 const LANG_ROW: usize = THEME_ROW + 1;
 const EXIT_ROW: usize = LANG_ROW + 1;
-const COUNT: usize = EXIT_ROW + 1;
+const PROFILE: usize = EXIT_ROW + 1;
+const PROCESS: usize = PROFILE + 1;
+const HOTKEY: usize = PROCESS + 1;
+const COUNT: usize = HOTKEY + 1;
 const ENGLISH: usize = COUNT;
 const DARK: usize = COUNT + 1;
 const LEAF: usize = FIRST_SETTING + LOW_LOAD_SETTING;
@@ -407,37 +413,55 @@ pub fn menu(a: &mut App) {
         });
         if let Some(menu) = a.tray.menu.as_mut() {
             menu.motion.enabled = animations();
-            menu.animate(Part::Menu, true, 140);
+            menu.animate(Part::Menu, true, 120);
+        }
+        // Initialize the backing bitmap while the popup is still hidden.
+        a.observe_menu();
+        let dc = GetDC(h);
+        if !dc.is_null() {
+            if let Some(mut canvas) = Canvas::new(dc, r.w, r.h, scale) {
+                canvas.frame(dc, rect(0, 0, r.w, r.h), |g| draw(a, g));
+                if let Some(menu) = &mut a.tray.menu {
+                    menu.canvas = Some(canvas);
+                }
+            }
+            ReleaseDC(h, dc);
         }
         ShowWindow(h, SW_SHOW);
+        if let Some(canvas) = a.tray.menu.as_ref().and_then(|m| m.canvas.as_ref()) {
+            canvas.present_first(h);
+        }
         SetForegroundWindow(h);
         SetFocus(h);
         SetCapture(h);
-        a.observe_menu();
         InvalidateRect(h, null(), 0);
     }
 }
 fn row(i: usize) -> Rect {
     let (y, height) = match i {
-        0 => (9, 42),
-        1 => (166, 42),
+        0 => (6, 40),
+        PROFILE..=HOTKEY => (49 + 25 * (i - PROFILE) as i32, 25),
+        1 => (130, 40),
         FIRST_SETTING..=LAST_SETTING => (
-            224 + 32 * (i - FIRST_SETTING) as i32
-                + 28 * match i - FIRST_SETTING {
+            180 + 29 * (i - FIRST_SETTING) as i32
+                + 26 * match i - FIRST_SETTING {
                     0..=2 => 1,
                     3 => 2,
                     _ => 3,
                 },
-            32,
+            29,
         ),
-        THEME_ROW | DARK => (576, 36),
-        LANG_ROW | ENGLISH => (612, 36),
-        _ => (665, 34),
+        THEME_ROW | DARK => (501, 36),
+        LANG_ROW | ENGLISH => (538, 36),
+        _ => (585, 36),
     };
     rect(10, y, MENU_WIDTH - 20, height)
 }
 fn control(i: usize) -> Option<Control> {
     match i {
+        PROFILE => Some(Control::Profile),
+        PROCESS => Some(Control::Process),
+        HOTKEY => Some(Control::Hot),
         1 => Some(Control::Start),
         FIRST_SETTING..=LAST_SETTING => Some(Control::Setting(i - FIRST_SETTING)),
         THEME_ROW | DARK => Some(Control::Theme(i == DARK)),
@@ -454,6 +478,12 @@ fn perform(a: &mut App, i: usize) {
     }
     match i {
         0 => a.restore(),
+        PROFILE..=HOTKEY => {
+            a.restore();
+            if let Some(c) = control(i) {
+                a.click(c)
+            }
+        }
         1 => {
             a.tray.dismiss();
             a.toggle();
@@ -490,7 +520,7 @@ fn tip_rect(hover: Option<usize>) -> Rect {
     if hover == Some(LEAF) {
         rect(10, row(LEAF).y + 36, MENU_WIDTH - 20, 106)
     } else {
-        rect(MENU_WIDTH - 167, 652, 146, 30)
+        rect(MENU_WIDTH - 167, 580, 146, 30)
     }
 }
 fn segment_rect(i: usize) -> Rect {
@@ -664,10 +694,10 @@ unsafe extern "system" fn popup(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRES
                             );
                         }
                         if matches!(hover, Some(LEAF | THEME_ROW | DARK | LANG_ROW | ENGLISH))
-                            && SetTimer(h, 10, 400, None) != 0
+                            && SetTimer(h, 10, 300, None) != 0
                         {
                             m.tip = Some(
-                                std::time::Instant::now() + std::time::Duration::from_millis(400),
+                                std::time::Instant::now() + std::time::Duration::from_millis(300),
                             );
                         }
                         if hover != m.hover {
@@ -751,7 +781,7 @@ unsafe extern "system" fn popup(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRES
                         VK_UP | VK_DOWN | VK_TAB | VK_HOME | VK_END => {
                             let next = match key {
                                 VK_HOME => 0,
-                                VK_END => COUNT - 1,
+                                VK_END => EXIT_ROW,
                                 _ => step(
                                     a,
                                     current,
@@ -797,22 +827,32 @@ pub(super) fn glyph(g: &Canvas, i: usize, x: i32, y: i32, c: u32, bg: u32) {
                 }
             }
         }
-        3 => {
-            line(0, -6, -6, 5);
-            line(-6, 5, 6, 5);
-            line(6, 5, 0, -6);
-            for (dx, dy) in [(0, -6), (-6, 5), (6, 5)] {
-                box_(dx - 3, dy - 3, 6, 6, 3);
-            }
-        }
-        4 => {
-            for side in [-1, 1] {
-                line(8 * side, -8, 7 * side, -1);
-                line(7 * side, -1, 4 * side, 1);
-                line(8 * side, -8, 4 * side, -4);
-                line(4 * side, -4, 0, -3);
-                line(4 * side, 1, 3 * side, 5);
-                line(3 * side, 5, 0, 8);
+        3 | 4 => {
+            // Original stone and visor silhouettes on the same 20 DIP grid.
+            for s in [-1, 1] {
+                let path = |points: &[(i32, i32)], weight| {
+                    for p in points.windows(2) {
+                        g.line(
+                            (x + s * p[0].0, y + p[0].1),
+                            (x + s * p[1].0, y + p[1].1),
+                            weight,
+                            c,
+                        )
+                    }
+                };
+                if i == 3 {
+                    path(&[(0, -8), (6, -1), (0, 8)], 2);
+                    path(&[(8, -4), (9, -1), (6, 4)], 1);
+                    if s == 1 {
+                        line(0, -6, 0, 6);
+                    }
+                } else {
+                    path(
+                        &[(0, -4), (5, -2), (9, -8), (8, 0), (5, 2), (4, 7), (2, 8)],
+                        2,
+                    );
+                    path(&[(4, 0), (0, 3)], 2);
+                }
             }
         }
         LEAF => paint::leaf(g, x, y, c),
@@ -904,12 +944,9 @@ fn draw(a: &App, g: &Canvas) {
         let r = row(FIRST_SETTING + offset);
         paint::band(g, rect(12, r.y - 26, w - 24, 24), i, a.cfg.en, &t)
     }
-    for y in [216, 568, 657] {
+    for y in [175, 496, 579] {
         g.fill(rect(20, y, w - 40, 1), 0, t.edge);
     }
-    let status = t.status(a.state);
-    g.fill(rect(21, 63, 8, 8), 4, status);
-    g.label(rect(37, 52, 164, 30), a.status(), 14, status, true, false);
     let profile = a.cfg.active();
     let process = match &profile.target {
         Binding::Diablo | Binding::Poe => match m.presence {
@@ -939,14 +976,31 @@ fn draw(a: &App, g: &Canvas) {
         _ => a.target_name().to_owned(),
     };
     let line = |x, y, u, v| g.line((x, y), (u, v), 1, t.dim);
-    paint::profile_icon(g, a.badge, 26, 91, t.dim, t.card);
-    g.border(rect(18, 107, 16, 13), 2, t.dim, t.card);
-    line(19, 111, 33, 111);
-    g.border(rect(17, 131, 18, 12), 2, t.dim, t.card);
-    for x in [20, 24, 28, 32] {
-        line(x, 134, x, 136);
+    for (n, idx) in [PROFILE, PROCESS, HOTKEY].into_iter().enumerate() {
+        let r = row(idx);
+        let hot = m.hover == Some(idx) && allowed(idx, a);
+        let bg = if hot { t.hover } else { t.card };
+        if hot {
+            g.fill(r, 6, bg)
+        }
+        let cy = r.y + 12;
+        if n == 0 {
+            paint::profile_icon(g, a.badge, 26, cy, t.dim, bg)
+        } else if n == 1 {
+            g.border(rect(18, cy - 6, 16, 13), 2, t.dim, bg);
+            line(19, cy - 2, 33, cy - 2);
+        } else {
+            g.border(rect(17, cy - 6, 18, 12), 2, t.dim, bg);
+            for x in [20, 24, 28, 32] {
+                line(x, cy - 3, x, cy - 1)
+            }
+            line(22, cy + 2, 30, cy + 2);
+        }
+        if allowed(idx, a) {
+            line(w - 26, cy - 4, w - 22, cy);
+            line(w - 22, cy, w - 26, cy + 4)
+        }
     }
-    line(22, 139, 30, 139);
     let activation = paint::field_label(g, Catalog::Activation, profile.hot, a.cfg.en, w - 140, 13);
     for (n, (title, value)) in [
         (a.l("Профиль", "Profile"), &profile.name[..]),
@@ -956,7 +1010,7 @@ fn draw(a: &App, g: &Canvas) {
     .into_iter()
     .enumerate()
     {
-        let y = 79 + 23 * n as i32;
+        let y = row(PROFILE + n).y + 1;
         g.txt(rect(44, y, 80, 23), title, 13, t.dim);
         let short;
         let value = if (n == 0 || n == 1 && matches!(profile.target, Binding::Manual(_)))
@@ -974,9 +1028,14 @@ fn draw(a: &App, g: &Canvas) {
         } else {
             value
         };
-        g.txt(rect(125, y, w - 140, 23), value, 13, t.fg);
+        g.txt(
+            rect(120, y, w - 154, 23),
+            value,
+            13,
+            if allowed(PROFILE + n, a) { t.fg } else { t.dim },
+        );
     }
-    for i in 0..COUNT {
+    for i in 0..=EXIT_ROW {
         let r = row(i);
         if !g.visible(r.inset(-2)) {
             continue;
@@ -1024,7 +1083,7 @@ fn draw(a: &App, g: &Canvas) {
                 33,
                 cy,
                 if (FIRST_SETTING..=LAST_SETTING).contains(&i) {
-                    if a.option(i - FIRST_SETTING) {
+                    if a.option(i - FIRST_SETTING) && valid {
                         paint::cyan(&t)
                     } else {
                         t.dim
@@ -1047,15 +1106,19 @@ fn draw(a: &App, g: &Canvas) {
             _ => a.l("Выход", "Exit"),
         };
         g.label(
-            rect(56, r.y, w - 122, r.h),
+            rect(53, r.y, if i == 0 { w - 190 } else { w - 110 }, r.h),
             label,
-            if i == 0 { 16 } else { 14 },
+            if i == 0 { 15 } else { 14 },
             fg,
             i == 0,
             false,
         );
         match i {
             0 => {
+                let status = t.status(a.state);
+                let pill = rect(w - 136, cy - 12, 90, 24);
+                g.fill(pill, 12, paint::blend(t.card, status, 0.13));
+                g.mid(pill, a.status(), 12, status);
                 g.line((w - 36, cy + 5), (w - 25, cy - 6), 2, t.dim);
                 g.line((w - 35, cy - 6), (w - 25, cy - 6), 2, t.dim);
                 g.line((w - 25, cy - 6), (w - 25, cy + 4), 2, t.dim);

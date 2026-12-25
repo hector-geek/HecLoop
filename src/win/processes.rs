@@ -1,6 +1,7 @@
 use super::*;
 use windows_sys::Win32::UI::Shell::*;
 pub struct Process {
+    window: usize,
     pub pid: u32,
     born: u64,
     pub path: String,
@@ -12,6 +13,11 @@ pub struct Process {
 // The shell returns a private HICON, owned by this list until transferred
 // once through the channel. It has no thread-affine DC or borrowed window.
 unsafe impl Send for Process {}
+impl Process {
+    pub fn identity(&self) -> (usize, u32, u64) {
+        (self.window, self.pid, self.born)
+    }
+}
 pub(super) fn inspect(pid: u32) -> Option<(Handle, String)> {
     unsafe {
         let h = Handle::new(OpenProcess(
@@ -54,6 +60,10 @@ impl Process {
     pub fn pin(&self) -> Option<Selection> {
         let (handle, path) = inspect(self.pid)?;
         let pinned = Pin::new(self.pid, handle)?;
+        let window = self.window as HWND;
+        if unsafe { IsWindowVisible(window) == 0 || id(window) != self.pid } {
+            return None;
+        }
         if !same(&path, &self.path) || pinned.born != self.born {
             return None;
         }
@@ -99,6 +109,7 @@ unsafe extern "system" fn collect(h: HWND, data: LPARAM) -> i32 {
             None
         };
         all.push(Process {
+            window: h as usize,
             pid,
             born,
             title: text(&title),
@@ -575,28 +586,30 @@ impl Target {
     pub fn reset(&mut self) {
         *self = Self::default();
     }
-    pub fn refresh(&mut self) {
+    // Compare and install the very same foreground sample. A separate probe
+    // here could miss a switch between the probe and the cache update.
+    pub fn refresh(&mut self) -> bool {
         unsafe {
             let h = GetForegroundWindow();
             let pid = id(h);
+            let live = self
+                .handle
+                .as_ref()
+                .is_some_and(|p| WaitForSingleObject(p.0, 0) == WAIT_TIMEOUT);
+            let changed = self.changed_target(h as usize, pid, live);
             self.hwnd = h as usize;
-            if !self.pending
-                && self.pid == pid
-                && self
-                    .handle
-                    .as_ref()
-                    .is_some_and(|h| WaitForSingleObject(h.0, 0) == WAIT_TIMEOUT)
-            {
-                return;
+            if !self.pending && self.pid == pid && live {
+                return changed;
             }
             self.handle = None;
             self.ok = false;
             self.pending = false;
             self.pid = pid;
             if pid == 0 || pid == GetCurrentProcessId() {
-                return;
+                return changed;
             }
             if self.binding == Binding::Everywhere {
+                self.handle = Handle::new(OpenProcess(0x100000, 0, pid));
                 self.ok = true;
             } else if let Some((handle, path)) = inspect(pid) {
                 if let Binding::Manual(name) = &self.binding {
@@ -612,7 +625,11 @@ impl Target {
                 }
                 self.handle = Some(handle);
             }
+            changed
         }
+    }
+    fn changed_target(&self, hwnd: usize, pid: u32, live: bool) -> bool {
+        self.hwnd != 0 && (hwnd != self.hwnd || pid != self.pid || (!live && self.handle.is_some()))
     }
     pub fn focus_changed(&self) -> bool {
         let foreground = unsafe { GetForegroundWindow() };
@@ -633,7 +650,7 @@ impl Target {
                 return false;
             }
             let global = self.binding == Binding::Everywhere;
-            if !global
+            if (!global || self.handle.is_some())
                 && self
                     .handle
                     .as_ref()
@@ -709,6 +726,7 @@ fn exact_game_images() {
 #[test]
 fn refresh_selection_by_executable() {
     let p = |pid, exe: &str| Process {
+        window: 0,
         pid,
         born: 1,
         path: String::new(),
@@ -736,4 +754,19 @@ fn ambiguity_cache_expires_and_is_scoped_to_creation_time() {
     assert!(retry_later((4, 10), (4, 10), Duration::ZERO));
     assert!(!retry_later((4, 10), (4, 11), Duration::ZERO));
     assert!(!retry_later((4, 10), (4, 10), Duration::from_secs(1)));
+}
+
+#[test]
+fn focus_sample_tracks_window_and_process_lifetime() {
+    let mut target = Target {
+        hwnd: 10,
+        pid: 20,
+        ..Default::default()
+    };
+    assert!(!target.changed_target(10, 20, true));
+    assert!(target.changed_target(11, 20, true));
+    assert!(target.changed_target(10, 21, true));
+    assert!(target.changed_target(0, 0, false));
+    target.handle = Handle::new(unsafe { CreateEventW(null(), 0, 0, null()) });
+    assert!(target.changed_target(10, 20, false));
 }

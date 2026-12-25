@@ -481,3 +481,27 @@ fn unchanged_activation_preserves_a_held_button() {
     key.set(null_mut(), MIDDLE);
     assert!(key.held && key.available());
 }
+
+#[test]
+fn wheel_gestures_use_message_time_across_wraparound() {
+    for (source, delta) in [(Source::WheelUp, 120), (Source::WheelDown, -120)] {
+        for gap in [
+            100, 150, 175, 190, 195, 198, 199, 200, 201, 202, 205, 210, 225, 250, 300,
+        ] {
+            for n in 0..100 {
+                let mut gesture = Gesture::default();
+                let t = u32::MAX - n;
+                assert!(gesture.feed(source, delta, t, false));
+                assert_eq!(
+                    gesture.feed(source, delta, t.wrapping_add(gap), false),
+                    gap >= 200
+                );
+                let t = t.wrapping_add(gap + 300);
+                assert!(!gesture.feed(source, delta, t, true));
+                assert!(!gesture.feed(source, delta, t.wrapping_add(199), false));
+                assert!(!gesture.feed(source, -delta, t.wrapping_add(450), false));
+                assert!(gesture.feed(source, delta, t.wrapping_add(750), false));
+            }
+        }
+    }
+}

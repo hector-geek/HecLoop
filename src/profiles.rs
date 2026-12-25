@@ -340,7 +340,40 @@ fn verify<'a>(data: &'a [u8], header: &[u8]) -> Option<&'a [u8]> {
     let b = &data[..end];
     (b.starts_with(header) && crc(b) == word(data, end)).then_some(b)
 }
+#[derive(Debug, PartialEq, Eq)]
+pub enum ProfileError {
+    Empty,
+    Unknown,
+    Version,
+    Corrupt,
+    Integrity,
+}
 impl Profile {
+    pub fn parse_file(b: &[u8]) -> Result<Self, ProfileError> {
+        use ProfileError::*;
+        if b.is_empty() {
+            return Err(Empty);
+        }
+        if !b.starts_with(b"TKP3") {
+            return Err(Unknown);
+        }
+        if b.len() < 8 || b[5..8] != [0; 3] {
+            return Err(Corrupt);
+        }
+        let size = match b[4] {
+            1 => SIZE,
+            2 | 3 => SIZE + 1,
+            4 => EXTENDED_SIZE + 1,
+            _ => return Err(Version),
+        };
+        if b.len() != size + 12 {
+            return Err(Corrupt);
+        }
+        if verify(b, &b[..8]).is_none() {
+            return Err(Integrity);
+        }
+        Self::import(b).ok_or(Corrupt)
+    }
     pub fn new(name: &str) -> Self {
         let mut result = Self {
             name: name.into(),
@@ -784,4 +817,41 @@ mod variable_format {
             assert_eq!(again.active().rows.len(), 11);
         }
     }
+}
+
+#[test]
+fn file_errors_preserve_validation() {
+    use ProfileError::*;
+    let mut f = Profile::new("Workspace").export();
+    assert!(Profile::parse_file(&f).is_ok());
+    assert_eq!(Profile::parse_file(&[]), Err(Empty));
+    assert_eq!(Profile::parse_file(b"abcd"), Err(Unknown));
+    assert_eq!(Profile::parse_file(&f[..10]), Err(Corrupt));
+    f[20] ^= 2;
+    assert_eq!(Profile::parse_file(&f), Err(Integrity));
+    f[4] = 7;
+    assert_eq!(Profile::parse_file(&f), Err(Version));
+}
+
+#[test]
+fn exported_profile_only_changes_name_and_checksum_when_renamed() {
+    let mut p = Profile::new("Before");
+    p.choose_target(Binding::Everywhere, false);
+    p.rows[0].on = true;
+    p.rows[0].hold = true;
+    let a = p.export();
+    let mut imported = Profile::import(&a).unwrap();
+    assert_eq!(imported, p);
+    assert_eq!(imported.export(), a);
+    imported.name = "After".into();
+    let b = imported.export();
+    let end = a.len() - 4;
+    let name = end - 2 - 260 * 2 - 41 * 2;
+    assert_eq!(a[..name], b[..name]);
+    assert_ne!(a[name..name + 82], b[name..name + 82]);
+    assert_eq!(a[name + 82..end], b[name + 82..end]);
+    assert_ne!(a[end..], b[end..]);
+    let mut restored = Profile::import(&b).unwrap();
+    restored.name = p.name.clone();
+    assert_eq!(p, restored);
 }

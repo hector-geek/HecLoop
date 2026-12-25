@@ -31,7 +31,6 @@ pub enum Part {
     Press(Control),
     Palette,
     Help,
-    Details,
     Dialog,
     Run,
     TrayRow(usize),
@@ -39,6 +38,7 @@ pub enum Part {
     Row(usize),
     Toggle(Control),
     Footer,
+    Erase,
     Menu,
 }
 impl Part {
@@ -59,7 +59,6 @@ pub fn row(c: Control) -> Option<usize> {
 #[derive(Default)]
 pub struct Motion {
     pub hint: Option<Control>,
-    hide: Option<Instant>,
     fades: Vec<(Part, Fade)>,
     pub enabled: bool,
 }
@@ -107,41 +106,12 @@ impl Motion {
                 }
             }
         }
-        if next.is_some() {
-            self.hide = None;
-            if self.hint.is_none()
-                || self
-                    .fades
-                    .iter()
-                    .any(|(k, f)| *k == Part::Footer && f.to == 0.)
-            {
-                self.animate(Part::Footer, true, 125, now)
-            }
-            self.hint = next;
-        } else if self.hint.is_some() && old.is_some() {
-            self.hide = Some(now + Duration::from_millis(180));
-        }
+        self.hint = next;
     }
-    pub fn delay(&self, now: Instant) -> Option<u32> {
-        if !self.fades.is_empty() {
-            Some(15)
-        } else {
-            self.hide
-                .map(|when| when.saturating_duration_since(now).as_millis().max(1) as u32)
-        }
+    pub fn delay(&self, _now: Instant) -> Option<u32> {
+        (!self.fades.is_empty()).then_some(15)
     }
     pub fn tick(&mut self, now: Instant, mut damage: impl FnMut(Part)) {
-        if let Some(due) = self.hide
-            && now >= due
-        {
-            self.hide = None;
-            if self.enabled {
-                self.animate(Part::Footer, false, 125, due)
-            } else {
-                self.hint = None;
-                damage(Part::Footer)
-            }
-        }
         self.fades.retain(|(key, fade)| {
             damage(*key);
             let done = fade.done(now);
@@ -153,12 +123,10 @@ impl Motion {
     }
     pub fn clear_hint(&mut self) {
         self.hint = None;
-        self.hide = None;
         self.fades.retain(|(k, _)| *k != Part::Footer);
     }
     pub fn reset(&mut self) {
         self.hint = None;
-        self.hide = None;
         self.fades.clear()
     }
 }
@@ -166,30 +134,20 @@ impl Motion {
 mod tests {
     use super::*;
     #[test]
-    fn gap_and_direction_change_keep_existing_opacity() {
+    fn footer_follows_pointer_without_a_timer() {
+        let t = Instant::now();
         let mut s = Motion {
             enabled: true,
             ..Default::default()
         };
-        let t = Instant::now();
-        let at = |ms| t + Duration::from_millis(ms);
-        s.point(None, Some(Key(1)), t);
-        s.point(Some(Key(1)), Some(Key(2)), at(70));
-        s.point(Some(Key(2)), None, at(130));
-        s.tick(at(300), |_| {});
-        assert_eq!(s.value(Part::Footer, true, at(300)), 1.);
-        s.point(None, Some(Info), at(301));
+        s.point(None, Some(Info), t);
         assert_eq!(s.hint, Some(Info));
-        s.point(Some(Info), None, at(401));
-        s.tick(at(640), |_| {});
-        let alpha = s.value(Part::Footer, true, at(640));
-        assert!((0.2..0.8).contains(&alpha));
-        s.point(None, Some(Manage), at(640));
-        assert_eq!(alpha, s.value(Part::Footer, true, at(640)));
-        s.point(Some(Manage), None, at(800));
-        s.tick(at(1110), |_| {});
+        s.point(Some(Info), Some(Manage), t);
+        assert_eq!(s.hint, Some(Manage));
+        s.point(Some(Manage), None, t);
         assert_eq!(s.hint, None);
-        assert_eq!(s.delay(at(1110)), None)
+        s.tick(t + Duration::from_millis(125), |_| {});
+        assert_eq!(s.delay(t), None)
     }
     #[test]
     fn repeated_input_and_reversal_do_not_queue_frames() {
@@ -197,7 +155,7 @@ mod tests {
         let mid = t + Duration::from_millis(90);
         for part in [
             Part::Palette,
-            Part::Details,
+            Part::Help,
             Part::Toggle(Lang(true)),
             Part::Run,
             Part::Press(Start),
@@ -224,13 +182,14 @@ mod tests {
         }
     }
     #[test]
-    fn no_animation_still_bridges_gaps() {
+    fn reduced_motion_clears_hint_on_leave() {
         let mut s = Motion::default();
         let now = Instant::now();
         s.point(None, Some(Setting(2)), now);
         assert!(s.delay(now).is_none());
         s.point(Some(Setting(2)), None, now);
-        assert_eq!(s.delay(now), Some(180));
+        assert_eq!(s.delay(now), None);
+        assert_eq!(s.hint, None);
         s.tick(now + Duration::from_millis(180), |_| {});
         assert_eq!(s.hint, None);
         assert_eq!(s.delay(now), None)

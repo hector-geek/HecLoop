@@ -48,7 +48,13 @@ impl Watch {
                 let notify = |phase| {
                     if tx.send(phase).is_ok() {
                         unsafe {
-                            PostMessageW(addr as HWND, UPDATE, 0, 0);
+                            // Clear is terminal: no later process event will wake the UI.
+                            // Retry only a saturated queue, with a cancellable wait.
+                            while PostMessageW(addr as HWND, UPDATE, 0, 0) == 0
+                                && GetLastError() == ERROR_NOT_ENOUGH_QUOTA
+                                && WaitForSingleObject(cancel.raw(), 100) == WAIT_TIMEOUT
+                            {
+                            }
                         }
                     }
                 };

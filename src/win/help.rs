@@ -4,7 +4,6 @@ use theme::Theme;
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 
 use std::time::Instant;
-const EXTRA: i32 = 82;
 const RIGHT: [i32; 5] = [0, 56, 112, 202, 241];
 
 fn target_hint(en: bool) -> [&'static str; 2] {
@@ -30,7 +29,6 @@ const LINKS: [&str; 5] = [
 ];
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(super) enum Item {
-    Expand,
     Menu,
     Update,
     Recheck,
@@ -46,13 +44,8 @@ use Item::*;
 pub struct Panel {
     pub(super) hover: Option<Item>,
     pub(super) down: Option<Item>,
-    pub(super) expanded: bool,
     menu: bool,
     pub(super) recheck: bool,
-    offset: usize,
-    height: i32,
-    presence: processes::Presence,
-    watch: Option<tray::Watch>,
     pub(super) focus: Item,
     keyboard: bool,
     copied: Option<bool>,
@@ -86,20 +79,8 @@ pub(super) fn copy_text(h: HWND, s: &str) -> bool {
     }
 }
 impl Panel {
-    fn growth(&self, l: &Layout) -> i32 {
-        let d = l.help();
-        let clearance = (10.0 / l.scale).ceil().max(10.) as i32;
-        (l.h - d.y - d.h - clearance).clamp(0, self.height)
-    }
-    fn lift(&self, l: &Layout) -> i32 {
-        self.height - self.growth(l)
-    }
-    fn visible_rows(&self, l: &Layout) -> usize {
-        if self.lift(l) > 2 { 3 } else { 4 }
-    }
     fn items(&self) -> impl Iterator<Item = Item> {
         let main = [
-            Expand,
             Menu,
             Recheck,
             Update,
@@ -123,19 +104,13 @@ impl Panel {
     }
     fn bounds(&self, l: &Layout, item: Item) -> Rect {
         let d = l.help();
-        let growth = self.growth(l);
-        let at = |x, y, w, h| rect(d.x + x, d.y + y + growth, w, h);
-        let button = |mut r: Rect| {
-            r.y += growth;
-            r
-        };
+        let at = |x, y, w, h| rect(d.x + x, d.y + y, w, h);
         match item {
-            Expand => at(22, 383 - self.height, 856, 40),
-            Exit => at(842, 10 - growth, 36, 36),
+            Exit => at(842, 10, 36, 36),
             Menu => at(22, 462, 112, 29),
-            Update => button(l.help_buttons()[0]),
+            Update => l.help_buttons()[0],
             Recheck => at(150, 448, 141, 34),
-            Close => button(l.help_buttons()[1]),
+            Close => l.help_buttons()[1],
             Auto => at(587, 438, 289, 50),
             Link(0) => at(80, 532, 131, 32),
             Link(4) => at(224, 532, 126, 32),
@@ -152,43 +127,18 @@ impl Panel {
 }
 impl App {
     pub fn help_damage(&self) {
-        let mut r = self.layout.help().inset(-6);
-        r.h += EXTRA;
+        let r = self.layout.help().inset(-6);
         self.damage(r);
     }
     pub fn end_help(&mut self) {
         self.info = None;
         self.updates.cancel_confirmation();
     }
-    pub(super) fn settle_details(&mut self) {
-        if let Some(p) = &mut self.info {
-            p.height = if p.expanded { EXTRA } else { 0 };
-        }
-    }
-    pub(super) fn sample_details(&mut self, now: Instant) {
-        if let Some(p) = &mut self.info {
-            let next =
-                (EXTRA as f32 * self.motion.value(Part::Details, p.expanded, now)).round() as i32;
-            if next != p.height {
-                p.height = next;
-                let mut area = self.layout.help().inset(-6);
-                // Reduced vertical space changes the number and spacing of rows.
-                let top = if self.layout.h < self.layout.help().h + 2 * (EXTRA + 10) {
-                    65
-                } else {
-                    365
-                };
-                area.y += top;
-                area.h += EXTRA - top;
-                self.damage(area);
-            }
-        }
-    }
     pub fn show_help(&mut self) {
         self.reset_motion();
         if self.info.is_none() {
             self.info = Some(Panel {
-                focus: Expand,
+                focus: Menu,
                 recheck: self.updates.ready.is_some(),
                 keyboard: self.keyboard,
                 ..Default::default()
@@ -197,20 +147,6 @@ impl App {
         }
         self.hover = None;
         self.down = None;
-    }
-    pub fn observe_help(&mut self) {
-        if let Some(p) = &mut self.info
-            && p.watch.is_some()
-        {
-            let presence = processes::Presence::detect(
-                &self.cfg.active().target,
-                &self.pins[self.cfg.current],
-            );
-            if p.presence != presence {
-                p.presence = presence;
-                self.help_damage();
-            }
-        }
     }
     pub fn refresh_help(&self) {
         if self.info.is_some() {
@@ -227,33 +163,6 @@ impl App {
                 self.end_help();
                 self.redraw();
                 return;
-            }
-            Expand => {
-                p.expanded = !p.expanded;
-                p.offset = 0;
-                p.watch = if p.expanded
-                    && matches!(
-                        self.cfg.active().target,
-                        Binding::Poe | Binding::Diablo | Binding::Manual(_)
-                    ) {
-                    Some(tray::Watch::new(self.h))
-                } else {
-                    None
-                };
-                if self.motion.enabled {
-                    self.motion
-                        .animate(Part::Details, p.expanded, 180, Instant::now());
-                } else {
-                    p.height = if p.expanded { EXTRA } else { 0 };
-                }
-                if p.expanded {
-                    p.presence = processes::Presence::detect(
-                        &self.cfg.active().target,
-                        &self.pins[self.cfg.current],
-                    );
-                }
-                p.hover = None;
-                self.schedule_motion();
             }
             Menu => {
                 p.menu = true;
@@ -308,10 +217,6 @@ impl App {
                 p.focus = Menu;
             }
             VK_ESCAPE => self.help_action(Close),
-            VK_PRIOR | VK_NEXT if !p.menu => {
-                self.help_scroll(if k == VK_PRIOR { -198 } else { 198 })
-            }
-            VK_UP | VK_DOWN if !p.menu => self.help_scroll(if k == VK_UP { -66 } else { 66 }),
             VK_TAB | VK_DOWN | VK_UP => {
                 let i = p.items().position(|v| v == item).unwrap_or(0);
                 let n = p.items().count();
@@ -328,21 +233,6 @@ impl App {
             _ => return,
         }
         self.help_damage();
-    }
-    pub fn help_scroll(&mut self, amount: i32) {
-        if let Some(p) = &mut self.info
-            && p.expanded
-            && !p.menu
-        {
-            let next = (p.offset as i32 + amount.signum())
-                .clamp(0, 4 - p.visible_rows(&self.layout) as i32) as usize;
-            if next != p.offset {
-                p.offset = next;
-                p.hover = None;
-                p.down = None;
-                self.help_damage();
-            }
-        }
     }
     pub fn help_link_at(&self, x: i32, y: i32) -> bool {
         self.info
@@ -496,87 +386,9 @@ fn hot_name(i: usize, en: bool) -> &'static str {
         "Выберите клавишу"
     }
 }
-fn advice(
-    profile: &Profile,
-    en: bool,
-    running: bool,
-    waiting: bool,
-    presence: processes::Presence,
-) -> String {
-    use processes::Presence::*;
-    let l = |ru: &'static str, english: &'static str| if en { english } else { ru };
-    if let Err(issue) = profile.assignments() {
-        if let Issue::UnsupportedAction(i) = issue {
-            let name = Catalog::Action.name(profile.rows[i].key, en);
-            return if en {
-                format!(
-                    "Row {} ({name}) is unsupported. Replace the key or disable the row.",
-                    i + 1
-                )
-            } else {
-                format!(
-                    "Строка {} ({name}) не поддерживается. Замените клавишу или отключите строку.",
-                    i + 1
-                )
-            };
-        }
-        return language::issue(issue, en).into();
-    }
-    if !profile.rows.iter().any(|r| r.on) {
-        return l(
-            "Включите хотя бы одну строку и назначьте клавишу.",
-            "Enable at least one row and choose a key.",
-        )
-        .into();
-    }
-    let target = &profile.target;
-    if *target == Binding::Unselected {
-        return language::issue(Issue::NoTarget, en).into();
-    }
-    if !running {
-        if matches!(profile.hot, WHEEL_UP | WHEEL_DOWN) {
-            return l("Прокрутите колесо в выбранном направлении вне HecLoop. Прокрутку также может получить активное окно.",
-            "Scroll in the selected direction outside HecLoop. The active app may also receive the scroll.").into();
-        }
-        let hot = hot_name(profile.hot, en);
-        return if en {
-            format!("Stopped. Close Help and click Start or use your shortcut ({hot}).")
-        } else {
-            format!("Закройте справку. Для запуска нажмите «Старт» или «{hot}».")
-        };
-    }
-    if *target != Binding::Everywhere {
-        let name = match presence {
-            Minimized(n) | Background(n) | Foreground(n) if !n.is_empty() => n,
-            _ => match target {
-                Binding::Diablo => "Diablo",
-                Binding::Poe => "Path of Exile",
-                Binding::Manual(n) if n.len() <= 42 && !n.is_empty() => n,
-                _ => l("выбранное приложение", "the selected app"),
-            },
-        };
-        match presence {
-            Exited => return l("Приложение закрыто. Запустите его снова и проверьте выбор окна.", "The selected app closed. Restart it and check your window selection.").into(),
-            Missing if matches!(target, Binding::Manual(_)) => return l("Проверьте, открыто ли нужное окно. Если запущено несколько копий, выберите окно снова.", "Check that the target window is open. If several copies are running, select the window again.").into(),
-            Missing => return if en {format!("No matching window found. Start {name} or check the selected mode.")} else {format!("Подходящее окно не найдено. Запустите {name} или проверьте выбранный режим.")},
-            Minimized(_) => return if en {format!("Restore {name} to resume input.")} else {format!("Разверните {name}, чтобы продолжить работу.")},
-            Background(_) => return if en {format!("Help may have focus. Switch back to {name}.")} else {format!("Фокус может быть у справки. Переключитесь на {name}.")},
-            Foreground(_) if waiting => return l("Проверьте выбор окна и права Windows у обеих программ.", "Check the window selection and both apps’ Windows permissions.").into(),
-            Foreground(_) => {}
-        }
-    }
-    l(
-        "Кликер работает. Проверьте назначенные клавиши, интервалы и права Windows.",
-        "Automation is running. Check the assigned keys, intervals and Windows permissions.",
-    )
-    .into()
-}
-
 impl App {
     pub fn draw_help(&self, g: &Canvas, p: &Panel, t: &Theme) {
-        let mut d = self.layout.help();
-        let growth = p.growth(&self.layout);
-        d.h += growth;
+        let d = self.layout.help();
         if !g.visible(d.inset(-6)) {
             return;
         }
@@ -742,17 +554,14 @@ impl App {
             ),
             (
                 l("Строки профиля", "Profile rows"),
-                l(
-                    "Сохраняется 1–15 строк. До 5 — компактный вид.",
-                    "Save 1–15 rows. Up to 5 use the compact layout.",
-                ),
+                l("В профиле от 1 до 15 строк.", "Save 1–15 rows per profile."),
                 l(
                     "Плюс добавляет, минус убирает последнюю.",
                     "Plus adds a row. Minus removes the last row.",
                 ),
                 l(
-                    "Корзина удаляет строку. Номера обновятся.",
-                    "Use the bin on a row to delete it and renumber.",
+                    "Правый клик: копия, перенос или удаление.",
+                    "Right-click to duplicate, move, or delete.",
                 ),
                 "",
             ),
@@ -808,10 +617,7 @@ impl App {
             ),
             (l("Индикаторы строк", "Row indicators"), "", "", "", ""),
         ];
-        let shift = p.lift(&self.layout);
-        let count = p.visible_rows(&self.layout);
-        let first = p.offset.min(4 - count);
-        let step = (289 - shift) / count as i32;
+        let step = 73;
         for (col, title) in [
             l("Как начать", "Getting started"),
             l("Режимы и настройки", "Modes and settings"),
@@ -821,15 +627,13 @@ impl App {
         {
             let x = 26 + col as i32 * 447;
             g.label(at(x, 62, 390, 26), title, 17, t.fg, true, false);
-            // The compact right column has one extra row. Both columns
-            // share one scroll position when troubleshooting is expanded.
-            for (row, right_y) in RIGHT.iter().enumerate().skip(first).take(count + col) {
+            for (row, right_y) in RIGHT.iter().enumerate().take(4 + col) {
                 let i = 4 * col + row;
                 let y = 94
                     + if col == 0 {
-                        (row - first) as i32 * step
+                        row as i32 * step
                     } else {
-                        right_y - RIGHT[first]
+                        *right_y
                     };
                 let (name, a, b, c, e) = rows[i];
                 if i == 6 {
@@ -871,123 +675,18 @@ impl App {
                 }
             }
         }
-        g.fill(at(449, 68, 1, 303 - shift), 0, t.edge);
-        if count < 4 {
-            let h = 282 - shift;
-            g.fill(at(886, 93, 3, h), 2, t.edge);
-            g.fill(at(886, 93 + (h / 4) * first as i32, 3, h * 3 / 4), 2, t.dim);
-        }
-        let y = 383 - shift;
-        let header = bounds(Expand);
-        let accent = if self.cfg.dark { 0x203049 } else { 0xe9f1ff };
-        let accent = paint::blend(t.card, accent, p.height as f32 / EXTRA as f32);
-        let hover = p.active(Expand);
-        let frame = at(22, y, 856, 40 + p.height);
-        g.border(
-            frame,
-            10,
-            if hover || p.height > 0 {
-                t.accent
-            } else {
-                t.outline
-            },
-            if p.height > 0 { accent } else { t.card },
-        );
-        if hover {
-            g.fill(header.inset(2), 8, t.soft);
-        }
-        g.border(
-            at(36, y + 10, 20, 20),
-            10,
-            t.accent,
-            if hover {
-                t.soft
-            } else if p.height > 0 {
-                accent
-            } else {
-                t.card
-            },
-        );
-        g.mid(at(36, y + 9, 20, 21), "?", 14, t.accent);
+        g.fill(at(449, 68, 1, 303), 0, t.edge);
         g.label(
-            at(66, y, 736, 40),
-            l("Почему нет нажатий?", "Why isn’t input working?"),
-            15,
-            t.accent,
-            true,
+            at(26, 391, 848, 26),
+            l(
+                "Ограничения Windows: используйте тот же уровень прав, что и у целевого окна.",
+                "Windows limits input to apps at the same or a lower privilege level.",
+            ),
+            14,
+            t.dim,
+            false,
             false,
         );
-        let angle = std::f32::consts::PI * p.height as f32 / EXTRA as f32;
-        let (sine, cos) = angle.sin_cos();
-        let rotated = |u: f32, v: f32| {
-            (
-                d.x + 852 + (u * cos - v * sine).round() as i32,
-                d.y + y + 20 + (u * sine + v * cos).round() as i32,
-            )
-        };
-        for dx in [-6., 6.] {
-            g.line(rotated(dx, -3.), rotated(0., 3.), 2, t.accent);
-        }
-        if p.height >= 28 {
-            g.label(
-                at(36, y + 39, 828, 24),
-                &match self.state {
-                    4 => l(
-                        "Ввод заблокирован. Windows не приняла несколько попыток ввода.",
-                        "Input blocked. Windows rejected several input attempts.",
-                    )
-                    .into(),
-                    5 => l(
-                        "Не удалось отпустить клавишу или кнопку. Повторяем попытку.",
-                        "Could not release a key or button. Retrying.",
-                    )
-                    .into(),
-                    _ if Catalog::Activation.supports(profile.hot) && !self.hot.available() => {
-                        language::issue(Issue::Unavailable, self.cfg.en).into()
-                    }
-                    _ => advice(
-                        profile,
-                        self.cfg.en,
-                        self.running,
-                        self.state == 2,
-                        p.presence,
-                    ),
-                },
-                15,
-                t.fg,
-                true,
-                false,
-            );
-        }
-        if p.height >= 73 {
-            for (j, (title, body)) in [
-                (
-                    l("Остановлен", "Stopped"),
-                    l("Нажатия выключены", "No input is sent"),
-                ),
-                (
-                    l("Работает", "Running"),
-                    l("Действия выполняются", "Actions are running"),
-                ),
-                (
-                    l("Ожидание окна", "Waiting for window"),
-                    l("Нужен фокус цели", "Target needs focus"),
-                ),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let x = 36 + 277 * j as i32;
-                if !p.menu || j != 0 {
-                    icon(j + 2, x, y + 73, 32);
-                }
-                g.label(at(x + 42, y + 67, 225, 22), title, 14, t.fg, true, false);
-                g.txt(at(x + 42, y + 88, 225, 21), body, 14, t.dim);
-            }
-        }
-        // The update and attribution bars stay outside the scrollable area.
-        let d = rect(d.x, d.y + growth, d.w, d.h);
-        let at = |x, y, w, h| rect(d.x + x, d.y + y, w, h);
         g.fill(at(14, 430, 872, 85), 10, t.field);
         g.label(
             at(27, 435, 260, 27),
@@ -1062,7 +761,7 @@ impl App {
             g.fill(at(86, 559, 82, 1), 0, t.accent);
         }
         g.label(at(86, 532, 95, 32), AUTHOR, 14, t.accent, true, false);
-        icon(if self.cfg.dark { 6 } else { 5 }, 183, 539 + growth, 18);
+        icon(if self.cfg.dark { 6 } else { 5 }, 183, 539, 18);
         if p.active(Link(4)) {
             g.border(bounds(Link(4)), 6, t.accent, t.hover);
         }
@@ -1135,62 +834,30 @@ mod tests {
         for dpi in [96, 120, 144, 168, 192] {
             for (w, h) in [(960, 700), (1920, 1080), (2800, 1900)] {
                 let l = Layout::new(w, h, dpi);
-                for offset in 0..=1 {
-                    for menu in [false, true] {
-                        let p = Panel {
-                            menu,
-                            offset,
-                            expanded: true,
-                            height: EXTRA,
-                            failed_link: Some(1),
-                            ..Default::default()
-                        };
-                        let items: Vec<_> = p.items().collect();
-                        for (i, &item) in items.iter().enumerate() {
-                            let r = p.bounds(&l, item);
-                            let b = r.scaled(l.scale);
-                            assert!(b.x >= 0 && b.y >= 0 && b.x + b.w <= w && b.y + b.h <= h);
-                            assert_eq!(p.hit(&l, r.x + r.w / 2, r.y + r.h / 2), Some(item));
-                            for &other in &items[i + 1..] {
-                                assert!(!p.bounds(&l, other).scaled(l.scale).overlaps(b));
-                            }
+                for menu in [false, true] {
+                    let p = Panel {
+                        menu,
+                        failed_link: Some(1),
+                        ..Default::default()
+                    };
+                    let items: Vec<_> = p.items().collect();
+                    for (i, &item) in items.iter().enumerate() {
+                        let r = p.bounds(&l, item);
+                        let b = r.scaled(l.scale);
+                        assert!(b.x >= 0 && b.y >= 0 && b.x + b.w <= w && b.y + b.h <= h);
+                        assert_eq!(p.hit(&l, r.x + r.w / 2, r.y + r.h / 2), Some(item));
+                        for &other in &items[i + 1..] {
+                            assert!(!p.bounds(&l, other).scaled(l.scale).overlaps(b));
                         }
-                        if !menu {
-                            let r = p.bounds(&l, Link(0));
-                            assert_eq!(items.iter().filter(|i| **i == Link(0)).count(), 1);
-                            for x in [r.x + 40, r.x + 112] {
-                                assert_eq!(p.hit(&l, x, r.y + 15), Some(Link(0)));
-                            }
+                    }
+                    if !menu {
+                        let r = p.bounds(&l, Link(0));
+                        assert_eq!(items.iter().filter(|i| **i == Link(0)).count(), 1);
+                        for x in [r.x + 40, r.x + 112] {
+                            assert_eq!(p.hit(&l, x, r.y + 15), Some(Link(0)));
                         }
                     }
                 }
-            }
-        }
-    }
-    #[test]
-    fn disclosure_keeps_header_and_footer_in_view() {
-        for h in (700..=1200).step_by(4) {
-            let layout = Layout::new(1080, h, 96);
-            let frame = layout.help();
-            for height in (0..=EXTRA).step_by(2) {
-                let panel = Panel {
-                    height,
-                    expanded: true,
-                    ..Default::default()
-                };
-                let header = panel.bounds(&layout, Expand);
-                let bottom = header.y + header.h + height;
-                assert_eq!(panel.bounds(&layout, Exit).y, frame.y + 10);
-                assert!(bottom < panel.bounds(&layout, Update).y);
-                let end = frame.y + frame.h + panel.growth(&layout);
-                assert!(end <= layout.h - 10);
-                assert!((end as f32 * layout.scale).round() as i32 <= h - 10);
-                let spacing = (289 - panel.lift(&layout)) / panel.visible_rows(&layout) as i32;
-                assert!(spacing >= 65);
-                assert_eq!(
-                    panel.hit(&layout, header.x + header.w - 2, header.y + 12),
-                    Some(Expand)
-                );
             }
         }
     }
@@ -1199,52 +866,6 @@ mod tests {
         for (i, url) in LINKS.iter().enumerate() {
             assert!(url.starts_with("https://github.com/hector-geek"));
             assert!(!LINKS[..i].contains(url));
-        }
-    }
-    #[test]
-    fn assistance_tracks_shortcut_target_and_focus() {
-        use processes::Presence::*;
-        let mut p = Profile::new("Example");
-        for r in &mut p.rows {
-            r.on = false;
-        }
-        p.target = Binding::Unselected;
-        assert!(advice(&p, true, false, false, Missing).contains("at least one"));
-        p.rows[0].on = true;
-        assert!(advice(&p, false, false, false, Missing).contains("Выберите окно"));
-        p.target = Binding::Poe;
-        p.hot = 0;
-        assert!(advice(&p, true, false, false, Missing).contains("F1"));
-        p.hot = HOT.iter().position(|k| k.1 == 4).unwrap();
-        assert!(advice(&p, false, false, false, Missing).contains("Средняя кнопка мыши"));
-        assert!(advice(&p, true, true, true, Missing).contains("Path of Exile"));
-        assert!(advice(&p, true, true, true, Minimized("PoE")).contains("Restore PoE"));
-        assert!(advice(&p, true, true, true, Background("PoE")).contains("back to PoE"));
-        p.target = Binding::Manual("Editor.exe".into());
-        assert!(advice(&p, false, true, true, Background("")).contains("Editor.exe"));
-        assert!(advice(&p, true, true, true, Exited).contains("Restart"));
-        p.target = Binding::Everywhere;
-        assert!(advice(&p, true, true, false, Missing).contains("intervals"));
-    }
-    #[test]
-    fn disclosure_has_no_invisible_actions() {
-        let l = Layout::new(1080, 754, 96);
-        for height in [0, EXTRA] {
-            let p = Panel {
-                height,
-                expanded: height > 0,
-                ..Default::default()
-            };
-            assert_eq!(
-                p.items().collect::<Vec<_>>(),
-                [Expand, Menu, Update, Auto, Link(0), Link(4), Close, Exit]
-            );
-            if height > 0 {
-                let r = p.bounds(&l, Expand);
-                for x in [465, 710] {
-                    assert_eq!(p.hit(&l, r.x + x, r.y + 90), None);
-                }
-            }
         }
     }
     #[test]

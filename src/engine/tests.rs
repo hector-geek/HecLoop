@@ -516,3 +516,55 @@ fn million_accepted_low_load_repeats() {
         "accepted={accepted} min_same={min_same} min_other={min_other} min_row={min_row} peak={peak} skipped={skipped} overdue={overdue} oldest_age={oldest_age} deferred={deferred} longest_delay={longest_delay} conflicts={conflicts} blocked={blocked} errors={errors} pauses={pauses} restarts={restarts} draws={draws} total_delta={total_delta}"
     );
 }
+
+#[test]
+fn reconnect_reestablishes_owned_holds_once_without_catch_up() {
+    for low in [false, true] {
+        let rows = [26, 10, 111, 112, 17].map(|key| Row {
+            key,
+            ms: 500,
+            hold: key != 17,
+            on: true,
+        });
+        let mut e = Engine::default();
+        let mut s = Receiver::default();
+        e.start_mode(rows, 1000, 0, low);
+        for _ in 0..100 {
+            s.events.clear();
+            s.focus = true;
+            s.t += 9000;
+            assert!(e.tick(&mut s, 1000).0);
+            e.tick(&mut s, 1000);
+            for k in [26, 10, 111, 112] {
+                assert_eq!(
+                    s.events.iter().filter(|&&ev| ev == (k, Kind::Down)).count(),
+                    1
+                );
+            }
+            assert!(
+                s.events
+                    .iter()
+                    .filter(|(_, kind)| *kind == Kind::Pair)
+                    .count()
+                    <= 1
+            );
+            s.focus = false;
+            e.pause();
+            s.reject_up = true;
+            for _ in 0..3 {
+                assert!(!e.release(&mut s));
+            }
+            assert!(e.release_error());
+            s.reject_up = false;
+            assert!(e.release(&mut s));
+            assert!(e.clean());
+            assert!(!e.tick(&mut s, 1000).0);
+            for k in [26, 10, 111, 112] {
+                assert_eq!(
+                    s.events.iter().filter(|&&ev| ev == (k, Kind::Up)).count(),
+                    1
+                );
+            }
+        }
+    }
+}

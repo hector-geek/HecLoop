@@ -66,15 +66,6 @@ impl App {
         if let Some(p) = &self.info {
             use help::Item::*;
             return Some(match p.focus {
-                Expand => Focus(
-                    l("Почему нет нажатий?", "Why isn’t input working?").into(),
-                    ROLE_SYSTEM_PUSHBUTTON,
-                    if p.expanded {
-                        STATE_SYSTEM_EXPANDED
-                    } else {
-                        STATE_SYSTEM_COLLAPSED
-                    },
-                ),
                 Auto => Focus::check(l("Автообновление", "Automatic updates"), self.updates.auto),
                 Menu => Focus::button("GitHub"),
                 Update => Focus::button(&self.updates.label(en)),

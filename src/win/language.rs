@@ -65,9 +65,9 @@ pub fn forced(en: bool) -> &'static str {
 }
 pub fn category(i: usize, en: bool) -> &'static str {
     [
-        ["РЕЖИМ РАБОТЫ", "TARGET MODE"],
-        ["ПРОИЗВОДИТЕЛЬНОСТЬ", "PERFORMANCE"],
-        ["ПРИЛОЖЕНИЕ", "APPLICATION"],
+        ["Режим работы", "Target mode"],
+        ["Производительность", "Performance"],
+        ["Приложение", "Application"],
     ][i][en as usize]
 }
 pub fn tip(c: Control, en: bool) -> &'static str {

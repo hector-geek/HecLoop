@@ -171,6 +171,7 @@ pub struct Canvas {
     old: HGDIOBJ,
     d: Option<Direct>,
     fonts: RefCell<HashMap<Style, HFONT>>,
+    widths: RefCell<HashMap<Style, HashMap<String, i32>>>,
     icons: RefCell<Vec<(HICON, Rect, Rect)>>,
     lost: Option<std::time::Instant>,
     pub scale: f32,
@@ -234,6 +235,7 @@ impl Canvas {
                 old,
                 d,
                 fonts: RefCell::default(),
+                widths: RefCell::default(),
                 icons: RefCell::default(),
                 lost: None,
                 scale,
@@ -264,6 +266,9 @@ impl Canvas {
             self.bitmap = bitmap;
             self.width = w;
             self.height = h;
+            if self.scale != scale {
+                self.reset_metrics();
+            }
             self.scale = scale;
             if let Some(d) = &self.d
                 && d.target
@@ -284,6 +289,7 @@ impl Canvas {
         }
     }
     fn device_lost(&mut self) {
+        self.reset_metrics();
         self.d = None;
         self.lost = Some(std::time::Instant::now());
     }
@@ -356,6 +362,23 @@ impl Canvas {
                     r.top,
                     SRCCOPY,
                 );
+            }
+        }
+    }
+    // A hidden HWND can have an empty destination clip. Publish the already
+    // rendered bitmap as soon as it is visible, before focus or a queued paint.
+    pub fn present_first(&self, hwnd: HWND) {
+        unsafe {
+            let mut r = zeroed();
+            if GetClientRect(hwnd, &mut r) == 0 || (r.right, r.bottom) != (self.width, self.height)
+            {
+                return;
+            }
+            let dc = GetDC(hwnd);
+            if !dc.is_null() {
+                BitBlt(dc, 0, 0, self.width, self.height, self.dc, 0, 0, SRCCOPY);
+                GdiFlush();
+                ReleaseDC(hwnd, dc);
             }
         }
     }
@@ -532,6 +555,28 @@ impl Canvas {
             return 0;
         }
         let style = ((size as f32 * self.scale).round() as i32, bold, false);
+        if let Some(&width) = self.widths.borrow().get(&style).and_then(|m| m.get(value)) {
+            return width;
+        }
+        let result = self.measure(value, style);
+        // Do not retain large clipboard entries or grow across arbitrary DPI values.
+        if value.len() <= 96 {
+            let mut widths = self.widths.borrow_mut();
+            if widths.len() >= 24 {
+                widths.clear()
+            }
+            let cache = widths.entry(style).or_default();
+            if cache.len() >= 128 {
+                cache.clear()
+            }
+            cache.insert(value.into(), result);
+        }
+        result
+    }
+    pub fn reset_metrics(&mut self) {
+        self.widths.get_mut().clear()
+    }
+    fn measure(&self, value: &str, style: Style) -> i32 {
         let b: Vec<_> = value.encode_utf16().collect();
         unsafe {
             if let Some(d) = &self.d

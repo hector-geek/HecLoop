@@ -60,14 +60,13 @@ pub struct Layout {
     pub left: Rect,
     pub right: Rect,
     pub step: i32,
-    pub small: bool,
+    pub first: usize,
+    pub capacity: usize,
     pub process_card: Rect,
     pub settings: Rect,
     pub groups: [Rect; 3],
     pub count: usize,
     pub opacity: [f32; crate::profiles::MAX_ACTION_ROWS],
-    pub content: f32,
-    pub split: f32,
     pub brand_measured: bool,
     pub items: Vec<(Control, Rect)>,
 }
@@ -88,38 +87,23 @@ impl Layout {
         let w = (width as f32 / scale).round() as i32;
         let h = (height as f32 / scale).round() as i32;
         let cw = w.min(1440);
-        let small = count <= 5;
-        let upper = (88 + 48 * count as i32).max(246);
-        let ch = h.min(if small { upper + 446 } else { 980 });
+        let ch = h.min(1030);
         let x = (w - cw) / 2 + 24;
-        // Use a common canvas for every row count. Only the bottom edge grows.
-        let y = (h - h.min(980)) / 2;
+        let y = (h - ch) / 2;
         let rw = (cw * 37 / 100).clamp(342, 470);
         let top = y + 78;
         let height = ch - 126;
         let gap = if ch < 760 { 8 } else { 12 };
-        let controls = if small {
-            (height - 260).min(upper)
-        } else {
-            (166 + (ch - 700) / 4).min(200)
-        };
-        let area = if small { controls } else { height };
+        let controls = (166 + (ch - 700) / 5).min(192);
+        let area = height;
         let left = rect(x, top, cw - rw - 64, area);
         let r = x + cw - rw - 48;
         let right = rect(r, top, rw, controls);
-        let process_card = if small {
-            rect(r, top + controls - 84, rw, 84)
-        } else {
-            rect(r, top + controls + gap, rw, (80 + (ch - 700) / 6).min(106))
-        };
+        let process_card = rect(r, top + controls + gap, rw, (84 + (ch - 700) / 7).min(104));
         let sy = process_card.y + process_card.h + gap;
-        let settings = rect(
-            if small { x } else { r },
-            sy,
-            if small { cw - 48 } else { rw },
-            top + height - sy,
-        );
-        let step = ((area - 88) / count as i32).min(if small { 48 } else { 76 });
+        let settings = rect(r, sy, rw, top + height - sy);
+        let capacity = ((area - 88) / 54).max(1) as usize;
+        let step = ((area - 88) / capacity as i32).min(64);
         let profile = Rect::default();
         let mut items = vec![
             (Profile, profile),
@@ -135,17 +119,10 @@ impl Layout {
         ];
         let end = x + left.w;
         items.extend([
-            (Subtract, rect(end - 158, top + 10, 30, 30)),
-            (Add, rect(end - 46, top + 10, 30, 30)),
+            (Subtract, rect(end - 96, top + 9, 36, 36)),
+            (Add, rect(end - 52, top + 9, 36, 36)),
         ]);
-        // Center the whole group between the divider and the inner bottom
-        // edge. Keep one origin in DIPs so rounding cannot accumulate per row.
-        let first = if small {
-            let group_height = 34 + (count as i32 - 1) * step;
-            top + 79 + (area - 80 - group_height).max(0) / 2
-        } else {
-            top + 82 + (area - 88 - step * count as i32) / 2 + (step - 34) / 2
-        };
+        let first = top + 82 + (step - 34) / 2;
         for i in 0..count {
             let a = first + i as i32 * step;
             items.extend([
@@ -156,13 +133,7 @@ impl Layout {
                 (Remove(i), rect(end - 44, a, 34, 34)),
             ]);
         }
-        let bottom = if small {
-            process_card.y
-        } else {
-            top + controls
-        };
-        let hot_y = bottom - 46 - if small { (controls - 246) / 2 } else { 0 };
-        let hot_y = hot_y.max(top + 120);
+        let hot_y = top + controls - 46;
         items.extend([
             (
                 Start,
@@ -175,8 +146,8 @@ impl Layout {
             ),
         ]);
         let mut groups = [Rect::default(); 3];
-        let band = if settings.h < 340 && !small { 22 } else { 26 };
-        let pad = if settings.h < 340 && !small { 4 } else { 10 };
+        let band = if settings.h < 340 { 22 } else { 26 };
+        let pad = if settings.h < 340 { 4 } else { 10 };
         let mut section =
             |g: usize, first: usize, n: usize, left: i32, width: i32, start: i32, h: i32| {
                 groups[g] = rect(left + 14, start, width - 28, band);
@@ -188,27 +159,15 @@ impl Layout {
                     ));
                 }
             };
-        let col = if small { settings.w / 2 } else { settings.w };
+        let col = settings.w;
         let span = settings.h - 2 * pad;
-        let rh = (span - if small { 2 } else { 3 } * band) / if small { 4 } else { 8 };
+        let rh = (span - 3 * band) / 8;
         let a = sy + pad;
         let b = a + band + 3 * rh;
         let c = b + band + rh;
         section(0, 0, 3, settings.x, col, a, b - a);
-        section(
-            1,
-            3,
-            1,
-            settings.x,
-            col,
-            b,
-            if small { span - (b - a) } else { c - b },
-        );
-        if small {
-            section(2, 4, 4, settings.x + col, settings.w - col, a, span)
-        } else {
-            section(2, 4, 4, r, col, c, span - (c - a))
-        }
+        section(1, 3, 1, r, col, b, c - b);
+        section(2, 4, 4, r, col, c, span - (c - a));
         let mut layout = Self {
             brand_measured: false,
             scale,
@@ -217,19 +176,53 @@ impl Layout {
             left,
             right,
             step,
-            small,
+            first: 0,
+            capacity,
             process_card,
             settings,
             groups,
             count,
             opacity: [1.; MAX_ACTION_ROWS],
-            content: 1.,
-            split: if small { 1. } else { 0. },
             items,
         };
+        layout.scroll_to(0);
         layout.align_profile(114);
         layout.brand_measured = false;
         layout
+    }
+    pub fn scroll_to(&mut self, start: usize) {
+        let start = start.min(self.count.saturating_sub(self.capacity));
+        for (c, d) in &mut self.items {
+            if let Some(i) = crate::motion::row(*c) {
+                d.y += (self.first as i32 - start as i32) * self.step;
+                self.opacity[i] = if (start..start + self.capacity).contains(&i) {
+                    1.
+                } else {
+                    0.
+                };
+            }
+        }
+        self.first = start;
+    }
+    pub fn reveal(&mut self, i: usize) {
+        self.scroll_to(self.first.clamp((i + 1).saturating_sub(self.capacity), i));
+    }
+    pub fn scrollbar(&self) -> Option<(Rect, Rect)> {
+        if self.count <= self.capacity {
+            return None;
+        }
+        let d = self.left;
+        let track = rect(d.x + d.w - 10, d.y + 82, 6, d.h - 90);
+        let h = track.h * self.capacity as i32 / self.count as i32;
+        Some((
+            track,
+            rect(
+                track.x,
+                track.y + (track.h - h) * self.first as i32 / (self.count - self.capacity) as i32,
+                6,
+                h,
+            ),
+        ))
     }
     pub fn align_profile(&mut self, brand_width: i32) {
         let x = self.left.x.max(74 + brand_width + 32);
@@ -251,9 +244,6 @@ impl Layout {
         self.items.iter().find(|(a, _)| *a == c).unwrap().1
     }
     pub fn interactive(&self, c: Control) -> bool {
-        if matches!(c, Setting(_)) && self.content < 0.9 {
-            return false;
-        }
         crate::motion::row(c).is_none_or(|i| self.opacity[i] > 0.8)
     }
     pub fn hit(&self, x: i32, y: i32) -> Option<Control> {
@@ -279,19 +269,9 @@ fn mix(a: Rect, b: Rect, t: f32) -> Rect {
     rect(f(a.x, b.x), f(a.y, b.y), f(a.w, b.w), f(a.h, b.h))
 }
 impl Reflow {
-    const FADE_MS: u32 = 160;
-    const MOVE_MS: u32 = 200;
-    const REFLOW_MS: u32 = 280;
-
-    fn changes_columns(&self) -> bool {
-        (self.from.split - self.to.split).abs() > 0.001
-    }
+    const FADE_MS: u32 = 130;
     pub fn duration_ms(&self) -> u32 {
-        if self.changes_columns() {
-            Self::REFLOW_MS
-        } else {
-            Self::MOVE_MS
-        }
+        if self.removed.is_some() { 150 } else { 160 }
     }
     pub fn deleted_alpha(ms: u32) -> f32 {
         1. - cubic(ms, Self::FADE_MS)
@@ -302,42 +282,7 @@ impl Reflow {
             frame.clone_from(b);
             return;
         }
-        let changing = self.changes_columns();
-        // Fade the old column in place. Move switches across other rows
-        // only while hidden, then reveal them at their final positions.
-        let delay = if changing { 36 } else { 0 };
-        let travel = ms.saturating_sub(delay);
-        let rows = cubic(travel, if changing { 220 - delay } else { Self::MOVE_MS });
-        let cards = if changing {
-            cubic(travel, 260 - delay)
-        } else {
-            rows
-        };
-        let settings = if changing {
-            cubic(travel, Self::REFLOW_MS - delay)
-        } else {
-            rows
-        };
-        let switches = if changing {
-            cubic(travel, 138)
-        } else {
-            settings
-        };
-        frame.left = mix(a.left, b.left, cards);
-        frame.right = mix(a.right, b.right, cards);
-        frame.process_card = mix(a.process_card, b.process_card, cards);
-        frame.settings = mix(a.settings, b.settings, settings);
-        frame.groups = std::array::from_fn(|i| mix(a.groups[i], b.groups[i], switches));
-        frame.split = a.split + (b.split - a.split) * cards;
-        frame.content = if changing {
-            if ms < delay {
-                a.content * (1. - cubic(ms, delay))
-            } else {
-                cubic(ms.saturating_sub(174), 106)
-            }
-        } else {
-            a.content + (1. - a.content) * cards
-        };
+        let rows = cubic(ms, 160);
         for ((control, r), (_, goal)) in frame.items.iter_mut().zip(&b.items) {
             let c = *control;
             if let Some(i) = crate::motion::row(c) {
@@ -352,37 +297,24 @@ impl Reflow {
                     };
                     *r = mix(a.at(origin), *goal, rows);
                     frame.opacity[i] =
-                        a.opacity[old] + (1. - a.opacity[old]) * cubic(ms, Self::FADE_MS);
+                        a.opacity[old] + (b.opacity[i] - a.opacity[old]) * cubic(ms, Self::FADE_MS);
+                    if self.removed.is_some_and(|(k, _)| i == k) && ms < 130 {
+                        frame.opacity[i] = 0.;
+                    }
                 } else {
-                    let enter = cubic(travel, Self::FADE_MS - delay);
-                    let previous = a.at(On(a.count - 1));
-                    let position = previous.y + 36 * (i + 1 - a.count) as i32 + 7;
                     *r = mix(
                         Rect {
-                            y: position,
+                            y: goal.y + 6,
                             ..*goal
                         },
                         *goal,
                         rows,
                     );
-                    frame.opacity[i] = enter;
+                    frame.opacity[i] = b.opacity[i] * rows;
                 }
-                // New rows never paint over their neighbours or outside their card.
-                if r.y + r.h > frame.left.y + frame.left.h - 2
-                    || (i > 0 && r.y < frame.left.y + 82 + 34 * i as i32)
-                {
-                    frame.opacity[i] = 0.
+                if r.y + r.h > frame.left.y + frame.left.h - 2 || r.y < frame.left.y + 80 {
+                    frame.opacity[i] = 0.;
                 }
-            } else {
-                *r = mix(
-                    a.at(c),
-                    *goal,
-                    if matches!(c, Setting(_)) {
-                        switches
-                    } else {
-                        cards
-                    },
-                );
             }
         }
         // As the count changes a new bottom row may share space with a moving row.
@@ -401,7 +333,7 @@ impl Reflow {
 pub const SETTING_COUNT: usize = 8;
 pub const LOW_LOAD_SETTING: usize = 3;
 pub const MENU_WIDTH: i32 = 340;
-pub const MENU_HEIGHT: i32 = 710;
+pub const MENU_HEIGHT: i32 = 630;
 /// The anchor and work area are in virtual-screen pixels, including negative origins.
 pub fn place_menu(work: Rect, anchor: (i32, i32), dpi: u32) -> (Rect, f32) {
     let pad = ((dpi as f32 / 16.).round() as i32).min(work.w.min(work.h) / 8);
@@ -424,7 +356,7 @@ pub fn place_menu(work: Rect, anchor: (i32, i32), dpi: u32) -> (Rect, f32) {
 }
 impl Layout {
     pub fn counter(&self) -> Rect {
-        rect(self.left.x + self.left.w - 128, self.left.y + 10, 82, 30)
+        rect(self.left.x + self.left.w - 217, self.left.y + 12, 117, 30)
     }
     pub fn footer(&self) -> Rect {
         rect(

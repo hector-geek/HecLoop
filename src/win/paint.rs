@@ -107,6 +107,19 @@ pub(super) fn play(g: &Canvas, x: i32, y: i32, running: bool, c: u32) {
     }
 }
 impl App {
+    pub fn prime(&mut self) {
+        unsafe {
+            let mut r = zeroed();
+            if GetClientRect(self.h, &mut r) == 0 {
+                return;
+            }
+            let dc = GetDC(self.h);
+            if !dc.is_null() {
+                self.paint(dc, r, &[]);
+                ReleaseDC(self.h, dc);
+            }
+        }
+    }
     pub fn paint(&mut self, dc: HDC, r: RECT, regions: &[RECT]) {
         let mut client = unsafe { zeroed() };
         unsafe {
@@ -166,41 +179,31 @@ impl App {
         if g.visible(foot) && !self.hint().is_empty() {
             let error = !self.notice.is_empty() || self.interval_invalid;
             let custom = if !error
-                && let Some(Interval(i)) = self.motion.hint
-                && p.low_load()
-                && p.rows[i].effective_ms(true) != p.rows[i].ms
-            {
-                let original = p.rows[i].ms;
-                let applied = p.rows[i].effective_ms(true);
-                if p.requires_low_load() {
-                    Some(if self.cfg.en {
-                        format!(
-                            "PoE uses a base of {applied} ms. The saved interval is {original} ms."
-                        )
-                    } else {
-                        format!(
-                            "Для PoE применяется база {applied} мс. Сохранённый интервал — {original} мс."
-                        )
-                    })
+                && let Some(Interval(i)) = if self.keyboard {
+                    self.focus
                 } else {
-                    Some(if self.cfg.en {
-                        format!(
-                            "Base raised to {applied} ms. Turn off Low load mode to restore {original} ms."
-                        )
-                    } else {
-                        format!(
-                            "База временно увеличена до {applied} мс. Выключите режим, чтобы вернуть {original} мс."
-                        )
-                    })
+                    self.motion.hint
                 }
-            } else if !error && matches!(self.motion.hint, Some(Interval(_))) && p.low_load() {
-                Some(
-                    self.l(
-                        "Введите от 500 до 600 000 мс. Стрелки ↑ и ↓ меняют интервал на 1 мс.",
-                        "Enter 500 to 600,000 ms. Use ↑ and ↓ to adjust by 1 ms.",
+                && p.low_load()
+                && !p.rows[i].hold
+            {
+                let saved = p.rows[i].ms;
+                let base = p.rows[i].effective_ms(true);
+                let (lo, hi) = interval_bounds(saved);
+                let lock = if p.requires_low_load() {
+                    self.l(" · Смените цель PoE", " · Change PoE target")
+                } else {
+                    ""
+                };
+                Some(if self.cfg.en {
+                    format!(
+                        "Low load on · Min 500 ms · {base} ms ({lo}–{hi}) · Off · {saved} ms{lock}"
                     )
-                    .to_owned(),
-                )
+                } else {
+                    format!(
+                        "Низкая нагрузка · Мин. 500 мс · {base} мс ({lo}–{hi}) · Без неё {saved} мс{lock}"
+                    )
+                })
             } else {
                 None
             };
@@ -280,45 +283,77 @@ impl App {
             g.border(d, 14, t.edge, t.card);
         };
         card(l.settings);
-        g.wash.set((t.card, 1. - l.content));
-        if l.small {
-            let s = l.settings;
-            g.fill(rect(s.x + s.w / 2, s.y + 12, 1, s.h - 24), 0, t.edge)
-        }
         for (i, d) in l.groups.iter().enumerate() {
             band(g, *d, i, self.cfg.en, &t)
         }
         g.wash.set((0, 0.));
         card(a);
         card(b);
-        if l.split < 0.95 {
-            card(l.process_card);
+        card(l.process_card);
+        if let Some((track, thumb)) = l.scrollbar() {
+            g.fill(track, 3, t.field);
+            g.fill(thumb, 3, t.dim);
         }
-        let title = |x, y, w, label: &str| g.label(rect(x, y, w, 28), label, 17, t.fg, true, false);
-        title(
-            x + 20,
-            a.y + 13,
-            230,
-            self.l("Клавиши и интервалы", "Keys and intervals"),
-        );
+        g.fill(rect(0, 71, l.w, 1), 0, t.edge);
+        g.fill(rect(0, l.footer().y - 2, l.w, 1), 0, t.edge);
+        let title = |x: i32, y: i32, w: i32, label: &str, icon: usize| {
+            let (cx, cy) = (x + 8, y + 14);
+            let line = |u, v, a, b| g.line((cx + u, cy + v), (cx + a, cy + b), 1, t.accent);
+            match icon {
+                0 => {
+                    g.border(rect(cx - 8, cy - 6, 17, 13), 2, t.accent, t.card);
+                    for dx in [-5, -2, 1, 4] {
+                        for dy in [-3, 0] {
+                            line(dx, dy, dx + 1, dy)
+                        }
+                    }
+                    line(-4, 3, 4, 3);
+                }
+                1 => {
+                    for (dx, dy) in [(-3, -5), (4, 0), (-1, 5)] {
+                        line(-7, dy, 7, dy);
+                        g.border(rect(cx + dx - 2, cy + dy - 2, 5, 5), 2, t.accent, t.card);
+                    }
+                }
+                _ => {
+                    g.border(rect(cx - 6, cy - 6, 13, 13), 6, t.accent, t.card);
+                    for j in [-1, 1] {
+                        line(j * 4, 0, j * 9, 0);
+                        line(0, j * 4, 0, j * 9);
+                    }
+                }
+            }
+            g.label(rect(x + 26, y, w - 26, 28), label, 17, t.fg, true, false)
+        };
+        title(x + 20, a.y + 13, 210, self.l("Действия", "Actions"), 0);
         let total = l.counter();
         if g.visible(total) {
             g.mid(
                 total,
-                &format!("{} / {}", p.enabled_rows(), p.rows.len()),
+                &format!(
+                    "{} / {} {}",
+                    p.enabled_rows(),
+                    p.rows.len(),
+                    self.l("вкл.", "on")
+                ),
                 14,
                 t.dim,
             );
         }
+        g.mid(rect(x + 25, a.y + 47, 29, 26), "№", 13, t.dim);
         for (c, name) in [
             (On(0), self.l("Вкл.", "On")),
-            (Key(0), self.l("Клавиша", "Key")),
+            (Key(0), self.l("Действие", "Action")),
             (Interval(0), self.l("Интервал", "Interval")),
             (Hold(0), self.l("Удержание", "Hold")),
         ] {
             let d = l.at(c);
             g.label(
-                rect(d.x - 6, a.y + 47, d.w + 12, 26),
+                if c == On(0) {
+                    rect(x + 45, a.y + 47, 46, 26)
+                } else {
+                    rect(d.x + 2, a.y + 47, d.w - 4, 26)
+                },
                 name,
                 13,
                 t.dim,
@@ -327,12 +362,17 @@ impl App {
             );
         }
         g.fill(rect(x + 16, a.y + 78, a.w - 32, 1), 0, t.edge);
-        title(r + 20, b.y + 14, 145, self.l("Управление", "Controls"));
+        title(r + 16, b.y + 9, 151, self.l("Управление", "Controls"), 1);
         let run = level(Part::Run, self.running);
         let sc = blend(t.dim, t.status(self.state), run);
-        g.fill(rect(r + rw - 170, b.y + 25, 8, 8), 4, sc);
+        g.fill(
+            rect(r + rw - 168, b.y + 9, 150, 28),
+            14,
+            blend(t.card, sc, 0.1),
+        );
+        g.fill(rect(r + rw - 157, b.y + 19, 8, 8), 4, sc);
         g.label(
-            rect(r + rw - 156, b.y + 14, 148, 29),
+            rect(r + rw - 147, b.y + 9, 128, 28),
             self.status(),
             14,
             sc,
@@ -346,21 +386,13 @@ impl App {
             t.dim,
         );
         let py = l.at(Process).y - 31;
-        if l.small {
-            g.txt(
-                rect(r + 20, py, rw - 40, 30),
-                self.l("Окно / процесс", "Window / process"),
-                14,
-                t.dim,
-            )
-        } else {
-            title(
-                r + 20,
-                py,
-                rw - 40,
-                self.l("Окно / процесс", "Window / process"),
-            )
-        }
+        title(
+            r + 18,
+            py,
+            rw - 36,
+            self.l("Окно / процесс", "Window / process"),
+            2,
+        );
         // A fading row is paint data only. It has no entry in the live hit map.
         let ghost = self.reflow.as_ref().and_then(|flow| {
             let (i, row) = flow.removed?;
@@ -373,7 +405,7 @@ impl App {
             (alpha > 0.
                 && d.y >= a.y + 80
                 && d.y + d.h <= a.y + a.h
-                && !(0..l.count).any(|k| l.at(Key(k)).overlaps(d)))
+                && !(0..l.count).any(|k| l.opacity[k] > 0. && l.at(Key(k)).overlaps(d)))
             .then_some((i, row, old, alpha))
         });
         let live = p
@@ -407,18 +439,21 @@ impl App {
             } else {
                 0x26b680
             };
-            g.fill(rect(x + 18, cy - 4, 8, 8), 4, color);
+            if i > geometry.first && d.y - geometry.step / 2 + 17 > a.y + 80 {
+                g.fill(rect(x + 16, cy - geometry.step / 2, a.w - 32, 1), 0, t.edge);
+            }
+            g.fill(
+                rect(x + 17, cy - 4, 8, 8),
+                if row.hold { 1 } else { 4 },
+                color,
+            );
             g.mid(rect(x + 28, d.y, 26, 34), &(i + 1).to_string(), 14, t.dim);
         }
         let fading = ghost.into_iter().flat_map(|(i, row, old, alpha)| {
             [On(i), Key(i), Interval(i), Hold(i)].map(|c| (c, old.at(c), Some(row), alpha))
         });
         let active = l.items.iter().map(|&(c, d)| {
-            let alpha = if matches!(c, Setting(_)) {
-                l.content
-            } else {
-                hecloop::motion::row(c).map_or(1., |i| l.opacity[i])
-            };
+            let alpha = hecloop::motion::row(c).map_or(1., |i| l.opacity[i]);
             (c, d, None, alpha)
         });
         for (c, d, removed, alpha) in fading.chain(active) {
@@ -524,8 +559,9 @@ impl App {
                     } else {
                         u8::from(on) as f32
                     };
-                    let face = blend(bg, 0x4374df, mark);
-                    g.border(sq, 5, blend(edge, 0x4374df, mark), face);
+                    let ink = if c == On(i) { 0x087f63 } else { 0x3269df };
+                    let face = blend(bg, ink, mark);
+                    g.border(sq, 6, blend(edge, ink, mark), face);
                     if mark > 0. {
                         check(g, x, cy, blend(face, 0xffffff, mark))
                     }
@@ -549,17 +585,39 @@ impl App {
                         && self.interval_invalid
                         && self.interval.as_ref().is_some_and(|(k, _)| *k == i);
                     g.border(d, 8, if invalid { t.red } else { edge }, bg);
-                    let s = if item(i).hold {
-                        "—".into()
-                    } else if let Some((k, ref s)) = self.interval
+                    if item(i).hold {
+                        g.mid(d, "—", 15, t.dim);
+                        continue;
+                    }
+                    let value = rect(d.x + 9, d.y, d.w - 44, d.h);
+                    if let Some((k, ref e)) = self.interval
                         && live
                         && k == i
                     {
-                        format!("{s}│")
+                        draw_edit(
+                            g,
+                            &t,
+                            value,
+                            EditView {
+                                value: &e.text,
+                                points: &e.points,
+                                caret: e.caret,
+                                anchor: e.anchor,
+                                focused: focus,
+                                placeholder: "",
+                                size: 15,
+                            },
+                        )
                     } else {
-                        item(i).effective_ms(p.low_load()).to_string()
-                    };
-                    g.label(rect(d.x + 6, d.y, d.w - 40, d.h), &s, 15, fg, false, true);
+                        g.label(
+                            value,
+                            &item(i).effective_ms(p.low_load()).to_string(),
+                            15,
+                            fg,
+                            false,
+                            true,
+                        )
+                    }
                     g.txt(
                         rect(d.x + d.w - 33, d.y, 30, d.h),
                         self.l("мс", "ms"),
@@ -658,10 +716,12 @@ impl App {
                     let on = self.option(i);
                     let face = if focus {
                         t.soft
+                    } else if i < LOW_LOAD_SETTING && on {
+                        blend(t.card, t.soft, 0.56 + heat * 0.35)
                     } else {
                         blend(t.card, t.hover, heat)
                     };
-                    if heat > 0. || focus {
+                    if heat > 0. || focus || i < LOW_LOAD_SETTING && on {
                         g.fill(d.inset(1), 6, face)
                     }
                     tray::glyph(
@@ -669,7 +729,7 @@ impl App {
                         i + tray::FIRST_SETTING,
                         d.x + 15,
                         cy,
-                        if on { cyan(&t) } else { t.dim },
+                        if on && enabled { t.accent } else { t.dim },
                         face,
                     );
                     g.txt(
@@ -701,14 +761,17 @@ impl App {
             }
         }
         g.wash.set((0, 0.));
-        if let Some(p) = &self.popup {
-            let d = p.box_;
+        if let Some(p) = self.popup.as_ref().or(self.closing.as_ref()) {
+            let open = level(Part::Menu, self.popup.is_some());
+            let mut d = p.box_;
+            let height = p.visible_height(now);
+            d.h = height - ((1. - open) * 12.).round() as i32;
+            g.wash.set((t.card, (1. - open) * 0.5));
             g.fill(
                 rect(d.x - 2, d.y + 4, d.w + 4, d.h),
                 12,
                 if self.cfg.dark { 0x090b10 } else { 0xc8ced8 },
             );
-            let open = level(Part::Menu, true);
             g.border(d, 11, blend(t.edge, t.outline, open), t.card);
             if p.list == List::Manage {
                 for (i, action) in p.all.iter().enumerate() {
@@ -716,18 +779,19 @@ impl App {
                     if matches!(i, 3 | 5) {
                         g.fill(rect(r.x + 8, r.y - 5, r.w - 16, 1), 0, t.edge)
                     }
-                    let disabled = i == 5 && p.disable_delete;
+                    let disabled = p.disabled(i);
+                    let deletion = if p.row.is_some() { i == 3 } else { i == 5 };
                     let active = i == p.cursor && !disabled;
                     let face = if !active {
                         t.card
-                    } else if i == 5 {
+                    } else if deletion {
                         blend(t.card, t.red, 0.13)
                     } else {
                         t.hover
                     };
                     let color = if disabled {
                         blend(t.dim, t.card, 0.4)
-                    } else if i == 5 {
+                    } else if deletion {
                         t.red
                     } else {
                         t.fg
@@ -735,19 +799,35 @@ impl App {
                     if active {
                         g.fill(r, 7, blend(t.card, face, open))
                     }
-                    action_icon(
-                        g,
-                        i,
-                        r.x + 22,
-                        r.y + 19,
-                        if i == 5 { color } else { t.accent },
-                        face,
-                    );
+                    let ink = if disabled || deletion {
+                        color
+                    } else {
+                        t.accent
+                    };
+                    if p.row.is_some() && matches!(i, 1 | 2) {
+                        chevron(g, r.x + 22, r.y + 19, ink, if i == 1 { 1. } else { 0. })
+                    } else {
+                        action_icon(
+                            g,
+                            if deletion {
+                                5
+                            } else if p.row.is_some() {
+                                1
+                            } else {
+                                i
+                            },
+                            r.x + 22,
+                            r.y + 19,
+                            ink,
+                            face,
+                        );
+                    }
                     g.txt(rect(r.x + 44, r.y, r.w - 48, r.h), &action.name, 15, color);
                 }
                 return;
             }
-            self.draw_picker(g, p, &t);
+            self.draw_picker(g, p, &t, d);
+            g.wash.set((0, 0.));
         }
         if let Some(panel) = &self.info {
             self.draw_help(g, panel, &t);
@@ -1146,12 +1226,12 @@ fn tint(t: &Theme) -> u32 {
     blend(t.card, cyan(t), 0.12)
 }
 pub(super) fn band(g: &Canvas, d: Rect, i: usize, en: bool, t: &Theme) {
-    g.fill(d, 6, tint(t));
+    g.fill(d, 6, t.soft);
     g.label(
         rect(d.x + 10, d.y, d.w - 16, d.h),
         language::category(i, en),
         13,
-        cyan(t),
+        t.accent,
         true,
         false,
     );
@@ -1271,13 +1351,53 @@ fn result_text(g: &Canvas, r: Rect, value: &str, query: &str, bold: bool, t: &Th
 }
 
 impl App {
-    fn draw_picker(&self, g: &Canvas, p: &Popup, t: &Theme) {
-        let d = p.box_;
+    fn draw_picker(&self, g: &Canvas, p: &Popup, t: &Theme, d: Rect) {
         let f = p.field();
         let focused = p.focus == FocusPart::Edit;
+        let result_count = if p.loading {
+            self.l("Обновление…", "Refreshing…").to_owned()
+        } else {
+            format!(
+                "{}  {} / {}",
+                self.l("Результаты", "Results"),
+                p.filtered.len(),
+                p.all.len()
+            )
+        };
+        g.txt(
+            rect(d.x + 14, d.y + 44, d.w - 24, 23),
+            &result_count,
+            12,
+            t.dim,
+        );
+        if p.list == List::Processes {
+            let b = p.refresh();
+            g.border(b, 8, t.outline, t.field);
+            let angle = if p.loading { p.spin as f32 * 0.35 } else { 0. };
+            let pt = |i: f32| {
+                let a = angle + i * 0.35;
+                (
+                    b.x + 17 + (8. * a.cos()).round() as i32,
+                    b.y + 17 + (8. * a.sin()).round() as i32,
+                )
+            };
+            for i in 0..15 {
+                g.line(pt(i as f32), pt(i as f32 + 1.), 2, t.accent)
+            }
+            let (x, y) = pt(15.);
+            for k in [-1., 1.] {
+                let a = angle + 0.5 * k;
+                g.line(
+                    (x, y),
+                    (x - (6. * a.cos()) as i32, y - (6. * a.sin()) as i32),
+                    2,
+                    t.accent,
+                )
+            }
+        }
         g.border(f, 7, if focused { t.accent } else { t.outline }, t.field);
-        g.border(rect(f.x + 11, f.y + 10, 12, 12), 6, t.dim, t.field);
-        g.line((f.x + 21, f.y + 20), (f.x + 26, f.y + 25), 2, t.dim);
+        g.border(rect(f.x + 10, f.y + 9, 13, 13), 6, t.dim, t.field);
+        g.line((f.x + 21, f.y + 20), (f.x + 25, f.y + 24), 2, t.dim);
         let e = &p.editor;
         let label = rect(f.x + 35, f.y, f.w - 68, f.h);
         draw_edit(
@@ -1294,57 +1414,37 @@ impl App {
                 size: 14,
             },
         );
-        if !e.text.is_empty() {
+        let clear = self
+            .motion
+            .value(Part::Erase, !e.text.is_empty(), std::time::Instant::now());
+        if clear > 0. {
             let x = p.erase().x + 16;
             let y = f.y + 17;
             for s in [-5, 5] {
-                g.line((x - 5, y + s), (x + 5, y - s), 2, t.dim)
+                g.line(
+                    (x - 5, y + s),
+                    (x + 5, y - s),
+                    2,
+                    blend(t.field, t.dim, clear),
+                )
             }
         }
         if p.filtered.is_empty() {
-            let (first, second) = if p.loading {
-                (self.l("Загрузка окон…", "Loading windows…"), "")
+            let message = if p.loading {
+                self.l("Загрузка окон…", "Loading windows…")
             } else if p.error {
-                (
-                    self.l("Не удалось загрузить окна", "Could not load windows"),
-                    self.l("Откройте список ещё раз.", "Reopen the list to retry."),
-                )
+                self.l("Не удалось загрузить окна", "Could not load windows")
             } else {
-                match p.list {
-                    List::Processes => (
-                        if p.all.is_empty() {
-                            self.l("Нет доступных окон", "No windows available")
-                        } else {
-                            self.l("Подходящие окна не найдены", "No matching windows")
-                        },
-                        self.l(
-                            "Проверьте, запущено ли приложение.",
-                            "Check that the application is running.",
-                        ),
-                    ),
-                    List::Profiles => (
-                        self.l("Профили не найдены", "No matching profiles"),
-                        self.l("Попробуйте другой запрос.", "Try another search."),
-                    ),
-                    _ => (
-                        self.l("Клавиши не найдены", "No matching keys"),
-                        self.l("Попробуйте другое название.", "Try another key name."),
-                    ),
-                }
+                self.l("Ничего не найдено", "No results found")
             };
-            g.label(
-                rect(d.x + 16, d.y + 55, d.w - 32, 24),
-                first,
-                14,
-                t.fg,
-                true,
-                false,
-            );
-            g.txt(rect(d.x + 16, d.y + 79, d.w - 32, 22), second, 13, t.dim);
+            g.mid(rect(d.x + 10, d.y + 68, d.w - 20, 34), message, 14, t.dim);
         }
         let query = e.text.trim().to_lowercase();
         let mut tip = None;
         for &(j, header, r) in &p.rows {
+            if r.y + r.h > d.y + d.h - if p.bound { 45 } else { 3 } {
+                break;
+            }
             let item = &p.all[p.filtered[j]];
             if let (Some(h), Some(group)) = (header, item.group) {
                 if j != p.top {
@@ -1380,7 +1480,7 @@ impl App {
             } else {
                 t.card
             };
-            if j == p.cursor && (p.focus == FocusPart::Results || !query.is_empty() && focused) {
+            if j == p.cursor && p.focus == FocusPart::Results && !selected {
                 g.border(r, 7, blend(bg, t.accent, 0.65), bg)
             } else if bg != t.card {
                 g.fill(r, 7, bg)
@@ -1434,6 +1534,15 @@ impl App {
                     mouse_icon(g, src, x, cy, t.fg, bg);
                     left += 26;
                 }
+                if !query.is_empty()
+                    && let Some(group) = item.group
+                {
+                    let name = group.title(self.cfg.en);
+                    let w = g.width(name, 12) + 5;
+                    if right - left > w + g.width(&item.name, 14) + 10 {
+                        g.txt(rect(right - w, r.y, w, r.h), name, 12, t.dim)
+                    }
+                }
                 result_text(
                     g,
                     rect(left, r.y, right - left, r.h),
@@ -1447,8 +1556,9 @@ impl App {
                 check(g, r.x + r.w - 18, cy, t.accent)
             }
         }
-        if p.list == List::Processes {
-            let r = p.footer();
+        if p.bound {
+            let mut r = p.footer();
+            r.y += d.h - p.box_.h;
             g.fill(rect(r.x, r.y - 4, r.w, 1), 0, t.edge);
             if p.focus == FocusPart::Clear {
                 g.border(r, 6, t.accent, t.soft)
@@ -1456,7 +1566,11 @@ impl App {
             g.mid(r, self.l("Снять привязку", "Clear selection"), 14, t.accent);
         }
         if p.limit() > 0 {
-            g.fill(p.scroll(), 3, t.dim)
+            let mut thumb = p.scroll();
+            thumb.h = thumb.h.min(d.y + d.h - 6 - thumb.y);
+            if thumb.h > 0 {
+                g.fill(thumb, 3, t.dim)
+            }
         }
         if let Some((item, cy)) = tip {
             let area = p.detail_area(&self.layout);

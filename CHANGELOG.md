@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.5.0
+
+- Keep controls in place while scrolling through action rows. Right-click a row to duplicate, move or delete it.
+- Search ranked results and open a picker directly from the tray. Drop a profile file onto the window to review it before importing.
+- Reject invalid intervals without changing saved values. See the [release notes](docs/releases/3.5.0.md).
+
 ## 3.4.1
 
 - Keep row controls in place across layouts. Configured rows are removed immediately. Short lists stay centered.

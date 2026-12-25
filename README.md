@@ -1,6 +1,6 @@
 <img src="assets/HecLoop.png" width="84" alt="HecLoop">
 
-# HecLoop 3.4.1
+# HecLoop 3.5.0
 
 [Stable releases](https://github.com/hector-geek/HecLoop/releases) · [Changelog](CHANGELOG.md) · Maintainer: [Hector Geek](https://github.com/hector-geek)
 
@@ -14,7 +14,7 @@ Lightweight, open-source keyboard and mouse automation for Windows. HecLoop is w
 - Save multiple profiles and import or export a profile as a `.tkc` file.
 - Choose a light or dark theme, switch between English and Russian, and control HecLoop from the system tray.
 - Open Help with **?** in the title bar. F1 is available as a row action or as the activation key.
-- Expand **Why isn’t input working?** in Help to see what to check first. The advice follows your current profile, activation key and target window.
+- Right-click a row to duplicate, move or delete it. Open the tray menu to jump to profiles, windows or activation keys.
 
 Synthetic input is subject to Windows `SendInput` restrictions. Windows can block input sent to an elevated application. Follow the rules of the software where you use the clicker.
 
@@ -33,10 +33,10 @@ Stop automation to change the leaf switch under **Performance** in the window or
 - In this mode the first repeat can fire immediately. Different keys start at least 30 ms apart. Each subsequent interval varies by up to ±15% of the base, with a 500 ms floor. A base of 500 ms gives 500–575 ms and 1,000 ms gives 850–1,150 ms.
 - Conflicts and system load can increase the wait. A repeat delayed by a full base interval is skipped. Standard mode uses fixed intervals.
 - A saved 100 ms interval temporarily shows 500 ms. Hover over the field to see both values. Turning the mode off restores 100 ms.
-- Enter a new interval and press Enter or leave the field. Valid edits, such as 750 ms, persist in either mode. The range is 500–600,000 ms when enabled and 1–600,000 ms otherwise.
+- Enter a whole number from 1–600,000 ms. Press Enter or leave the field to save it. Low load mode applies its 500 ms minimum only during operation.
 - A red border marks an invalid edit. Correct it or press Esc to restore the last valid value. An invalid draft cannot start automation.
 
-See [3.4.1 release notes](docs/releases/3.4.1.md) for profile compatibility.
+See the [3.5.0 release notes](docs/releases/3.5.0.md) for changes to editing and search.
 
 ## Searching lists
 
@@ -44,9 +44,9 @@ Open a list and start typing. Search for actions and activation keys by name, ca
 
 - Use Ctrl+A, Ctrl+C, Ctrl+V and Ctrl+X. Select text by dragging or holding Shift. Ctrl with Left or Right moves by word. Ctrl with Backspace or Delete removes a word.
 - Use ↑ and ↓ to navigate results, Page Up and Page Down to move by page, and Tab or Shift+Tab to move focus. Home and End go to the boundaries of the field or list. Enter confirms a visible row. Esc clears the query, then closes the list. The field’s × clears only the text.
-- Across eight action groups and four activation groups, the check mark identifies the saved assignment. The current group heading stays below the search field as you scroll.
-- **Window / process** searches executables, titles and PIDs. Check the PID if several copies are open. Clear selection stays below the results for any filter.
-- Search profiles by name, mode, game or executable. The second line shows the saved target. A game icon alone does not identify a running client.
+- Across eight action groups and four activation groups, the check mark identifies the saved assignment. Clear the search field to browse by category.
+- **Window / process** searches executables, titles and PIDs. Check the PID if several copies are open. Use the circular arrow to refresh the list. **Clear selection** removes the current target.
+- Search profiles by name, mode, game or executable. The second line shows the enabled row count and saved target. A game icon alone does not identify a running client.
 
 Search runs locally. Closing a list discards the query. See [limitations](docs/LIMITATIONS.md).
 
@@ -58,7 +58,7 @@ For a first test, open an empty Notepad document and select its window in **Wind
 
 New profiles start with nine disabled rows for **1–5, Q, Space, left and right mouse buttons**. A new General profile has no target. Names such as D4 and PoE2 choose the corresponding game series. Unrecognized or ambiguous names leave the target unset. Select a window or target mode before starting. Enable **Work everywhere** explicitly if needed. Renaming updates the suggested target until you explicitly select or clear one. Existing profiles keep their targets. The process list refreshes in the background when opened.
 
-Stop automation before editing rows. Use **+** to add a blank row or **−** to remove the last one. To remove a specific row, hover over it or move keyboard focus to it, then select the trash icon. Rows are removed immediately, even when configured. At least one row remains. The remaining rows are renumbered automatically. The counter shows enabled rows out of the total. Each profile saves its own count. Up to five rows put settings below the controls. With six or more, settings move to the right. Target mode, Performance and Application appear in the same order in the tray.
+Stop automation before editing rows. Use **+** to add a blank row or **−** to remove the last one. To remove a specific row, hover over it or move keyboard focus to it, then select the trash icon. Rows are removed immediately, even when configured. At least one row remains. The remaining rows are renumbered automatically. The counter shows enabled rows out of the total. Each profile saves its own count. Settings stay on the right. Scroll through the action rows when space is limited. Duplicated rows start disabled. Target mode, Performance and Application appear in the same order in the tray.
 
 Use the sun or moon next to the language selector to choose a theme in the main window or tray. Minimize while editing a profile to continue later in the same session. Esc cancels the edit.
 
@@ -71,7 +71,7 @@ The row indicator shows its behavior: gray means disabled, green means repeat, a
 
 ## Profiles and user data
 
-Open **•••** beside the profile to create, duplicate, rename, import, export or delete a profile. Names must be unique and fit the 40-unit UTF-16 limit. Deletion requires confirmation. Esc cancels it. At least one profile must remain.
+Open **•••** beside the profile to create, duplicate, rename, import, export or delete a profile. Names must be unique and fit the 40-unit UTF-16 limit. Deletion requires confirmation. Esc cancels it. At least one profile must remain. General cannot be renamed or deleted. You can also drop one .tkc file onto the main window and confirm the import.
 
 Drag the empty part of the title bar to move the window. Minimize hides it in the tray. The icon stays registered even when the window is open. Windows may put it in the overflow menu. Switch languages in the title bar or tray menu. Hover over a control for details.
 
@@ -98,7 +98,7 @@ Close TenKeyClicker 3.0.1 before starting HecLoop. The first launch copies suppo
   </tr>
 </table>
 
-HecLoop 3.4.1 running under Wine with the same sample profile in both themes.
+HecLoop 3.5.0 running under Wine with the same sample profile in both themes.
 
 ## Build and test on Windows
 

@@ -218,7 +218,7 @@ fn start() {
             alert_start(if en {
                 "Engine initialization failed"
             } else {
-                "Ошибка запуска таймера"
+                "Не удалось запустить автоматизацию"
             });
             DestroyWindow(hwnd);
             return;
@@ -252,10 +252,12 @@ fn start() {
             confirm_exit: false,
             pins: std::array::from_fn(|_| Default::default()),
             popup: None,
+            closing: None,
             badge: Badge::Neutral,
             profile_dialog: None,
             interval: None,
             interval_invalid: false,
+            row_drag: None,
             notice: String::new(),
             info: None,
             updates: updates::Updates::new(),
@@ -269,6 +271,11 @@ fn start() {
             restoremsg: tray.restore,
             tray,
             suspended: false,
+            stop_pending: false,
+            exiting: false,
+            ending_session: false,
+            command_started: None,
+            unconfirmed: None,
             asleep: false,
             locked_session: false,
             high: 0,
@@ -303,7 +310,11 @@ fn start() {
                 );
             }
         }
+        windows_sys::Win32::UI::Shell::DragAcceptFiles(hwnd, 1);
         let show = !a.hidden;
+        if show {
+            a.prime();
+        }
         let maximized = a.cfg.maximized;
         a.tracking = true;
         APP.with(|v| v.replace(Some(a)));
@@ -318,6 +329,13 @@ fn start() {
                     SW_SHOW
                 },
             );
+            APP.with(|slot| {
+                if let Ok(app) = slot.try_borrow()
+                    && let Some(canvas) = app.as_ref().and_then(|a| a.canvas.as_ref())
+                {
+                    canvas.present_first(hwnd);
+                }
+            });
             UpdateWindow(hwnd);
         }
         windows_sys::Win32::System::RemoteDesktop::WTSRegisterSessionNotification(hwnd, 0);
@@ -328,9 +346,11 @@ fn start() {
             if msg.message != WM_KEYDOWN
                 || msg.wParam != VK_SPACE as usize
                 || APP.with(|v| {
-                    v.borrow()
-                        .as_ref()
-                        .is_some_and(|a| a.profile_dialog.is_some() || a.popup.is_some())
+                    v.borrow().as_ref().is_some_and(|a| {
+                        a.profile_dialog.is_some()
+                            || a.popup.is_some()
+                            || matches!(a.focus, Some(Control::Interval(_)))
+                    })
                 })
             {
                 TranslateMessage(&msg);
@@ -383,16 +403,7 @@ unsafe extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESU
             mi.cbSize = size_of::<MONITORINFO>() as u32;
             let mut min = POINT {
                 x: 960 * dpi / 96,
-                y: APP.with(|slot| {
-                    slot.try_borrow()
-                        .ok()
-                        .and_then(|app| {
-                            app.as_ref()
-                                .map(|a| Layout::min_height(a.cfg.active().rows.len()))
-                        })
-                        .unwrap_or(700)
-                }) * dpi
-                    / 96,
+                y: 700 * dpi / 96,
             };
             if GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi) != 0 {
                 r.ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left;
@@ -465,7 +476,7 @@ unsafe extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESU
             let Ok(mut slot) = cell.try_borrow_mut() else {
                 // A native file dialog may run its own message loop. Keep the
                 // channel wakeup until the outer command returns.
-                if m == UPDATE || m == BACKGROUND || m == RECONSIDER {
+                if matches!(m, UPDATE | RELEASED | BACKGROUND | RECONSIDER | STATE) {
                     UPDATE_DEFERRED.set(true);
                     return Some(0);
                 }
@@ -497,7 +508,11 @@ unsafe extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESU
                 app.consider_install();
             }
             if UPDATE_DEFERRED.replace(false) {
-                PostMessageW(h, UPDATE, 0, 0);
+                PostMessageW(h, STATE, 0, 0);
+                if PostMessageW(h, UPDATE, 0, 0) == 0 {
+                    app.update_event();
+                }
+                app.prepare_event();
                 PostMessageW(h, BACKGROUND, 0, 0);
                 PostMessageW(h, RECONSIDER, 0, 0);
             }
@@ -516,25 +531,35 @@ unsafe extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESU
 impl App {
     // Navigation inside a popup must not also trigger a global action.
     fn reserved(&self) -> bool {
-        (self.tray.open() || self.info.is_some())
+        (self.interval.is_some()
             && matches!(
                 HOT[self.cfg.active().hot].1,
-                VK_ESCAPE
-                    | VK_TAB
-                    | VK_UP
-                    | VK_DOWN
-                    | VK_LEFT
-                    | VK_RIGHT
-                    | VK_SPACE
-                    | VK_RETURN
-                    | VK_HOME
-                    | VK_END
-            )
+                VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT | VK_DELETE | VK_HOME | VK_END | VK_SPACE
+            ))
+            || (self.tray.open() || self.info.is_some())
+                && matches!(
+                    HOT[self.cfg.active().hot].1,
+                    VK_ESCAPE
+                        | VK_TAB
+                        | VK_UP
+                        | VK_DOWN
+                        | VK_LEFT
+                        | VK_RIGHT
+                        | VK_SPACE
+                        | VK_RETURN
+                        | VK_HOME
+                        | VK_END
+                )
     }
     fn handle(&mut self, m: u32, w: WPARAM, l: LPARAM) -> Option<isize> {
         unsafe {
             let h = self.h;
-            if self.updates.locked()
+            if matches!(m, WM_CLOSE | WM_QUERYENDSESSION | WM_ENDSESSION) {
+                // A preparation can be canceled. A helper may already own an
+                // installation, so leave the handoff protocol in charge there.
+                self.cancel_preparation();
+            }
+            if (self.updates.locked() || self.exiting || self.ending_session)
                 && matches!(
                     m,
                     WM_INPUT
@@ -569,7 +594,6 @@ impl App {
                 processes::RESOLVED => {
                     self.worker.changed();
                     self.observe_menu();
-                    self.observe_help();
                 }
                 WM_DWMCOMPOSITIONCHANGED
                 | WM_THEMECHANGED
@@ -600,7 +624,8 @@ impl App {
                 }
                 UPDATE => self.update_event(),
                 WM_TIMECHANGE => self.scheduled_check(),
-                RELEASED => self.released(w == 0),
+                RELEASED => self.prepare_event(),
+                WM_DROPFILES => self.drop_profile(w),
                 WM_PAINT => {
                     let regions = renderer::update_regions(h);
                     let mut ps = zeroed();
@@ -642,9 +667,16 @@ impl App {
                     }
                 }
                 WM_TIMER => match w {
+                    30 if self.command_started.is_some() => self.engine_event(),
+                    29 => {
+                        KillTimer(h, 29);
+                        self.engine_event()
+                    }
+                    23 => self.spin(),
                     files::SCAN | files::TRANSFER => self.complete_io(),
                     files::UPDATE_JOB => self.update_event(),
                     updates::TIMER => self.scheduled_check(),
+                    updates::PREPARE_TIMER => self.prepare_event(),
                     10 | 11 => self.tick_header(w),
                     MOTION => self.tick_motion(),
                     2 => {
@@ -663,6 +695,10 @@ impl App {
                     }
                     _ => {}
                 },
+                WM_RBUTTONUP => {
+                    let (x, y) = self.point(l);
+                    self.row_menu(x, y)
+                }
                 WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                     let (x, y) = self.point(l);
                     self.press(x, y, m == WM_LBUTTONDBLCLK)
@@ -672,6 +708,10 @@ impl App {
                     self.release(x, y)
                 }
                 WM_CAPTURECHANGED => {
+                    self.row_drag = None;
+                    if let Some((_, e)) = &mut self.interval {
+                        e.dragging = false;
+                    }
                     if let Some(c) = self.down.take() {
                         self.damage_control(c)
                     }
@@ -751,12 +791,8 @@ impl App {
                     self.wheel += (w >> 16) as i16 as i32;
                     let n = self.wheel / 120;
                     self.wheel %= 120;
-                    if n != 0 {
-                        if self.info.is_some() {
-                            self.help_scroll(-n * 66)
-                        } else {
-                            self.scroll(n * 3)
-                        }
+                    if n != 0 && self.info.is_none() {
+                        self.scroll(n * 3)
                     }
                 }
                 WM_ACTIVATEAPP if w == 0 => {
@@ -809,8 +845,9 @@ impl App {
                         } else if let Some(Control::Interval(i)) = self.focus
                             && self.available(Control::Interval(i))
                         {
-                            self.interval_invalid = false;
-                            self.interval = Some((i, String::new()));
+                            let e = self.interval_editor(i);
+                            e.anchor = 0;
+                            e.caret = e.text.len();
                             self.redraw()
                         }
                     } else if k == b'V' as u16 && GetKeyState(VK_CONTROL as i32) < 0 {
@@ -860,7 +897,6 @@ impl App {
                 TOGGLE => {
                     if w == self.cfg.active().hot
                         && l as usize == self.cfg.current
-                        && (self.interval.is_none() || w == MIDDLE)
                         && !self.suspended
                     {
                         self.toggle()
@@ -868,37 +904,9 @@ impl App {
                 }
                 tray::OBSERVE => {
                     self.observe_menu();
-                    self.observe_help();
                 }
-                WM_SETFOCUS => {
-                    self.observe_help();
-                }
-                STATE => {
-                    if w == 3 {
-                        self.running = false;
-                        self.released(false);
-                        self.reset_install();
-                        self.state = 0;
-                        self.sync_tray();
-                        self.refresh_help();
-                        self.warning(
-                            "Сбой таймера. Перезапустите программу.",
-                            "Timer failure. Restart the app.",
-                        );
-                        self.redraw()
-                    } else if (self.running && w != 0 && !self.suspended)
-                        || w == 5
-                        || (self.state == 5 && w == 0)
-                    {
-                        self.state = if w == 0 && self.running { 2 } else { w };
-                        self.refresh_help();
-                        self.sync_tray();
-                        let d = self.layout.right;
-                        self.damage(rect(d.x, d.y, d.w, 50));
-                    } else if !self.running && w == 0 {
-                        self.refresh_help();
-                    }
-                }
+
+                STATE => self.engine_event(),
                 WM_WTSSESSION_CHANGE | WM_POWERBROADCAST => {
                     match (m, w as u32) {
                         (WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK) => self.locked_session = true,
@@ -921,18 +929,20 @@ impl App {
                             self.reset_motion();
                             self.pause_updates();
                             if self.running {
-                                self.worker.send(worker::Command::Stop);
-                                self.state = 2;
+                                self.request_engine(worker::Command::Stop, false);
                                 self.refresh_help();
                                 self.sync_tray();
                             }
                         } else {
                             self.rebind();
                             if self.running {
-                                self.worker.send(worker::Command::Start(
-                                    self.cfg.active().clone(),
-                                    self.pins[self.cfg.current].clone(),
-                                ));
+                                self.request_engine(
+                                    worker::Command::Start(
+                                        self.cfg.active().clone(),
+                                        self.pins[self.cfg.current].clone(),
+                                    ),
+                                    false,
+                                );
                             }
                             self.resume_updates();
                             self.tray.resume(h, self.state, self.cfg.en);
@@ -963,9 +973,33 @@ impl App {
                     _ => {}
                 },
                 WM_QUERYENDSESSION => {
+                    self.ending_session = true;
+                    if self.running && !self.stop_pending {
+                        self.request_engine(worker::Command::Stop, true);
+                    }
                     self.commit_interval();
                     self.flush();
                     return Some(1);
+                }
+                WM_ENDSESSION if w == 0 => {
+                    self.ending_session = false;
+                    self.consider_install();
+                }
+                WM_ENDSESSION => {
+                    self.ending_session = true;
+                    if self.running && !self.stop_pending {
+                        self.request_engine(worker::Command::Stop, true);
+                    }
+                    // There may be no further message pump. Bound the last
+                    // chance to release owned input without any user prompts.
+                    let start = std::time::Instant::now();
+                    while self.stop_pending
+                        && self.worker.status().is_none()
+                        && start.elapsed().as_millis() < 160
+                    {
+                        std::thread::park_timeout(std::time::Duration::from_millis(4));
+                    }
+                    self.finish_close(true);
                 }
                 WM_CLOSE if self.file_job.is_some() => self.warning(
                     "Дождитесь завершения работы с файлом.",
@@ -975,34 +1009,63 @@ impl App {
                     self.profile_dialog = None;
                     self.redraw();
                 }
-                WM_CLOSE | WM_ENDSESSION if m == WM_CLOSE || w != 0 => {
+                WM_CLOSE => {
                     self.tray.dismiss();
-                    self.worker.send(worker::Command::Stop);
-                    self.running = false;
-                    self.state = 0;
-                    self.sync_tray();
-                    self.commit_interval();
-                    self.remember();
-                    let confirmed = self.confirm_exit;
-                    if !self.flush() && m == WM_CLOSE && !confirmed {
-                        if self.hidden {
-                            self.restore()
-                        }
-                        self.end_help();
-                        self.close_popup();
-                        self.warning("Не удалось сохранить настройки. Повторите закрытие в течение 5 секунд для выхода без сохранения.",
-                            "Save failed. Close again within 5 seconds to exit without saving.");
-                        self.confirm_exit = true;
-                        SetTimer(h, 3, 5000, None);
-                        return Some(0);
+                    self.exiting = true;
+                    let confirmed = matches!(self.state, 3 | 5)
+                        && self
+                            .unconfirmed
+                            .is_some_and(|t| (400..=4000).contains(&t.elapsed().as_millis()));
+                    if confirmed
+                        || !self.running && self.worker.status() == Some(0) && self.state != 3
+                    {
+                        self.finish_close(false);
+                    } else if !self.stop_pending
+                        && !self.request_engine(worker::Command::Stop, true)
+                    {
+                        self.close_failed();
                     }
-                    self.hot.clear(h);
-                    self.tray.remove(h);
-                    DestroyWindow(h);
                 }
                 _ => return None,
             }
             Some(0)
+        }
+    }
+    fn close_failed(&mut self) {
+        self.exiting = false;
+        if self.hidden {
+            self.restore();
+        }
+        self.end_help();
+        self.close_popup();
+        self.warning("Отпускание не подтверждено. Для выхода с риском залипания закройте окно повторно в течение 4 секунд.",
+            "Release unconfirmed. To exit with possible stuck input, close again within 4 seconds.");
+        self.unconfirmed = Some(std::time::Instant::now());
+    }
+    fn finish_close(&mut self, session: bool) {
+        let h = self.h;
+        self.stop_watch();
+        self.tray.dismiss();
+        unsafe {
+            self.commit_interval();
+            self.remember();
+            let confirmed = self.confirm_exit;
+            if !self.flush() && !session && !confirmed {
+                if self.hidden {
+                    self.restore()
+                }
+                self.end_help();
+                self.close_popup();
+                self.warning("Не удалось сохранить настройки. Повторите закрытие в течение 5 секунд для выхода без сохранения.",
+                            "Save failed. Close again within 5 seconds to exit without saving.");
+                self.confirm_exit = true;
+                SetTimer(h, 3, 5000, None);
+                self.exiting = false;
+                return;
+            }
+            self.hot.clear(h);
+            self.tray.remove(h);
+            DestroyWindow(h);
         }
     }
     fn paste(&mut self) {
@@ -1035,7 +1098,7 @@ impl App {
                             self.repaint_menu(old);
                         }
                     } else if let Some(Control::Interval(i)) = self.focus {
-                        self.paste_interval(i, if terminated { &s } else { "" });
+                        self.paste_interval(i, if terminated { &s } else { "…" });
                     }
                 }
             }

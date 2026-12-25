@@ -1361,33 +1361,36 @@ fn adaptive_controls_and_interruptible_reflow() {
         ] {
             for n in 1..=15 {
                 let frame = Layout::for_rows(w, h, dpi, n);
-                assert_eq!(frame.small, n <= 5);
-                if frame.small {
-                    assert_eq!(frame.left.h, frame.right.h);
-                    let top = frame.at(Key(0)).y - (frame.left.y + 79);
-                    let bottom = frame.left.y + frame.left.h - 1 - (frame.at(Key(n - 1)).y + 34);
-                    assert!(top >= 0 && bottom >= 0 && top.abs_diff(bottom) <= 1);
-                    assert!((36..=48).contains(&frame.step));
-                    for i in 0..n {
-                        let r = frame.at(Key(i));
-                        assert_eq!(r.h, 34);
-                        assert_eq!(r.y, frame.at(Key(0)).y + i as i32 * frame.step);
-                        for c in [On(i), Interval(i), Hold(i), Remove(i)] {
-                            assert_eq!(frame.at(c).y, r.y);
-                        }
+                let base = Layout::for_rows(w, h, dpi, 1);
+                assert_eq!(base.settings, frame.settings);
+                assert_eq!(base.right, frame.right);
+                assert_eq!(base.at(Key(0)), frame.at(Key(0)));
+                for i in 0..n {
+                    let mut shown = frame.clone();
+                    shown.reveal(i);
+                    let d = shown.at(Key(i));
+                    assert_eq!(shown.hit(d.x + 2, d.y + 2), Some(Key(i)));
+                    assert!(d.y + d.h <= shown.left.y + shown.left.h);
+                    for c in [On(i), Interval(i), Hold(i), Remove(i)] {
+                        assert_eq!(shown.at(c).y, d.y)
                     }
                 }
                 for (index, &(c, d)) in frame.items.iter().enumerate() {
+                    if !frame.interactive(c) {
+                        continue;
+                    }
                     assert_eq!(frame.hit(d.x + d.w / 2, d.y + d.h / 2), Some(c));
                     assert!(
-                        frame.items[..index].iter().all(|(_, r)| !d.overlaps(*r)),
+                        frame.items[..index]
+                            .iter()
+                            .all(|(c, r)| !frame.interactive(*c) || !d.overlaps(*r)),
                         "{c:?} {n} {w}x{h}"
                     );
                     assert!(frame.groups.iter().all(|h| !h.overlaps(d)));
                     let px = d.scaled(frame.scale);
                     assert!(px.x >= 0 && px.y >= 0 && px.x + px.w <= w + 1 && px.y + px.h <= h + 1);
                 }
-                assert!(frame.at(Key(n - 1)).y + 34 <= frame.left.y + frame.left.h);
+                assert_eq!(frame.scrollbar().is_some(), n > frame.capacity);
                 assert!(frame.footer().y + frame.footer().h <= frame.h);
             }
         }
@@ -1406,7 +1409,7 @@ fn adaptive_controls_and_interruptible_reflow() {
             for elapsed in (0..=280).step_by(7) {
                 flow.sample(&mut frame, elapsed);
                 assert_eq!(frame.count, m);
-                if frame.content > 0. && (n <= 5) != (m <= 5) {
+                if (n <= 5) != (m <= 5) {
                     for index in 0..SETTING_COUNT {
                         let control = frame.at(Setting(index));
                         assert!(frame.groups.iter().all(|r| !r.overlaps(control)));
@@ -1516,12 +1519,11 @@ fn row_fades_and_movement_share_one_timeline() {
                 removed: (b < a).then_some((b, Row::EMPTY)),
                 start: std::time::Instant::now(),
             };
-            assert_eq!(flow.duration_ms(), if n == 5 { 280 } else { 200 });
+            assert_eq!(flow.duration_ms(), if b < a { 150 } else { 160 });
             let mut frame = flow.to.clone();
             flow.sample(&mut frame, flow.duration_ms());
             assert_eq!(frame.items, flow.to.items);
-            assert_eq!(frame.content, 1.);
-            assert!(frame.opacity[..b].iter().all(|v| *v == 1.));
+            assert_eq!(frame.opacity, flow.to.opacity);
         }
     }
     assert_eq!(Reflow::deleted_alpha(0), 1.);
