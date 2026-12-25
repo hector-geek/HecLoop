@@ -171,7 +171,7 @@ class Signing(unittest.TestCase):
         signature = self.sign()
         self.step(VERIFY, True, SIGNATURE_B64=signature)
         # Run the actual publish step with a shell function in place of GitHub CLI.
-        step = WORKFLOW.split("      - name: Verify the draft assets", 1)[1]
+        step = WORKFLOW.split("      - name: Verify the draft assets", 1)[1].split("\n  verify_release:\n")[0]
         script = textwrap.dedent(step.split("        run: |\n", 1)[1])
         fixture = r"""
         gh() {
@@ -257,6 +257,19 @@ class Signing(unittest.TestCase):
         for change in (dict(immutable=False), dict(id=43), dict(draft=True), dict(html_url="wrong")):
             run(after={**public, **change}, published=True)
 
+    def test_only_successful_publication_calls_read_only_check(self):
+        # A skipped, canceled, or failed publish job cannot meet this predicate.
+        caller = WORKFLOW.split("\n  verify_release:\n")[1]
+        self.assertIn("\n    needs: publish\n", caller)
+        self.assertIn("    if: github.event_name == 'workflow_dispatch' && needs.publish.result == 'success'\n", caller)
+        self.assertIn("    permissions:\n      contents: read\n", caller)
+        self.assertIn("      expected_version: ${{ inputs.version }}\n", caller)
+        uses = "uses: ./.github/workflows/external-links.yml"
+        self.assertIn(uses, caller)
+        self.assertEqual(WORKFLOW.count(uses), 1)
+        for forbidden in ("secrets", "write", "environment:", "run:", "always()", "continue-on-error"):
+            self.assertNotIn(forbidden, caller)
+
     def test_workflow_boundary(self):
         self.assertEqual(WORKFLOW.count(SIGNING_INPUT + ":"), 1)
         self.assertEqual(WORKFLOW.count("secrets."), 1)
@@ -273,6 +286,8 @@ class Signing(unittest.TestCase):
                           "github.ref == 'refs/heads/hecloop'", "inputs.commit == github.sha"):
                 self.assertIn(guard, job)
         for action in re.findall(r"uses: (\S+)", WORKFLOW):
+            if action == "./.github/workflows/external-links.yml":
+                continue
             self.assertRegex(action, r"^actions/[\w-]+@[a-f0-9]{40}$")
 
 

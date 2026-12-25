@@ -1,7 +1,17 @@
 name: External Links
 
 on:
+  workflow_call:
+    inputs:
+      expected_version:
+        type: string
+        required: true
   workflow_dispatch:
+    inputs:
+      expected_version:
+        description: Verify the current Stable version after publication (MAJOR.MINOR.PATCH)
+        type: string
+        required: false
   schedule:
     - cron: '17 12 * * 1'
   push:
@@ -19,8 +29,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: external-links-${{ github.ref }}
-  cancel-in-progress: true
+  # Only newer documentation pushes can supersede a check.
+  group: external-links-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   links:
@@ -32,5 +43,6 @@ jobs:
           persist-credentials: false
       - name: Check documentation and published release links
         env:
+          HECLOOP_EXPECTED_VERSION: ${{ inputs.expected_version }}
           GH_TOKEN: ${{ github.token }}
         run: python tools/handbook.py check --external

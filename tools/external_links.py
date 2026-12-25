@@ -14,13 +14,16 @@ from urllib.parse import urljoin, urlsplit, urldefrag, unquote
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.error import HTTPError, URLError
 
-from release_preflight import ROOT, verify_published
+from release_preflight import INTERMEDIATE_BUILDS, ROOT, verify_published
 
 HOST = 'github.com'
 DOWNLOADS = {'release-assets.githubusercontent.com', 'objects.githubusercontent.com',
              'github-releases.githubusercontent.com'}
 REPO = 'https://github.com/hector-geek/HecLoop'
-API = 'https://api.github.com/repos/hector-geek/HecLoop/releases?per_page=20&page='
+PAGE_SIZE = 20
+RELEASES = 'https://api.github.com/repos/hector-geek/HecLoop/releases'
+API = f'{RELEASES}?per_page={PAGE_SIZE}&page='
+LATEST = RELEASES + '/latest'
 TAG = r'v(?:0|[1-9]\d{0,4})(?:\.(?:0|[1-9]\d{0,4})){2}'
 REDIRECT = {301, 302, 303, 307, 308}
 MAX_REDIRECTS = 5
@@ -68,9 +71,10 @@ def request(url, method):
     headers = {'User-Agent': 'HecLoop-link-check'}
     api = method == 'API'
     if api:
-        # Only this fixed, paginated endpoint receives the read-only Actions token.
-        if not re.fullmatch(re.escape(API) + r'[1-9]\d*', url):
+        # Only the fixed release endpoints receive the read-only Actions token.
+        if url != LATEST and not re.fullmatch(re.escape(API) + r'[1-9]\d*', url):
             raise ValueError('invalid API endpoint')
+        headers['Cache-Control'] = 'no-cache'
         if os.getenv('GITHUB_ACTIONS') == 'true' and os.getenv('GH_TOKEN'):
             headers['Authorization'] = 'Bearer ' + os.environ['GH_TOKEN']
     elif method == 'GET':
@@ -111,7 +115,10 @@ class Result:
             return 'SUCCESS'
         if self.reason in ('broken', 'HTTP 404', 'HTTP 410', 'invalid URL', 'redirect loop',
                            'too many redirects', 'disallowed destination', 'missing redirect',
-                           'unexpected redirect', 'incorrect release URL', 'missing official asset'):
+                           'unexpected redirect', 'incorrect release URL', 'missing official asset',
+                           'release verification incomplete', 'unexpected release entry',
+                           'published release text differs', 'expected Stable release missing',
+                           'unexpected Latest release'):
             return 'FAILURE'
         return 'WARNING'
 
@@ -132,7 +139,7 @@ class Session:
             try:
                 if not (public_host('api.github.com') if api else allowed(url, download)):
                     return Result('disallowed destination', attempt), None
-                if url in self.cache:
+                if not api and url in self.cache:
                     return self.cache[url]
                 method = 'API' if api else 'GET' if url in self.html else 'HEAD'
                 response = request(url, method)
@@ -159,7 +166,8 @@ class Session:
                 result = Result(reason, attempt), None
                 break
             time.sleep(pause)
-        self.cache[url] = result
+        if not api:
+            self.cache[url] = result
         return result
 
     def probe(self, link):
@@ -214,61 +222,115 @@ def collect(sources, name, text):
             sources[url.rstrip('.,;')].add(f'{name}:{line}')
 
 
-def published_notes(session, sources, issues):
-    count = 0
+def release_data(session, endpoint):
+    result, response = session.fetch(endpoint, api=True)
+    if not response:
+        return None, result
+    code, _, data = response
+    if code in REDIRECT:
+        return None, Result('unexpected redirect')
+    try:
+        if code == 200 and len(data) <= MAX_JSON:
+            return json.loads(data), None
+    except (ValueError, RecursionError):
+        pass
+    return None, Result('invalid or incomplete response')
+
+
+def release_snapshot(session):
+    releases = []
+    invalid = Result('invalid or incomplete response')
     for page in range(1, 51):
-        result, response = session.fetch(API + str(page), api=True)
-        if not response:
-            issues.append(('GitHub Releases API', result))
-            return count
-        code, _, data = response
-        if code in REDIRECT:
-            issues.append(('GitHub Releases API', Result('unexpected redirect')))
-            return count
+        batch, error = release_data(session, API + str(page))
+        if error:
+            return releases, '', error
+        if not isinstance(batch, list) or not all(
+                isinstance(r, dict) and isinstance(r.get('draft'), bool) for r in batch):
+            return releases, '', invalid
+        releases.extend(r for r in batch if r.get('draft') is False)
+        if len(batch) < PAGE_SIZE:
+            break
+    else:
+        return releases, '', Result('pagination limit')
+
+    # GitHub's Latest designation is independent of the order of the pages.
+    latest, error = release_data(session, LATEST)
+    if error:
+        return releases, '', error
+    if (not isinstance(latest, dict) or latest.get('draft') is not False
+            or latest.get('prerelease') is not False or not valid_tag(latest.get('tag_name'))):
+        return releases, '', invalid
+    return releases, latest['tag_name'], None
+
+
+def valid_tag(tag):
+    return isinstance(tag, str) and re.fullmatch(TAG, tag, re.ASCII) is not None
+
+
+def published_notes(session, sources, issues, expected):
+    # A just-published release may appear in the two API responses at different times.
+    # Transport failures already have their own retry budget in Session.fetch.
+    delays = (2, 5, 10)
+    for attempt in range(len(delays) + 1):
+        releases, latest, error = release_snapshot(session)
+        found = any(r.get('tag_name') == expected and r.get('prerelease') is False
+                    for r in releases)
+        if not expected or (found and latest == expected) or attempt == len(delays):
+            break
+        if error and error.reason != 'HTTP 404':
+            break
+        pause = delays[attempt]
+        if time.monotonic() + pause + 8 >= session.deadline:
+            break
+        print(f'Waiting for GitHub to list {expected} as Latest. Retrying in {pause} seconds.')
+        time.sleep(pause)
+
+    if error:
+        issues.append(('GitHub Releases API', error))
+        if expected:
+            issues.append((expected, Result('release verification incomplete')))
+    elif expected and (not found or latest != expected):
+        reason = 'expected Stable release missing' if not found else 'unexpected Latest release'
+        issues.append((expected, Result(reason, attempt)))
+    elif not releases:
+        issues.append(('GitHub Releases API', Result('no published releases returned')))
+
+    checked = set()
+    for r in releases:
+        tag = r.get('tag_name')
+        valid = valid_tag(tag)
+        name = 'Release ' + tag if valid else 'Unrecognized release'
+        body = r.get('body') if isinstance(r.get('body'), str) else ''
+        # Always scan the live text, even if the source is absent or differs.
+        collect(sources, name, body)
+        if not valid:
+            issues.append((name, Result('incorrect release URL')))
+            continue
+        url = REPO + '/releases/tag/' + tag
+        sources[url].add(name)
+        if tag[1:] in INTERMEDIATE_BUILDS or tag in checked:
+            issues.append((name, Result('unexpected release entry')))
+            continue
+        checked.add(tag)
+        if r.get('html_url') != url:
+            issues.append((name, Result('incorrect release URL')))
+        path = ROOT / 'docs/releases' / (tag[1:] + '.md')
         try:
-            if code != 200 or len(data) > MAX_JSON:
-                raise ValueError()
-            releases = json.loads(data)
-            if not isinstance(releases, list) or not all(isinstance(r, dict) for r in releases):
-                raise ValueError()
-        except (ValueError, RecursionError):
-            issues.append(('GitHub Releases API', Result('invalid or incomplete response')))
-            return count
-        for r in releases:
-            if r.get('draft') is not False:
-                continue
-            count += 1
-            tag = r.get('tag_name', '')
-            valid = isinstance(tag, str) and re.fullmatch(TAG, tag)
-            name = 'Release ' + tag if valid else 'Unrecognized release'
-            body = r.get('body') or ''
-            # Always scan the live text, even if the source is absent or differs.
-            collect(sources, name, body)
-            if not valid:
-                issues.append((name, Result('incorrect release URL')))
-                continue
-            url = REPO + '/releases/tag/' + tag
-            sources[url].add(name)
-            if r.get('html_url') != url:
-                issues.append((name, Result('incorrect release URL')))
-            path = ROOT / 'docs/releases' / (tag[1:] + '.md')
-            try:
-                verify_published({**r, 'body': body}, path)
-            except (ValueError, OSError, KeyError):
-                issues.append((f'{url} vs docs/releases/{path.name}', Result('release text differs')))
-            required = ({'TenKeyClicker.exe', 'SHA256.txt'} if tag == 'v3.0.1' else
-                        {'HecLoop.exe', 'SHA256.txt', 'update.json', 'update.json.sig'})
-            if 'assets' in r and not required <= {a['name'] for a in r['assets'] if a['state'] == 'uploaded'}:
-                issues.append((url, Result('missing official asset')))
-        if len(releases) < 20:
-            if not count:
-                issues.append(('GitHub Releases API', Result('no published releases returned')))
-            return count
-    issues.append(('GitHub Releases API', Result('pagination limit')))
-    return count
+            verify_published({**r, 'body': body}, path)
+        except (ValueError, OSError, KeyError):
+            reason = 'published release text differs' if expected else 'release text differs'
+            issues.append((f'{url} vs docs/releases/{path.name}', Result(reason)))
+        required = ({'TenKeyClicker.exe', 'SHA256.txt'} if tag == 'v3.0.1' else
+                    {'HecLoop.exe', 'SHA256.txt', 'update.json', 'update.json.sig'})
+        assets = r['assets'] if isinstance(r.get('assets'), list) else []
+        uploaded = {a['name'] for a in assets if isinstance(a, dict)
+                    and a.get('state') == 'uploaded' and isinstance(a.get('name'), str)}
+        if not required <= uploaded:
+            issues.append((url, Result('missing official asset')))
+    return checked, latest
 
 
-def report(documents, releases, sources, results, issues):
+def report(documents, releases, sources, results, issues, expected, latest):
     problems = list(issues)
     for link, r in results.items():
         if r.level == 'SUCCESS':
@@ -280,11 +342,16 @@ def report(documents, releases, sources, results, issues):
     failures = sum(r.level == 'FAILURE' for _, r in problems)
     warnings = len(problems) - failures
     unconfirmed = sum(r.level == 'WARNING' for r in results.values())
-    lines = ['## External Links', '', f'- Documents checked: {documents}',
-             f'- Published releases checked: {releases}', f'- Unique URLs: {len(results)}',
-             f'- Verified: {verified}', f'- Warnings: {warnings}', f'- Broken links: {failures}',
+    broken = sum(r.level == 'FAILURE' for r in results.values())
+    lines = ['## External Links', '', f'- Expected release: {expected or "Not specified"}',
+             f'- Latest published release: {latest or "Unconfirmed"}',
+             f'- Documents checked: {documents}', f'- Published releases checked: {len(releases)}',
+             f'- Unique URLs: {len(results)}', f'- Verified URLs: {verified}',
+             f'- Warnings: {warnings}', f'- Broken links: {broken}', f'- Release errors: {failures - broken}',
              f'- Redirects: {sum(r.redirects for r in results.values())}',
              f'- Unconfirmed links: {unconfirmed}']
+    if releases:
+        lines.append('- Checked tags: ' + ', '.join(sorted(releases)))
     if not verified or any(src == 'GitHub Releases API' for src, _ in issues):
         lines.append('- INCOMPLETE: not all sources could be checked.')
         print('::warning::Incomplete external link check')
@@ -299,20 +366,24 @@ def report(documents, releases, sources, results, issues):
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf8') as out:
             print(summary, file=out)
     if failures:
-        raise ValueError('Review external documentation links')
+        raise ValueError('Review the release and link check summary')
 
 
-def check(documents, published=False):
+def check(documents, published=False, expected=''):
+    if expected and (not published or not valid_tag(expected) or expected[1:] in INTERMEDIATE_BUILDS):
+        raise ValueError('Invalid expected Stable release')
     session = Session()
     sources = defaultdict(set)
     issues = []
     named = documents if isinstance(documents, dict) else dict(enumerate(documents, 1))
     for name, text in named.items():
         collect(sources, name, text)
-    releases = published_notes(session, sources, issues) if published else 0
+    releases, latest = set(), ''
+    if published:
+        releases, latest = published_notes(session, sources, issues, expected)
     for link in sources:
         if '#' in link and '/download/' not in link:
             session.html.add(link.split('#', 1)[0])
     results = {url: session.probe(url) for url in sorted(sources)}
-    report(len(named), releases, sources, results, issues)
+    report(len(named), releases, sources, results, issues, expected, latest)
     return {url: r.reason for url, r in results.items()}

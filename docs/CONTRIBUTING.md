@@ -31,7 +31,7 @@ Push to your fork and open a PR against hecloop. The official attribution check 
 
 **External Links** checks public links and compares published release notes with the Markdown sources every Monday at 12:17 UTC and on relevant changes to `hecloop`. Use **Actions → External Links → Run workflow** or run `python tools/handbook.py check --external` locally. The default check works offline.
 
-Temporary network errors and differences in release text produce warnings. Confirmed broken links fail only this workflow. Windows builds and Stable publication run independently.
+Routine checks warn about temporary network errors and differences in release text. Confirmed broken links fail the check. After a [Stable release](RELEASES.md#after-publication), the same check also requires the expected version and matching release notes.
 
 ## Repository owner
 

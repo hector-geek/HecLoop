@@ -64,3 +64,9 @@ Keep release immutability enabled in the repository. The workflow does not chang
 3. Only that draft ID can be published. The workflow then fetches the public release by tag, checks the same ID, text and files again, and verifies the public URL, Stable status and GitHub's Immutable flag.
 
 If a check stops before publication, inspect the draft on GitHub. To resume, start a fresh manual run with the same version, commit and SHA-256, supply the numeric `resume_draft_id` and approve production again. Leave the field empty for a new release. Only a single draft created by GitHub Actions for that tag and approved commit qualifies. Its text and all four assets must pass verification again. A conflict stops the run without replacing or deleting files. A failed final check cannot undo publication. Investigate any discrepancy and use a new version for corrected files.
+
+## After publication
+
+Once publication succeeds, Windows x64 calls **External Links** with the approved version. The read-only check waits briefly for GitHub to list that version as Latest. It checks published tags, titles, descriptions, links, and required files against the release notes and asset rules. TenKeyClicker 3.0.1 requires only TenKeyClicker.exe and SHA256.txt.
+
+If GitHub cannot confirm the release or the check finds a mismatch, review the job summary. To retry without signing or publishing, run **Actions → External Links → Run workflow** on `hecloop` and enter the current Stable version without the `v` prefix. Leave the version blank for a routine link check. A failed check never changes the release.

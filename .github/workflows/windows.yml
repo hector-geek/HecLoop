@@ -376,3 +376,13 @@ jobs:
           verify_release "$rid" draft
           gh api --method PATCH "$repo/releases/$rid" -F draft=false -f make_latest=true --silent
           verify_release "tags/$tag" published
+
+  verify_release:
+    name: Verify published releases
+    needs: publish
+    if: github.event_name == 'workflow_dispatch' && needs.publish.result == 'success'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/external-links.yml
+    with:
+      expected_version: ${{ inputs.version }}

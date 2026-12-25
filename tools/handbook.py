@@ -2,6 +2,7 @@
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlsplit, unquote
+import os
 import re
 import sys
 import tomllib
@@ -172,8 +173,11 @@ def main() -> None:
     check()
     if "--external" in sys.argv:
         import external_links
+        version = os.getenv("HECLOOP_EXPECTED_VERSION", "")
+        if version and version != VERSION:
+            raise SystemExit("Expected Stable version must match Cargo.toml.")
         external_links.check({p.relative_to(ROOT).as_posix(): p.read_text(encoding="utf8")
-                              for p in documents()}, published=True)
+                              for p in documents()}, published=True, expected="v" + version if version else "")
 
 
 if __name__ == "__main__":

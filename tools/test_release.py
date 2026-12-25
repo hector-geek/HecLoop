@@ -313,7 +313,7 @@ class ExternalLinks(unittest.TestCase):
                 self.http.side_effect = [socket.gaierror()] * 3 + [TimeoutError()] * 3
                 links.check([self.latest, self.asset])
             text = summary.read_text(encoding='utf8')
-        for term in ('INCOMPLETE', 'Verified: 0', 'Unconfirmed links: 2', 'DNS unavailable',
+        for term in ('INCOMPLETE', 'Verified URLs: 0', 'Unconfirmed links: 2', 'DNS unavailable',
                      'timeout', 'Broken links: 0', 'after 2 retries'):
             self.assertIn(term, text)
         self.assertIn('::warning::', self.output.getvalue())
@@ -342,13 +342,124 @@ class ExternalLinks(unittest.TestCase):
         self.assertNotIn('hidden', self.output.getvalue())
         self.assertEqual(self.http.call_count, 6)
 
+    @staticmethod
+    def release(tag='v3.2.0'):
+        path = links.ROOT / 'docs/releases' / (tag[1:] + '.md')
+        name, body = check_notes(path, path.stem, tag)
+        names = (['TenKeyClicker.exe', 'SHA256.txt'] if tag == 'v3.0.1' else
+                 ['HecLoop.exe', 'SHA256.txt', 'update.json', 'update.json.sig'])
+        return dict(tag_name=tag, name=name, body=body, draft=False, prerelease=False,
+                    html_url=links.REPO + '/releases/tag/' + tag,
+                    assets=[dict(name=n, state='uploaded') for n in names])
+
+    def api(self, *responses):
+        pages = iter(responses)
+
+        def request(url, method):
+            if method == 'API':
+                value = next(pages)
+                return value if isinstance(value, tuple) else (200, {}, json.dumps(value).encode())
+            return 200, {}, b''
+
+        self.http.side_effect = request
+
+    def test_release_visibility_and_independent_recheck(self):
+        current = self.release()
+        old = self.release('v3.0.1')
+        self.api([old], old, [current, old], old, [current, old], current,
+                 [current, old], current)
+        for _ in range(2):
+            links.check([], published=True, expected='v3.2.0')
+        self.assertEqual(self.sleep.call_args_list, [call(2), call(5)])
+        for endpoint in (links.API + '1', links.LATEST):
+            self.assertEqual(self.http.call_args_list.count(call(endpoint, 'API')), 4)
+        self.assertTrue(all(c.args[1] in ('API', 'GET', 'HEAD') for c in self.http.call_args_list))
+        for line in ('Expected release: v3.2.0', 'Latest published release: v3.2.0',
+                     'Published releases checked: 2', 'Release errors: 0'):
+            self.assertEqual(self.output.getvalue().count(line), 2)
+
+    def test_release_not_published_or_not_latest(self):
+        current = self.release()
+        old = self.release('v3.0.1')
+        for releases, latest in [([old], current), ([current], old),
+                                 ([dict(current, draft=True)], current),
+                                 ([dict(current, prerelease=True)], current)]:
+            with self.subTest(releases=len(releases), latest=latest['tag_name']):
+                self.api(*([releases, latest] * 4))
+                self.sleep.reset_mock()
+                with self.assertRaises(ValueError):
+                    links.check([], published=True, expected='v3.2.0')
+                self.assertEqual(self.sleep.call_count, 3)
+        self.assertIn('expected Stable release missing', self.output.getvalue())
+        self.assertIn('unexpected Latest release', self.output.getvalue())
+
+    def test_all_pages_and_intermediate_builds(self):
+        current = self.release()
+        legacy = self.release('v3.0.1')
+        self.api([legacy, dict(current, draft=True)], [current], current)
+        with patch.object(links, 'PAGE_SIZE', 2):
+            links.check([], published=True, expected='v3.2.0')
+        self.assertIn(call(links.API + '2', 'API'), self.http.call_args_list)
+        self.assertIn('Checked tags: v3.0.1, v3.2.0', self.output.getvalue())
+        self.api([current, self.release('v3.3.1')], current)
+        with self.assertRaises(ValueError):
+            links.check([], published=True, expected='v3.2.0')
+        self.assertIn('unexpected release entry', self.output.getvalue())
+        self.assertIn('Published releases checked: 1', self.output.getvalue())
+
+    def test_strict_release_metadata_and_assets(self):
+        current = self.release()
+        for change in (dict(name='Changed'), dict(body='Changed'), dict(assets=None),
+                       dict(assets=current['assets'][:-1]), dict(assets=[dict(state='new')])):
+            self.api([{**current, **change}], current)
+            with self.assertRaises(ValueError):
+                links.check([], published=True, expected='v3.2.0')
+        self.assertIn('published release text differs', self.output.getvalue())
+        self.assertIn('missing official asset', self.output.getvalue())
+        self.api([dict(current, name='Changed')], current)
+        links.check([], published=True)
+        self.assertIn('::warning::WARNING', self.output.getvalue())
+
+    def test_latest_endpoint_lags_behind_the_release_list(self):
+        current = self.release()
+        self.api([current], (404, {}, b''), [current], current)
+        links.check([], published=True, expected='v3.2.0')
+        self.sleep.assert_called_once_with(2)
+        self.assertIn('Latest published release: v3.2.0', self.output.getvalue())
+
+    def test_api_failure_never_confirms_publication(self):
+        current = self.release()
+        self.api((503, {}, b''), [current], current)
+        links.check([], published=True, expected='v3.2.0')
+        self.sleep.assert_called_once_with(1)
+        self.sleep.reset_mock()
+        self.api(*[(403, {'X-RateLimit-Remaining': '0'}, b'')] * 3)
+        with self.assertRaises(ValueError):
+            links.check([], published=True, expected='v3.2.0')
+        self.assertEqual(self.sleep.call_count, 2)
+        text = self.output.getvalue()
+        for item in ('API limit', 'INCOMPLETE', 'release verification incomplete', 'Broken links: 0'):
+            self.assertIn(item, text)
+
+    def test_version_input_is_data(self):
+        with patch.object(handbook, 'check'), patch('sys.argv', ['handbook.py', 'check', '--external']):
+            with patch.dict(os.environ, HECLOOP_EXPECTED_VERSION='0.0.0'):
+                with self.assertRaises(SystemExit):
+                    handbook.main()
+        for tag in ('v3.3.1', 'v03.1.0', 'v3.1.0\n::warning::unexpected'):
+            with self.assertRaises(ValueError):
+                links.check([], published=True, expected=tag)
+        self.http.assert_not_called()
+        self.assertNotIn('unexpected', self.output.getvalue())
+
     def test_live_notes_scanned_even_when_different(self):
-        release = dict(tag_name='v3.2.0', name='old', draft=False, body='See ' + self.asset,
-                       html_url=links.REPO + '/releases/tag/v3.2.0')
-        self.http.side_effect = [(200, {}, json.dumps([release]).encode()), (404, {}, b''), (200, {}, b'')]
+        release = dict(self.release(), name='old', body='See ' + self.asset)
+        self.http.side_effect = [(200, {}, json.dumps([release]).encode()),
+                                 (200, {}, json.dumps(release).encode()), (404, {}, b''), (200, {}, b'')]
         with self.assertRaises(ValueError):
             links.check([], published=True)
         self.assertIn('release text differs', self.output.getvalue())
+        self.assertIn('Broken links: 1', self.output.getvalue())
         self.assertIn('Release v3.2.0:1', self.output.getvalue())
         self.assertIn(call(self.asset, 'HEAD'), self.http.call_args_list)
 
@@ -356,11 +467,8 @@ class ExternalLinks(unittest.TestCase):
         self.http.return_value = 403, {'X-RateLimit-Remaining': '0'}, b''
         links.check([], published=True)
         self.assertIn('API limit', self.output.getvalue())
-        path = links.ROOT / 'docs/releases/3.2.0.md'
-        name, body = check_notes(path, path.stem, 'v3.2.0')
-        release = dict(tag_name='v3.2.0', name=name, draft=False, body=body, assets=[],
-                       html_url=links.REPO + '/releases/tag/v3.2.0')
-        self.http.side_effect = [(200, {}, json.dumps([release]).encode()), (200, {}, b'')]
+        release = dict(self.release(), assets=[])
+        self.api([release], release)
         with self.assertRaises(ValueError):
             links.check([], published=True)
         self.assertIn('missing official asset', self.output.getvalue())
@@ -375,6 +483,8 @@ class ExternalLinks(unittest.TestCase):
             self.transport(links.API + '1', 'API')
             self.assertTrue(send.call_args.args[0].has_header('Authorization'))
             response.read.assert_called_once_with(links.MAX_JSON + 1)
+            self.transport(links.LATEST, 'API')
+            self.assertTrue(send.call_args.args[0].has_header('Authorization'))
             response.read.reset_mock()
             for url in (self.asset, 'https://release-assets.githubusercontent.com/file'):
                 self.transport(url, 'GET')
@@ -399,8 +509,14 @@ class ExternalLinks(unittest.TestCase):
         self.assertEqual(text.count('permissions:'), 1)
         for required in ("cron: '17 12 * * 1'", 'workflow_dispatch:', 'branches: [hecloop]',
                          'timeout-minutes: 10', 'persist-credentials: false', 'concurrency:',
+                         'workflow_call:', 'expected_version:', 'github.run_id',
+                         "cancel-in-progress: ${{ github.event_name == 'push' }}",
+                         'HECLOOP_EXPECTED_VERSION: ${{ inputs.expected_version }}',
                          'run: python tools/handbook.py check --external'):
             self.assertIn(required, text)
+        self.assertNotIn('workflow_run:', text)
+        self.assertNotIn('secrets:', text)
+        self.assertNotIn('release:', text)
         self.assertRegex(text, r'uses: actions/checkout@[a-f0-9]{40} ')
         self.assertEqual(text.count('uses:'), 1)
         self.assertEqual(text.count('run:'), 1)
