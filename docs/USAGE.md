@@ -64,9 +64,11 @@ General starts without a target. A name like `D4` or `PoE2` selects the correspo
 
 ### Import and export
 
-Export a profile to a `.tkc` file to back it up or move it to another computer. To import, use the profile menu or drop one `.tkc` file onto the main window. Review the profile, choose a unique name, and confirm. Check the target and enabled actions before starting.
+You only need `HecLoop.exe` to run the app. No installation is required. HecLoop stores profiles and settings in the current user's Windows registry under `HKCU\Software\Hector Geek\HecLoop`. Copying the EXE alone won't transfer them.
 
-Each file contains one profile, including its target, activation key, actions, intervals, and Low load preference. Review names and assignments before sharing. Windows stores profiles and settings under `HKCU\Software\Hector Geek\HecLoop` in the current user's registry. Moving the EXE alone won't transfer them. See [migration and rollback](UPDATES.md#from-tenkeyclicker-301).
+To back up profiles or move them to another computer, export each one as a `.tkc` file. On the new computer, import each file from the profile menu or drop it onto the main window. Review the profile, choose a unique name, and confirm. Check the target and enabled actions before starting.
+
+Each file contains one profile, including its target, activation key, actions, intervals, and Low load mode setting. Review names and assignments before sharing. See [migration and rollback](UPDATES.md#from-tenkeyclicker-301).
 
 ## System tray
 

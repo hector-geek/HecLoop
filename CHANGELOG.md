@@ -10,7 +10,7 @@
 
 - New profiles require a target unless the name identifies a game. Existing profiles keep their targets.
 - Row controls stay in place. Removing a configured row now takes effect immediately.
-- Update checks keep their schedule across restarts. The installer checks the EXE's Windows version resource as well as the signature and SHA-256. [Release notes](docs/releases/3.4.1.md)
+- Update checks keep their schedule across restarts. The updater checks the EXE's Windows version resource as well as the manifest signature and SHA-256. [Release notes](docs/releases/3.4.1.md)
 
 ## 3.4.0
 
@@ -55,7 +55,7 @@ Included in [HecLoop 3.2.6](https://github.com/hector-geek/HecLoop/releases/tag/
 
 - Help suggests a next step based on the current profile and window. Removed the diagnostic report and input counters.
 - Shared animation timers and smaller redraws reduce work while the interface is active.
-- The installer rechecks the signed manifest and executable before replacement. [Release notes](docs/releases/3.2.3.md)
+- The updater rechecks the signed manifest and executable before replacement. [Release notes](docs/releases/3.2.3.md)
 
 ## 3.2.2 — Intermediate Build
 

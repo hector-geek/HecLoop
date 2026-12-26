@@ -25,6 +25,8 @@ python3 tools/cross_build.py /usr/x86_64-w64-mingw32/lib --runner /usr/lib/wine/
 
 Use an isolated graphical Wine prefix. Without `--runner` the script only builds and packages. Native and cross-build toolchains can produce different bytes. Test each new SHA-256 separately. See [release verification](RELEASES.md).
 
+The screenshots in the [README](../README.md) were captured under Wine using the same sample profile. Rendering may differ slightly on Windows.
+
 Refresh the [Rust dependency notices](../assets/LICENSE-Rust.md) when updating Cargo.lock. The build embeds the notices in the EXE.
 
 ## Build checks

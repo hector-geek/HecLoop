@@ -29,7 +29,7 @@ Window / tray / activation key
 
 ## Input lifecycle
 
-The UI validates a profile before sending a command to the worker. The worker advances deadlines using a monotonic clock, checks whether the target accepts input, and uses the `Sink` interface to send actions. If a target is unavailable or the user stops the clicker, the engine attempts to release held inputs before waiting or stopping. Missed deadlines do not cause an unbounded catch-up burst.
+The UI validates a profile before sending a command to the worker. The worker advances deadlines using a monotonic clock, checks whether the target accepts input, and uses the `Sink` interface to send actions. If a target is unavailable or the user stops automation, the engine attempts to release held inputs before waiting or stopping. Missed deadlines do not cause an unbounded catch-up burst.
 
 Windows input is sent with `SendInput`. Target focus and process state can change between validation and delivery, and Windows may reject synthetic input. See [known limitations](LIMITATIONS.md).
 
@@ -53,7 +53,7 @@ The window keeps native resizing and system commands without a Windows caption. 
 
 ## Stable updates
 
-[Policy](../src/update.rs) parses the release, restricts redirects and verifies Ed25519 signatures, SHA-256, version and PE identity. A [WinHTTP](../src/win/http.rs) thread sends progress to the [UI](../src/win/updates.rs) through window messages. Only the UI can commit a pending package. The [installer](../src/win/install.rs) rechecks it, waits for the old process, replaces the binary in its original directory and requires a readiness signal. Registry profiles are independent of staged files. See [updates](UPDATES.md) and [release signing](RELEASES.md).
+[Policy](../src/update.rs) parses the release, restricts redirects and verifies Ed25519 signatures, SHA-256, version and PE identity. A [WinHTTP](../src/win/http.rs) thread sends progress to the [UI](../src/win/updates.rs) through window messages. Only the UI can commit a pending package. The [update helper](../src/win/install.rs) rechecks it, waits for the old process, replaces the binary in its original directory and requires a readiness signal. Registry profiles are independent of staged files. See [updates](UPDATES.md) and [release signing](RELEASES.md).
 
 The [schedule](../src/update_policy.rs) stores the last successful check, validated ETag, available version and retry state in the current user’s `UpdateSchedule` value. `Settings.AutoUpdates` enables a rearmed window timer. Power and clock events recalculate the deadline. A named mutex serializes low-priority downloads. HTTP 304 requires a cached validator and reuses release metadata only. The package still needs signature and file verification.
 
@@ -91,7 +91,7 @@ A scan updates the process entries without replacing the editor. Reopening durin
 
 ## Timing and Low load mode
 
-The profile stores raw intervals separately from the Low load preference in bit 7 of the mode byte. `Profile::low_load` also applies the target policy. PoE auto-detection and recognized manual clients share the game classifier. Focus changes do not alter the policy. The editor validates the full draft against the saved interval range. The readout and the engine use `Row::effective_ms`. The worker receives a validated snapshot. Draft edits do not change the profile.
+The profile stores raw intervals separately from the Low load mode setting in bit 7 of the mode byte. `Profile::low_load` also applies the target policy. PoE auto-detection and recognized manual clients share the game classifier. Focus changes do not alter the policy. The editor validates the full draft against the saved interval range. The readout and the engine use `Row::effective_ms`. The worker receives a validated snapshot. Draft edits do not change the profile.
 
 Both modes use up to 15 clocks on one worker. Before sending, the worker checks the key, target and command generation. Stop invalidates the session before waking the worker. Pending releases take priority. In standard mode a bit set merges identical repeats in one pass. Clocks keep their phase unless less than half a period remains after a late wake. Focus recovery starts a fresh phase.
 

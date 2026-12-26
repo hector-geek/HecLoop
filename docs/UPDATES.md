@@ -6,7 +6,7 @@ For a first download, [verify the EXE](RELEASES.md#download-and-verify). Keep th
 
 Open **?** in the title bar and choose **Check for updates**, then **Download**. A dot on Help marks a verified package. Choose **Check again** to refresh the offer or **Install and restart** to use it.
 
-**Automatic updates** are off by default. When enabled, HecLoop checks and downloads in the background. After a successful check, the next one is due in 30 minutes. A normal launch, including startup in the tray or with Windows, checks if the timer is due. Restarting preserves the remaining wait. Windows wake events recalculate it. Installer and recovery restarts skip the startup check.
+**Automatic updates** are off by default. When enabled, HecLoop checks and downloads in the background. After a successful check, the next one is due in 30 minutes. A normal launch, including startup in the tray or with Windows, checks if the timer is due. Restarting preserves the remaining wait. Windows wake events recalculate it. HecLoop skips the startup check when it restarts after an update or recovery.
 
 Failed checks and downloads retry after 1, 2, 4, 8, 16, and then 30 minutes. A successful metadata check alone doesn't reset a download failure. GitHub rate limits and `Retry-After` can extend the wait across restarts. If Help reports a timer failure, turn automatic updates off and back on or check manually.
 
@@ -33,7 +33,7 @@ Close other copies before updating. If the replacement fails to start, a tempora
 2. Put `HecLoop.exe` in its permanent folder, verify its checksum and start it as the same Windows user. A saved start-in-tray setting may hide the window.
 3. When no new snapshot exists, HecLoop reads `HKCU\Software\TenKeyClicker\3.0`, validates the current snapshot or recovers the previous one and verifies the copy at `HKCU\Software\Hector Geek\HecLoop`. The original stays intact. An older compatible profile store is used only when no 3.x snapshot exists. A damaged store without a usable fallback or a newer unsupported format stops migration.
 4. The current user's `Software\Microsoft\Windows\CurrentVersion\Run` entry for a quoted `TenKeyClicker.exe` path without arguments is migrated to the verified HecLoop path. A conflicting entry or unrecognized command produces a warning. Inspect Windows startup before enabling it again.
-5. Check profiles, target, hotkey, intervals, theme, position and tray. Change a setting and restart to confirm the new store takes precedence. The selected mode persists per profile. A previously empty target remains restricted to Diablo. A saved manual target keeps its executable name.
+5. Check your profiles, target, activation key, intervals, theme, window position, and system tray settings. Change a setting and restart to confirm the new store takes precedence. The selected mode persists per profile. A previously empty target remains restricted to Diablo. A saved manual target keeps its executable name.
 
 ## Going back
 

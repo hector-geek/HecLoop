@@ -31,14 +31,18 @@ Windows 10 (22H2) and Windows 11, 64-bit. Linux support is planned.
 ## Getting started
 
 1. Download `HecLoop.exe`, [verify the file](docs/RELEASES.md#download-and-verify), and run it.
-2. Open a blank document in Notepad. Select it under **Window / process**.
-3. Under **Actions**, turn on the row for the `1` key. Leave **Hold** off.
+2. Open a blank document in Notepad and select it under **Window / process**.
+3. Enable the `1` key under **Actions** and leave **Hold** off.
 4. Set **Interval** to `1000` and press Enter.
-5. Switch to Notepad and press the middle mouse button. A `1` should appear about once a second. Press the same button again to stop.
+5. Switch to Notepad and press the middle mouse button. Press it again to stop.
+
+A `1` should appear about once a second.
 
 Change the shortcut under **Activation key**. You can also use **Start** and **Stop** in the main window. Input pauses when your selected window loses focus.
 
-Open **?** for help or to check for updates. Automatic updates are off by default. Windows keeps your profiles and settings in your user account. Export a profile before moving it to another computer.
+Open **?** for help or to check for updates. Automatic updates are off by default.
+
+Profiles and settings are stored in the Windows registry. Export your profiles before moving to another computer.
 
 Check the rules of each application before using automation.
 
@@ -55,7 +59,7 @@ Check the rules of each application before using automation.
   </tr>
 </table>
 
-Select any screenshot to see it at full size. All six show the same sample profile under Wine.
+Select a screenshot to view it at full size.
 
 ## Documentation
 
