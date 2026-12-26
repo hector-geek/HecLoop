@@ -10,14 +10,28 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
 NOTES = ROOT / f"docs/releases/{VERSION}.md"
-DOCS = [
-    ("Architecture", "ARCHITECTURE.md"),
-    ("Build and test", "BUILD.md"),
-    ("Contributing", "CONTRIBUTING.md"),
-    ("Known limitations", "LIMITATIONS.md"),
-    ("Stable releases", "RELEASES.md"),
-    ("Updates", "UPDATES.md"),
-]
+DOCS = {
+    "For users": [
+        ("Getting started", "../README.md#getting-started"),
+        ("Using HecLoop", "USAGE.md"),
+        ("Profiles", "USAGE.md#profiles"),
+        ("Updates and migration", "UPDATES.md"),
+        ("Verify a download", "RELEASES.md#download-and-verify"),
+        ("Troubleshooting", "USAGE.md#troubleshooting"),
+        ("Known limitations", "LIMITATIONS.md"),
+    ],
+    "For developers": [
+        ("Building from source", "BUILD.md"),
+        ("Architecture", "ARCHITECTURE.md"),
+        ("Contributing", "CONTRIBUTING.md"),
+        ("Release process", "RELEASES.md#release-process"),
+        ("Security", "../SECURITY.md"),
+    ],
+    "Version history": [
+        (f"HecLoop {VERSION} release notes", f"releases/{VERSION}.md"),
+        ("Changelog", "../CHANGELOG.md"),
+    ],
+}
 
 
 def fail(message: str) -> None:
@@ -25,11 +39,11 @@ def fail(message: str) -> None:
 
 
 def index_text() -> str:
-    lines = ["# Documentation index", "", "[README](../README.md)", "", "## Documentation", ""]
-    lines.extend(f"- [{name}]({path})" for name, path in DOCS)
-    lines += ["- [Security](../SECURITY.md)", "", "## Application", "",
-              "- [Changelog](../CHANGELOG.md)", f"- [Stable release notes](releases/{VERSION}.md)",
-              "- [Screenshot gallery](../README.md#screenshots)", ""]
+    lines = ["# Documentation", "", "[HecLoop](../README.md) · [Screenshots](../README.md#screenshots)", ""]
+    for section, links in DOCS.items():
+        lines.extend([f"## {section}", ""])
+        lines.extend(f"- [{name}]({path})" for name, path in links)
+        lines.append("")
     return "\n".join(lines)
 
 
@@ -111,6 +125,28 @@ def check_gallery(readme, root, manifest):
         fail("screenshots must be distinct and have matching dimensions")
 
 
+def check_readme(readme):
+    if re.findall(r"^# .+$", readme, re.M) != ["# HecLoop"]:
+        fail("use the unversioned HecLoop heading")
+    intro, *parts = re.split(r"^## (.+)$", readme, flags=re.M)
+    sections = dict(zip(parts[::2], parts[1::2], strict=True))
+    required = ["Features", "Getting started", "Screenshots", "Documentation",
+                "Building from source", "License"]
+    if parts[::2] != required or not all(s.strip() for s in sections.values()):
+        fail("missing, empty or misplaced README section")
+    for link in ("https://github.com/hector-geek/HecLoop/releases/latest/download/HecLoop.exe",
+                 "https://github.com/hector-geek/HecLoop/releases", "docs/INDEX.md"):
+        if f"]({link})" not in intro:
+            fail("missing README download, releases or documentation link")
+    for block, names in ((intro, ("main-dark", "main-light")),
+                         (sections["Screenshots"], ("help-dark", "help-light", "action-dark", "activation-light"))):
+        gallery = Gallery()
+        gallery.feed(block)
+        gallery.close()
+        if gallery.images != {f"docs/screenshots/{name}-en.png" for name in names}:
+            fail("missing or misplaced README screenshot")
+
+
 def check_prose(path):
     from release_preflight import typography
     headings = set()
@@ -134,6 +170,8 @@ def check_prose(path):
             typography(line)
         except ValueError as error:
             fail(f"{path.name}:{n} {error}")
+    if fence:
+        fail(f"{path.name}: unclosed code block")
 
 
 def check() -> None:
@@ -145,14 +183,16 @@ def check() -> None:
     paths = documents()
     for path in paths:
         check_prose(path)
-    check_gallery((ROOT / "README.md").read_text(encoding="utf8"), ROOT,
-                  public_preflight.MANIFEST.read_text(encoding="utf8").splitlines())
+    readme = (ROOT / "README.md").read_text(encoding="utf8")
+    check_readme(readme)
+    check_gallery(readme, ROOT, public_preflight.MANIFEST.read_text(encoding="utf8").splitlines())
     count = sum(local_links(path) for path in paths)
     print(f"Checked {count} internal links.")
 
-    for _, name in DOCS:
-        if not (ROOT / "docs" / name).is_file():
-            fail(f"missing document: docs/{name}")
+    indexed = {urlsplit(link).path for group in DOCS.values() for _, link in group}
+    for guide in (ROOT / "docs").glob("*.md"):
+        if guide.name != "INDEX.md" and guide.name not in indexed:
+            fail(f"add {guide.name} to the documentation index")
     if not NOTES.is_file():
         fail("missing current release notes")
     sources = list(NOTES.parent.glob("*.md"))

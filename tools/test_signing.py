@@ -230,6 +230,13 @@ class Signing(unittest.TestCase):
 
         run(success=True, published=True)
         run(success=True, published=True, RESUME_ID="42")
+        # Exercise both display names through the same draft and public checks.
+        short = "HecLoop " + self.version
+        short_source = ("# " + short + "\n\n" + body).encode()
+        (self.root / "source.md").write_bytes(short_source)
+        run(success=True, published=True, TITLE=short, NOTES_SHA=hashlib.sha256(short_source).hexdigest(),
+            before=dict(draft, name=short), after=dict(public, name=short))
+        (self.root / "source.md").write_bytes(source)
         run(RESUME_ID="42", before=dict(draft, author={"login":"other"}))
         run(RESUME_ID="42", before=dict(draft, target_commitish="b"*40))
         run(RESUME_ID="42", before=dict(draft, assets=draft["assets"][:-1]))

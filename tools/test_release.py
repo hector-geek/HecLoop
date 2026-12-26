@@ -41,14 +41,16 @@ class Notes(unittest.TestCase):
     def test_intermediate_build_notice(self):
         path = self.file.with_name("3.3.1.md")
         title = "# HecLoop 3.3.1 — Repeat Timing\n\n"
-        notice = INTERMEDIATE_NOTICE + "\n\n"
+        notice = (INTERMEDIATE_NOTICE + "\n\n"
+                  "Included in [HecLoop 3.4.0](https://github.com/hector-geek/HecLoop/releases/tag/v3.4.0).\n\n")
         text = render_notes(self.groups)
         path.write_text(title + notice + text, encoding="utf8")
         check_notes(path, "3.3.1", "v3.3.1")
         with self.assertRaisesRegex(ValueError, "standalone release"):
             verify_published({"tag_name": "v3.3.1"}, path)
         for body in (text, notice * 2 + text, text + notice, notice.replace("not ", "") + text,
-                     notice.rstrip() + "\n" + text, notice):
+                     notice.rstrip() + "\n" + text, notice, notice.replace("3.4.0", "3.4.1") + text,
+                     INTERMEDIATE_NOTICE + "\n\n" + text):
             path.write_text(title + body, encoding="utf8")
             with self.subTest(body=body), self.assertRaises(ValueError):
                 check_notes(path, "3.3.1", "v3.3.1")
@@ -78,6 +80,22 @@ class Notes(unittest.TestCase):
         self.file.write_text(sample + "### Build  AND test ###\n", encoding="utf8")
         with self.assertRaisesRegex(ValueError, "duplicate heading"):
             handbook.check_prose(self.file)
+        self.file.write_text(sample.rstrip("`\n"), encoding="utf8")
+        with self.assertRaisesRegex(ValueError, "unclosed"):
+            handbook.check_prose(self.file)
+
+    def test_readme_layout_and_versioned_index(self):
+        readme = (handbook.ROOT / "README.md").read_text(encoding="utf8")
+        handbook.check_readme(readme)
+        for before, after in [("# HecLoop", "# HecLoop 3.5.0"), ("## Features", "## Getting started"),
+                              ("docs/INDEX.md", "docs/USAGE.md"), ("download/HecLoop.exe", "download/old.exe"),
+                              ("main-dark-en", "help-dark-en"), ("help-light-en", "main-light-en")]:
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                handbook.check_readme(readme.replace(before, after))
+        index = handbook.index_text()
+        self.assertIn(f"](releases/{handbook.VERSION}.md)", index)
+        self.assertIn("](USAGE.md#profiles)", index)
+        self.assertIn("](RELEASES.md#release-process)", index)
 
     def test_screenshot_gallery(self):
         root = Path(self.temp.name)
@@ -197,10 +215,31 @@ class Notes(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check_notes(note, v, "v" + v)
 
-    def test_historical_categories(self):
-        for v, count in [("3.2.5", 5), ("3.2.6", 10), ("3.3.0", 5)]:
-            source = Path(__file__).resolve().parents[1] / "docs/releases" / (v + ".md")
-            self.assertEqual(source.read_text(encoding="utf8").count("### "), count)
+    def test_single_category_and_invalid_category_sequences(self):
+        title = "# HecLoop 3.1.0\n\n"
+        for category in CATEGORIES:
+            section = f"### {category}\n\n- Open Help.\n"
+            self.validate(title + section)
+            for invalid in (section + "\n" + section.replace("Open", "Close"),
+                            section.replace(category, "Changes"), section.split("\n\n")[0] + "\n"):
+                with self.subTest(category=category), self.assertRaises(ValueError):
+                    self.validate(title + invalid)
+
+    def test_short_titles_and_brand(self):
+        body = render_notes(self.groups)
+        for title in ("HecLoop 3.1.0", "HecLoop 3.1.0 — Introducing HecLoop"):
+            self.validate("# " + title + "\n\n" + body)
+            self.assertEqual(check_notes(self.file, "3.1.0", "v3.1.0"), (title, body))
+        for title in ("TenKeyClicker 3.1.0", "HecLoop v3.1.0", "HecLoop 3.1.1", "HecLoop 3.1.0 ",
+                      "HecLoop 3.1.0 — ", "HecLoop 3.1.0 — ✨ Help", "HecLoop 3.1.0 — HecLoop"):
+            with self.subTest(title=title), self.assertRaises(ValueError):
+                self.validate("# " + title + "\n\n" + body)
+        legacy = self.file.with_name("3.0.1.md")
+        legacy.write_text("# TenKeyClicker 3.0.1\n\n" + body, encoding="utf8")
+        check_notes(legacy, "3.0.1", "v3.0.1")
+        legacy.write_text("# HecLoop 3.0.1\n\n" + body, encoding="utf8")
+        with self.assertRaises(ValueError):
+            check_notes(legacy, "3.0.1", "v3.0.1")
 
     def test_publication_format(self):
         self.assertNotIn("Improvements", self.body)
@@ -410,6 +449,7 @@ class ExternalLinks(unittest.TestCase):
     def test_strict_release_metadata_and_assets(self):
         current = self.release()
         for change in (dict(name='Changed'), dict(body='Changed'), dict(assets=None),
+                       dict(assets=current['assets'] * 2),
                        dict(assets=current['assets'][:-1]), dict(assets=[dict(state='new')])):
             self.api([{**current, **change}], current)
             with self.assertRaises(ValueError):
@@ -419,6 +459,17 @@ class ExternalLinks(unittest.TestCase):
         self.api([dict(current, name='Changed')], current)
         links.check([], published=True)
         self.assertIn('::warning::WARNING', self.output.getvalue())
+
+    def test_strict_check_requires_historical_releases_but_not_intermediate_builds(self):
+        current = self.release()
+        self.api([current], current)
+        docs = {'docs/releases/3.2.0.md': '', 'docs/releases/3.2.4.md': ''}
+        links.check(docs, published=True, expected='v3.2.0')
+        self.api([current], current)
+        docs['docs/releases/3.0.1.md'] = ''
+        with self.assertRaises(ValueError):
+            links.check(docs, published=True, expected='v3.2.0')
+        self.assertIn('v3.0.1 · expected Stable release missing', self.output.getvalue())
 
     def test_latest_endpoint_lags_behind_the_release_list(self):
         current = self.release()

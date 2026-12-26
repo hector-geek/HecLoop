@@ -323,9 +323,9 @@ def published_notes(session, sources, issues, expected):
         required = ({'TenKeyClicker.exe', 'SHA256.txt'} if tag == 'v3.0.1' else
                     {'HecLoop.exe', 'SHA256.txt', 'update.json', 'update.json.sig'})
         assets = r['assets'] if isinstance(r.get('assets'), list) else []
-        uploaded = {a['name'] for a in assets if isinstance(a, dict)
-                    and a.get('state') == 'uploaded' and isinstance(a.get('name'), str)}
-        if not required <= uploaded:
+        uploaded = [a['name'] for a in assets if isinstance(a, dict)
+                    and a.get('state') == 'uploaded' and isinstance(a.get('name'), str)]
+        if any(uploaded.count(asset) != 1 for asset in required):
             issues.append((url, Result('missing official asset')))
     return checked, latest
 
@@ -381,6 +381,14 @@ def check(documents, published=False, expected=''):
     releases, latest = set(), ''
     if published:
         releases, latest = published_notes(session, sources, issues, expected)
+        if expected and not any(name == 'GitHub Releases API' for name, _ in issues):
+            # A successful API response can still omit a historical release.
+            for path in named:
+                source = re.fullmatch(r'docs/releases/(\d+\.\d+\.\d+)\.md', str(path))
+                if source and source[1] not in INTERMEDIATE_BUILDS:
+                    tag = 'v' + source[1]
+                    if tag not in releases and tag != expected:
+                        issues.append((tag, Result('expected Stable release missing')))
     for link in sources:
         if '#' in link and '/download/' not in link:
             session.html.add(link.split('#', 1)[0])

@@ -13,8 +13,19 @@ SEMVER = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z"
 
 
 # Version 3.2.2 appears only in the changelog.
-INTERMEDIATE_BUILDS = frozenset({"3.2.2", "3.2.4", "3.2.5", "3.3.0", "3.3.1"})
+INTERMEDIATE_BUILDS = {
+    "3.2.2": "3.2.3",
+    "3.2.4": "3.2.6",
+    "3.2.5": "3.2.6",
+    "3.3.0": "3.4.0",
+    "3.3.1": "3.4.0",
+}
 INTERMEDIATE_NOTICE = "> **Intermediate build.** This version was not published as a standalone GitHub release."
+
+
+def included_in(version):
+    stable = INTERMEDIATE_BUILDS[version]
+    return f"Included in [HecLoop {stable}](https://github.com/hector-geek/HecLoop/releases/tag/v{stable})."
 
 
 def check_changelog(text, current, note_versions):
@@ -27,16 +38,20 @@ def check_changelog(text, current, note_versions):
         suffix = " — Intermediate Build" if version in INTERMEDIATE_BUILDS else ""
         if not SEMVER.fullmatch(version) or heading != " " + version + suffix:
             raise ValueError("invalid changelog version or intermediate build heading")
+        if not re.search(r"^- \S", body, re.M):
+            raise ValueError("empty changelog section")
+        if version in note_versions and f"](docs/releases/{version}.md)" not in body:
+            raise ValueError("link each version to its release notes")
         if version in INTERMEDIATE_BUILDS:
-            link = f"https://github.com/hector-geek/HecLoop/releases/tag/v{stable}"
-            if not stable or f"[HecLoop {stable}]({link})" not in body:
+            if stable != INTERMEDIATE_BUILDS[version] or included_in(version) not in body.splitlines():
                 raise ValueError("link the intermediate build to the next stable release")
         else:
             stable = version
         versions.append(version)
     ordered = sorted(set(versions), key=lambda v: tuple(map(int, v.split("."))), reverse=True)
     if (not versions or versions != ordered or versions[0] != current
-            or not INTERMEDIATE_BUILDS.issubset(versions) or not note_versions.issubset(versions)):
+            or not set(INTERMEDIATE_BUILDS).issubset(versions)
+            or set(versions) != note_versions | {"3.0.0", "3.2.2"}):
         raise ValueError("CHANGELOG.md must cover the release notes in descending version order")
 
 
@@ -90,18 +105,20 @@ def check_notes(notes, version, tag):
         raise ValueError("release filename, version or tag mismatch")
     title, separator, body = notes.read_text(encoding="utf-8").partition("\n\n")
     brand = "TenKeyClicker" if version == "3.0.1" else "HecLoop"
-    prefix = f"# {brand} {version} — "
-    label = title.removeprefix(prefix)
-    if (not separator or not title.startswith(prefix) or len(label) > 80
-            or not re.fullmatch(r"[A-Z][a-zA-Z0-9-]*(?: (?:&|and|for|of|in|to|[A-Z][a-zA-Z0-9-]*))*", label)
-            or not label.split()[-1][0].isupper() or brand in label.split()
-            or re.search(r"\bv?\d+\.\d+\.\d+\b", label)):
+    base, dash, label = title.partition(" — ")
+    if not separator or base != f"# {brand} {version}":
+        raise ValueError("invalid release name or version")
+    if dash and (len(label) > 80 or not re.fullmatch(r"[A-Z][A-Za-z0-9'-]*(?: (?:&|[A-Za-z0-9'-]+))*", label)
+                 or not label.split()[-1][0].isupper() or label == brand):
         raise ValueError("invalid descriptive title")
-    check_public_language(notes.name, body)
+    check_public_language(notes.name, title + "\n" + body)
     if version in INTERMEDIATE_BUILDS:
         notice, blank, body = body.partition("\n\n")
         if notice != INTERMEDIATE_NOTICE or not blank:
             raise ValueError("missing or incorrect intermediate build notice")
+        link, blank, body = body.partition("\n\n")
+        if link != included_in(version) or not blank:
+            raise ValueError("missing or incorrect stable release link")
     seen = set()
     groups = [[] for _ in CATEGORIES]
     section = -1
@@ -180,13 +197,6 @@ def main() -> None:
             fail("resource template is not synchronized with Cargo")
     if 'version="@VERSION@"' not in manifest or 'name="@NAME@"' not in manifest:
         fail("manifest must use the build templates")
-
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    if f"HecLoop {version}" not in readme or f"docs/releases/{version}.md" not in readme:
-        fail("README version or release notes link does not match Cargo.toml")
-    for section in ("## Features", "## Download and run", "## Build and test on Windows"):
-        if section not in readme:
-            fail("README.md is missing a required public section")
 
     notes = ROOT / "docs" / "releases" / f"{version}.md"
     tag = os.environ.get("GITHUB_REF_NAME") if os.environ.get("GITHUB_REF_TYPE") == "tag" else "v" + version

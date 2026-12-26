@@ -32,6 +32,7 @@ docs/INDEX.md
 docs/LIMITATIONS.md
 docs/RELEASES.md
 docs/UPDATES.md
+docs/USAGE.md
 docs/releases/3.0.1.md
 docs/releases/3.1.0.md
 docs/releases/3.2.0.md

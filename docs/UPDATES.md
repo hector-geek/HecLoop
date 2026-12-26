@@ -1,16 +1,31 @@
 # Updates and migration
 
-Get the initial EXE and SHA-256 from [Releases](https://github.com/hector-geek/HecLoop/releases). Only published Stable tags matching `vMAJOR.MINOR.PATCH` are eligible. A missing release (404) is an error. Existing versions cannot be downgraded through the updater.
+For a first download, [verify the EXE](RELEASES.md#download-and-verify). Keep the name `HecLoop.exe` in a writable folder. A renamed copy can check for updates but can't download or install them.
 
-- **Manual check**. Select **?** in the title bar and choose **Check for updates**, then **Download**. You can also choose **Check again** when a package is ready. A dot on Help marks a verified download. Choose **Install and restart**. If automation is armed, confirm **Stop and install** or press Esc to cancel. HecLoop waits for held keys to be released. Clicking does not resume after a restart.
-- **Automatic checks** are off by default. When enabled, HecLoop checks in the background when due, including at tray and Windows startup. Restarting preserves the remaining wait. A cached package for a recent offer can be rechecked locally. If Help reports a timer failure, turn automatic updates off and on again or check manually. Recovery and installer restarts are excluded. After success the next check is due in 30 minutes. Wake recalculates the deadline. Failed checks or downloads back off for 1, 2, 4, 8, 16 and then 30 minutes. Successful metadata alone cannot reset download failures. Retry-After and GitHub limits can extend the delay across restarts. Disabling updates cancels background checks and automatic installation. Use a manual check to reuse a valid package.
-- **Diablo, Path of Exile and manual targets**. Both installation paths wait for stopped automation and at least 30 seconds without a matching process. HecLoop waits for every client, including minimized ones. Closing a window, switching tasks or pressing Stop while the game still runs is insufficient. A detected relaunch resets the wait. If process state is uncertain, the watcher retries after 5, 15, 30 and then 60 seconds. Automatic installation never stops armed automation, even when it is waiting for a window. After an unattended in-session update, HecLoop returns to the tray.
-- **Work everywhere**. An automatic download waits until the next launch or a manual installation. Changing the foreground window has no effect. This also applies when no target is selected.
-- **Trust and recovery**. Updates use HTTPS and the GitHub Releases API. No profile data or tokens are sent. HecLoop verifies the exact bytes of `update.json` against its single embedded Ed25519 public key. It checks the version, product, platform, file name, size, SHA-256 and EXE identity before staging and again before replacement. A missing or invalid signature blocks installation. The [release guide](RELEASES.md) describes independent verification. Use a writable directory and close other copies. If the replacement fails to start, the temporary helper tries to restore the previous version once. If Windows prevents restoration, close all instances and restore the verified `.previous` file as `HecLoop.exe`.
+## Check for updates
 
-**Cancel pending install** keeps the verified file and defers that version until a manual request or a normal restart. A newer release is evaluated separately. HecLoop checks the current release before resuming a staged installation. A renamed copy can check versions but requires the original name `HecLoop.exe` to download and install. A withdrawn release is ineligible.
+Open **?** in the title bar and choose **Check for updates**, then **Download**. A dot on Help marks a verified package. Choose **Check again** to refresh the offer or **Install and restart** to use it.
 
-Finish editing and saving profiles and close menus before installation. If the update is waiting, check that all instances of the target have exited. An open profile dialog or an unsaved change postpones installation.
+**Automatic updates** are off by default. When enabled, HecLoop checks and downloads in the background. After a successful check, the next one is due in 30 minutes. A normal launch, including startup in the tray or with Windows, checks if the timer is due. Restarting preserves the remaining wait. Windows wake events recalculate it. Installer and recovery restarts skip the startup check.
+
+Failed checks and downloads retry after 1, 2, 4, 8, 16, and then 30 minutes. A successful metadata check alone doesn't reset a download failure. GitHub rate limits and `Retry-After` can extend the wait across restarts. If Help reports a timer failure, turn automatic updates off and back on or check manually.
+
+## When updates install
+
+Save profile changes and close open menus and dialogs. Automatic installation never stops automation, even while it's waiting for a window. For a manual installation, choose **Stop and install** if prompted or press Esc to cancel. Installation waits for held inputs to be released. Automation stays off after restart.
+
+- **Diablo, Path of Exile, or a manual target.** Both manual and automatic installation require stopped automation and 30 seconds without a matching process. Exit every client, including minimized copies. Switching windows or closing a window while its process runs won't start the countdown. A detected relaunch resets it. If the process state is unclear, HecLoop checks again after 5, 15, 30, and then 60 seconds. After an automatic update during a session, HecLoop returns to the tray.
+- **Work everywhere or no target.** Automatic installation waits for the next launch. You can install manually from Help.
+
+**Cancel pending install** keeps the verified file and defers that version until a manual request or the next normal launch. A newer version is evaluated separately. Turning off automatic updates cancels background checks and automatic installation. A manual check can reuse a valid download.
+
+## Verification and recovery
+
+Update checks contact GitHub over HTTPS without sending profiles or tokens. Only published stable releases tagged `vMAJOR.MINOR.PATCH` qualify. HecLoop rechecks the release before resuming installation. A withdrawn release or a missing release (HTTP 404) blocks the update. The updater can't downgrade the app.
+
+The embedded Ed25519 public key verifies the signature over the exact bytes of `update.json`. HecLoop checks the product, version, platform, filename, size, SHA-256, and EXE identity before staging and again before replacement. A missing or invalid signature blocks installation. See [independent verification](RELEASES.md#verify-the-signature).
+
+Close other copies before updating. If the replacement fails to start, a temporary helper tries to restore the previous EXE once. If Windows blocks recovery, close all instances and restore the verified `.previous` file as `HecLoop.exe`.
 
 ## From TenKeyClicker 3.0.1
 
@@ -22,4 +37,4 @@ Finish editing and saving profiles and close menus before installation. If the u
 
 ## Going back
 
-Turn off HecLoop startup and exit HecLoop. Start 3.0.1 from its original location and re-enable its startup option if needed. Its settings are independent. Later edits do not sync in either direction. Keep your original exports. HecLoop reads the previous .tkc format, but 3.0.1 cannot read new exports.
+Turn off HecLoop startup and exit HecLoop. Start 3.0.1 from its original location and re-enable its startup option if needed. Its settings are independent. Later edits do not sync in either direction. Keep your original exports. HecLoop reads the previous `.tkc` format, but 3.0.1 cannot read new exports.

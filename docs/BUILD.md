@@ -1,19 +1,21 @@
-# Build and test
+# Building from source
 
 ## Windows x64
 
-Install Rust via rustup, Python 3.11+, Visual Studio Build Tools with Desktop development with C++ and a Windows SDK. Use an x64 Developer PowerShell in the source root. The toolchain file selects Rust 1.93.1, rustfmt and Clippy. The Windows SDK supplies `rc.exe`. Only the build machine needs these tools.
+Install Rust via rustup, Python 3.11+, Visual Studio Build Tools with Desktop development with C++ and a Windows SDK. Use an x64 Developer PowerShell in the source root. The toolchain file selects Rust 1.93.1, rustfmt and Clippy. The Windows SDK supplies `rc.exe`. The standalone EXE needs no installer, .NET runtime, or Visual C++ Redistributable.
 
 ```powershell
 .\tools\build_windows.ps1
 Get-FileHash .\dist\HecLoop.exe -Algorithm SHA256
 ```
 
-The [script](../tools/build_windows.ps1) checks the sources and documentation, downloads the dependencies in `Cargo.lock`, checks formatting and lints, runs all targets serially, and builds `HecLoop` in Release mode for `x86_64-pc-windows-msvc` with the static CRT. It verifies PE metadata and generates `dist/SHA256.txt`. A source export can build locally without Git history. Publication requires a complete checkout.
+The [script](../tools/build_windows.ps1) checks the source and documentation, fetches locked dependencies, runs rustfmt and Clippy, and tests all targets serially. It builds `dist/HecLoop.exe` for `x86_64-pc-windows-msvc` in release mode with a static CRT, verifies PE metadata, and writes `dist/SHA256.txt`.
 
-## Linux
+A source export can build locally without Git history. Publication requires a complete checkout.
 
-Run `bash tools/setup-linux.sh` for portable checks in a Git checkout. The optional [cross-build recipe](../tools/cross_build.py) uses Zig 0.13.0 on PATH for resources and runtime support, Rust LLD, and the x64 library directory from Debian mingw-w64-x86-64-dev 12.0.0-5. It uses the MSVC Rust target with MinGW-w64 startup and Windows system MSVCRT. A small ABI descriptor is compiled only in this mode.
+## Building for Windows on Linux
+
+Run `bash tools/setup-linux.sh` in a Git checkout to check formatting and run portable regression tests. The script also enables the upstream pre-push hook. If you work on a fork, follow the [contributor instructions](CONTRIBUTING.md#external-contributors) instead. The optional [cross-build recipe](../tools/cross_build.py) uses Zig 0.13.0 on PATH for resources and runtime support, Rust LLD, and the x64 library directory from Debian mingw-w64-x86-64-dev 12.0.0-5. It uses the MSVC Rust target with MinGW-w64 startup and Windows system MSVCRT. A small ABI descriptor is compiled only in this mode.
 
 ```sh
 rustup target add x86_64-pc-windows-msvc

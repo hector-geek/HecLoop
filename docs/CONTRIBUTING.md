@@ -1,18 +1,19 @@
 # Contributing
 
-HecLoop uses `hecloop` as its only long-lived repository branch. Prepare changes on a fork and submit a pull request to `hecloop`.
+Work on a fork and submit changes to `hecloop`, the only long-lived branch.
 
 ## Language policy
 
-All public documentation, release notes, code comments and commit messages must be written in English. Use US English throughout the repository, including issue and pull request templates, workflow messages, and artifact descriptions.
+Use US English for documentation, release notes, code comments, commits, issue and pull request templates, workflow messages, and artifact descriptions. Keep commit subjects short and specific.
 
 The application supports English and Russian. Changes to user-facing application strings must preserve both localizations. Keep the language selector, saved preferences, search aliases, and keyboard layout tests working in both languages.
 
 ## Before submitting
 
-1. Write code in English. Keep private requests, personal details, local paths, and credentials out of commits.
+1. Keep private requests, personal details, local paths, and credentials out of commits.
 2. Do not add executables, profile exports, registry files, credentials, local logs, or backup archives to the source tree. `tools/public-files.txt` is the reviewed public file list. Update it only when the new files are appropriate for public distribution.
 3. Use genuine, unedited screenshots of the English interface with a sample profile. Check for personal data and notifications. Link only to files in the gallery and remove obsolete links. The public file check rejects PNG text and EXIF metadata.
+4. Edit the navigation in [handbook.py](../tools/handbook.py) and run `python tools/handbook.py build` to regenerate [the index](INDEX.md). Follow the [release notes format](RELEASES.md#release-notes) for version history.
 
 ## External contributors
 
@@ -25,13 +26,13 @@ python tools/test_release.py
 cargo test --locked --test regression
 ```
 
-Push to your fork and open a PR against hecloop. The official attribution check may block a PR. Arrange an identity and privacy review with the maintainer before integration.
+The official attribution check may block a PR. Arrange an identity and privacy review with the maintainer before integration.
 
 ## External links
 
 **External Links** checks public links and compares published release notes with the Markdown sources every Monday at 12:17 UTC and on relevant changes to `hecloop`. Use **Actions → External Links → Run workflow** or run `python tools/handbook.py check --external` locally. The default check works offline.
 
-Routine checks warn about temporary network errors and differences in release text. Confirmed broken links fail the check. After a [Stable release](RELEASES.md#after-publication), the same check also requires the expected version and matching release notes.
+Routine checks warn about temporary network errors and differences in release text. Confirmed broken links fail the check. After a [stable release](RELEASES.md#after-publication), the same check also requires the expected version and matching release notes.
 
 ## Repository owner
 

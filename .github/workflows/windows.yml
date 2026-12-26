@@ -319,7 +319,7 @@ jobs:
             "$repo/contents/docs/releases/$RELEASE_VERSION.md?ref=$APPROVED_COMMIT" > "$notes"
           test "$(sha256sum "$notes" | cut -d' ' -f1)" = "$NOTES_SHA"
           title=$(head -n 1 "$notes")
-          [[ "$title" == "# HecLoop $RELEASE_VERSION — "* ]]
+          [[ "$title" == "# HecLoop $RELEASE_VERSION" || "$title" == "# HecLoop $RELEASE_VERSION — "?* ]]
           title=${title:2}
           test -z "$(sed -n '2p' "$notes")"
           tail -n +3 "$notes" > "$RUNNER_TEMP/body.md"
