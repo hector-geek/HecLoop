@@ -10,7 +10,7 @@ from public_preflight import check_public_language
 
 ROOT = Path(__file__).resolve().parents[1]
 SEMVER = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z")
-
+RELEASES_URL = "https://github.com/hector-geek/HecLoop/releases"
 
 # Version 3.2.2 appears only in the changelog.
 INTERMEDIATE_BUILDS = {
@@ -25,34 +25,66 @@ INTERMEDIATE_NOTICE = "> **Intermediate build.** This version was not published 
 
 def included_in(version):
     stable = INTERMEDIATE_BUILDS[version]
-    return f"Included in [HecLoop {stable}](https://github.com/hector-geek/HecLoop/releases/tag/v{stable})."
+    return f"Included in [HecLoop {stable}]({RELEASES_URL}/tag/v{stable})."
+
+
+def release_link(version):
+    return f"[{version}]({RELEASES_URL}/tag/v{version})"
+
+
+def version_key(version):
+    return tuple(map(int, version.split(".")))
 
 
 def check_changelog(text, current, note_versions):
-    versions = []
-    stable = None
-    sections = re.split(r"^##(?=[ \t])", text, flags=re.M)[1:]
-    for section in sections:
-        heading, _, body = section.partition("\n")
-        version = heading.strip().split(" ", 1)[0]
-        suffix = " — Intermediate Build" if version in INTERMEDIATE_BUILDS else ""
-        if not SEMVER.fullmatch(version) or heading != " " + version + suffix:
-            raise ValueError("invalid changelog version or intermediate build heading")
-        if not re.search(r"^- \S", body, re.M):
-            raise ValueError("empty changelog section")
-        if version in note_versions and f"](docs/releases/{version}.md)" not in body:
-            raise ValueError("link each version to its release notes")
-        if version in INTERMEDIATE_BUILDS:
-            if stable != INTERMEDIATE_BUILDS[version] or included_in(version) not in body.splitlines():
-                raise ValueError("link the intermediate build to the next stable release")
-        else:
-            stable = version
-        versions.append(version)
-    ordered = sorted(set(versions), key=lambda v: tuple(map(int, v.split("."))), reverse=True)
-    if (not versions or versions != ordered or versions[0] != current
-            or not set(INTERMEDIATE_BUILDS).issubset(versions)
-            or set(versions) != note_versions | {"3.0.0", "3.2.2"}):
-        raise ValueError("CHANGELOG.md must cover the release notes in descending version order")
+    # Use local notes so a release can pass preflight before its tag exists.
+    if any(not SEMVER.fullmatch(v) for v in note_versions) or "3.0.0" in note_versions:
+        raise ValueError("invalid release note version")
+    if INTERMEDIATE_BUILDS.keys() - note_versions != {"3.2.2"}:
+        raise ValueError("only intermediate build 3.2.2 has no separate notes")
+    stable = sorted(note_versions - INTERMEDIATE_BUILDS.keys(), key=version_key, reverse=True)
+    if not stable or stable[0] != current:
+        raise ValueError("the latest stable version must match Cargo.toml")
+
+    tags = re.findall(r"</?(?:details|summary)\b[^>]*>", text, re.I)
+    if tags != ["<details>", "<summary>", "</summary>", "</details>"]:
+        raise ValueError("use one collapsed Development history block")
+    main, _, history = text.rstrip("\n").partition(
+        "\n\n<details>\n<summary>Development history</summary>\n\n")
+    blocks = main.split("\n\n")
+    if blocks[:2] != ["# Changelog", f"[All releases]({RELEASES_URL})"]:
+        raise ValueError("start the changelog with its title and All releases link")
+    if blocks[2::2] != ["## " + release_link(v) for v in stable]:
+        raise ValueError("link each stable version once in descending version order")
+
+    sections = history.split("\n\n")
+    baseline = "Historical baseline. This repository has no separate tag or release for this version."
+    if (len(sections) != 6 or sections[0] != "### Intermediate builds"
+            or sections[2:4] != ["### 3.0.0", baseline] or sections[-1] != "</details>"):
+        raise ValueError("end the changelog with intermediate builds and the historical baseline")
+    summaries = blocks[3::2]
+    if len(summaries) != len(stable) or any(
+            not re.fullmatch(r"- \S.*(?:\n- \S.*)*", body) for body in [*summaries, sections[4]]):
+        raise ValueError("give each version a nonempty list of changes")
+
+    builds = sorted(INTERMEDIATE_BUILDS, key=version_key, reverse=True)
+    entries = re.split(r"\n(?=- )", sections[1])
+    if len(entries) != len(builds):
+        raise ValueError("list each intermediate build once")
+    for version, entry in zip(builds, entries):
+        target = INTERMEDIATE_BUILDS[version]
+        label = version if version == "3.2.2" else f"[{version}](docs/releases/{version}.md)"
+        line, _, description = entry.partition("\n")
+        # Preserve links to the former intermediate build headings.
+        anchor = version.replace(".", "") + "--intermediate-build"
+        line = line.removesuffix(f'<a name="{anchor}"></a>')
+        if target not in stable or line != f"- {label} — Included in {release_link(target)}.":
+            raise ValueError(f"check the changelog entry for {version} and its link to {target}")
+        if version == "3.2.2":
+            if not description or any(not re.match(r"  [^\s#<\-]", part) for part in description.splitlines()):
+                raise ValueError("describe build 3.2.2 in the changelog")
+        elif description:
+            raise ValueError(f"keep details for {version} in its build notes")
 
 
 def fail(message: str) -> None:

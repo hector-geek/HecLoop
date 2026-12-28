@@ -31,7 +31,9 @@ Stable tags use `vMAJOR.MINOR.PATCH`. A push or tag alone can't publish a releas
 
 ## Intermediate builds
 
-Record unpublished milestones in `INTERMEDIATE_BUILDS` in [release preflight](../tools/release_preflight.py). Map each one to the stable release that includes it. Use `## X.Y.Z — Intermediate Build` in the [changelog](../CHANGELOG.md) and link to that release.
+The [changelog](../CHANGELOG.md) lists published releases in descending version order. Each version links to its GitHub release. Keep detailed notes in `docs/releases/`.
+
+List intermediate builds under **Development history**. Use `INTERMEDIATE_BUILDS` in [release preflight](../tools/release_preflight.py) to map each build to its stable release. Link to that release and any separate build notes.
 
 If the build has [separate notes](releases/3.3.1.md), follow the title with this notice, then the same release link.
 

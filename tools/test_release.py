@@ -15,8 +15,87 @@ import update_sign
 
 from release_preflight import (
     CATEGORIES, INTERMEDIATE_NOTICE, check_changelog, check_notes, render_notes, verify_published,
+    version_key,
 )
 import public_preflight as privacy
+
+
+class Changelog(unittest.TestCase):
+    text = (handbook.ROOT / "CHANGELOG.md").read_text(encoding="utf8")
+    versions = {p.stem for p in handbook.NOTES.parent.glob("*.md")}
+
+    def reject(self, original, replacement):
+        with self.subTest(original=original, replacement=replacement):
+            self.assertIn(original, self.text)
+            with self.assertRaises(ValueError):
+                check_changelog(self.text.replace(original, replacement, 1), handbook.VERSION, self.versions)
+
+    def test_stable_releases(self):
+        check_changelog(self.text, handbook.VERSION, self.versions)
+        self.reject("# Changelog", "# Changelog\n\n# Changelog")
+        self.reject("[All releases]", "[Latest]")
+        start = self.text.index("## [3.4.1]")
+        end = self.text.index("## [3.4.0]")
+        section = self.text[start:end]
+        self.reject(section, "")
+        self.reject(section, section * 2)
+        self.reject(section, section.split("\n\n")[0] + "\n\n")
+        self.reject("## [3.4.1]", "## [03.4.1]")
+        self.reject("releases/tag/v3.4.1", "releases/tag/v3.4.0")
+        next_section = self.text[end:self.text.index("## [3.2.6]")]
+        self.reject(section + next_section, next_section + section)
+        self.reject("### 3.0.0", section + "### 3.0.0")
+        self.reject("</details>", "</details>\n\n" + section)
+
+    def test_intermediate_builds(self):
+        for v in ("3.3.1", "3.3.0", "3.2.5", "3.2.4", "3.2.2"):
+            line = next(line for line in self.text.splitlines() if line.startswith((f"- [{v}]", f"- {v} ")))
+            self.assertIn(f'<a name="{v.replace(".", "")}--intermediate-build"></a>', line)
+            self.reject(line + "\n", "")
+            self.reject(line, line + "\n" + line)
+            self.reject(line, line.replace("Included in", "included in"))
+            self.reject(line, f"## {v}")
+        self.reject("docs/releases/3.3.1.md", "docs/releases/3.3.0.md")
+        self.reject("Included in [3.4.0]", "Included in [3.4.1]")
+        self.reject("- 3.2.2 ", "- [3.2.2](docs/releases/3.2.2.md) ")
+        entry = self.text.split("- 3.2.2 ", 1)[1].split("\n\n")[0]
+        self.reject(entry, entry.splitlines()[0])
+        with self.assertRaises(ValueError):
+            check_changelog(self.text, handbook.VERSION, self.versions - {"3.3.1"})
+
+    def test_collapsed_history_and_baseline(self):
+        block = self.text[self.text.index("<details>"):]
+        self.reject(block, "")
+        self.reject(block, block * 2)
+        self.reject("<details>", "<details open>")
+        self.reject("</details>", "")
+        self.reject("</summary>", "")
+        self.reject("Development history", "History")
+        self.reject("### 3.0.0", "## 3.0.0")
+        self.reject("Historical baseline.", "")
+        self.reject(block[block.index("### 3.0.0"):], "</details>")
+
+    def test_future_releases_sort_numerically_offline(self):
+        versions = self.versions.copy()
+        intro, body = self.text.split("## ", 1)
+        body = "## " + body
+        major, minor, _ = version_key(handbook.VERSION)
+        for v in (f"{major}.{minor + 1}.0", f"{major}.{minor + 5}.0", f"{major + 1}.0.0"):
+            versions.add(v)
+            new = f"## [{v}](https://github.com/hector-geek/HecLoop/releases/tag/v{v})\n\n- Example.\n\n"
+            check_changelog(intro + new + body, v, versions)
+            body = new + body
+
+    def test_linked_heading_anchors(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(handbook, "ROOT", Path(temp)):
+            path = Path(temp) / "example.md"
+            heading = "## [3.5.0](https://github.com/hector-geek/HecLoop/releases/tag/v3.5.0)\n\n"
+            legacy = '<a name="331--intermediate-build"></a>\n\n[Build](#331--intermediate-build)'
+            path.write_text(heading + "[Version](#350)\n\n" + legacy, encoding="utf8")
+            self.assertEqual(handbook.local_links(path), 2)
+            path.write_text(heading + "[Version](#351)", encoding="utf8")
+            with self.assertRaisesRegex(ValueError, "broken anchor"):
+                handbook.local_links(path)
 
 
 class Notes(unittest.TestCase):
@@ -56,22 +135,6 @@ class Notes(unittest.TestCase):
                 check_notes(path, "3.3.1", "v3.3.1")
         with self.assertRaises(ValueError):
             self.validate(self.body.replace(text, notice + text))
-
-    def test_changelog_build_status_and_order(self):
-        text = (handbook.ROOT / "CHANGELOG.md").read_text(encoding="utf8")
-        versions = {p.stem for p in handbook.NOTES.parent.glob("*.md")}
-        check_changelog(text, handbook.VERSION, versions)
-        for v in ("3.2.2", "3.2.4", "3.2.5", "3.3.0", "3.3.1"):
-            line = f"## {v} — Intermediate Build"
-            self.assertIn(line + "\n", text)
-            for changed in ("", f"## {v}", line.lower(), line + "\n" + line):
-                with self.subTest(version=v, changed=changed), self.assertRaises(ValueError):
-                    check_changelog(text.replace(line, changed), handbook.VERSION, versions)
-        for invalid in (text.replace("## 3.4.0", "## 3.4.0 — Intermediate Build"),
-                        text.replace("releases/tag/v3.4.0", "releases/tag/v3.4.1"),
-                        text + "\n## 3.3.2\n", text.replace("## 3.4.0", "## 03.4.0")):
-            with self.assertRaises(ValueError):
-                check_changelog(invalid, handbook.VERSION, versions)
 
     def test_duplicate_headings_outside_examples(self):
         sample = "# Guide\n\n## Build and Test\n\n```markdown\n## Build and Test\n```\n"

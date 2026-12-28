@@ -70,8 +70,12 @@ def local_links(path: Path):
         if not dest.is_file():
             fail(f"broken local link in {path.relative_to(ROOT)}")
         if url.fragment:
-            headings = re.findall(r"^#{1,6} (.+)$", dest.read_text(encoding="utf8"), re.M)
+            source = dest.read_text(encoding="utf8")
+            headings = re.findall(r"^#{1,6} (.+)$", source, re.M)
+            # GitHub builds anchors from visible heading text, excluding link URLs.
+            headings = [re.sub(r"\[([^]]+)\]\([^)]+\)", r"\1", h) for h in headings]
             anchors = {re.sub(r"[^\w -]", "", h.lower()).replace(" ", "-") for h in headings}
+            anchors.update(re.findall(r'<a name="([a-z0-9-]+)"></a>', source))
             if unquote(url.fragment).lower() not in anchors:
                 fail(f"broken anchor in {path.relative_to(ROOT)}")
 
