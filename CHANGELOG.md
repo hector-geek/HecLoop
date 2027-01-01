@@ -4,18 +4,11 @@
 
 ## [3.6.0](https://github.com/hector-geek/HecLoop/releases/tag/v3.6.0)
 
-- Change profiles, applications, and activation keys in tray side menus. Settings stay in sync with the main window. The Loop H icon shows the automation state.
-- The two main panels line up as you scroll through actions. Mist Light makes unchecked boxes easier to see. Status badges adapt to fit messages such as **Waiting for window**. **Always on top** works during automation.
-- Lists fit their fields and keep search in place as results change. Use the PID to distinguish copies of an application in the window or tray. Hidden system windows no longer displace visible results.
-- Tooltips appear sooner and switch text immediately without fading between controls. Tray tips fit their contents. Menus follow the work area and display scale, with smoother corners and shadows.
-- Help has six topics with examples. The update card groups the version, release notes, and update controls. The footer links to the source code, issue tracker, and license.
-- HecLoop remembers the monitor, window size, position, and maximized state. The window stays accessible when the display layout changes.
-- **Start with Windows** follows the Windows setting across updates and can repair the startup path after a verified move. If Windows disabled the entry, the switch opens Startup settings.
-- Low load mode is now called Human simulation. It randomizes repeat timing with a 400 ms minimum. The editor checks the active minimum. Turning the mode off restores saved intervals. Leaving a Path of Exile target restores your preference.
-- **Install now** can skip the wait for the target to close. Automatic updates check both supported game series in **Work everywhere** and recheck running applications after sleep or a session lock. Installation still waits for input to stop.
-- Retrying a failed key or button release no longer repeats the press. A missed wake signal no longer strands a Stop request. Standard mode skips missed repeats without sending the next press too soon.
-- Tray controls recover from missed redraws. Lists no longer leave a dark strip under the last item. The window can recover on a later repaint if a frame copy fails.
-- Existing profiles, assignments, and saved intervals carry over from 3.5.0.
+- Switch profiles, choose an application, and change the activation key from the tray.
+- Search for a window by process ID. Help now includes examples for six topics.
+- Renamed Low load mode to Human simulation. It varies repeat timing and uses a minimum interval of 400 ms.
+- HecLoop remembers the monitor and window position. Automatic updates recheck running applications after sleep.
+- HecLoop retries missed key releases and skips overdue repeats. Fixed tray redraw issues.
 
 ## [3.5.0](https://github.com/hector-geek/HecLoop/releases/tag/v3.5.0)
 

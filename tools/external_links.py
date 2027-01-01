@@ -14,7 +14,7 @@ from urllib.parse import urljoin, urlsplit, urldefrag, unquote
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.error import HTTPError, URLError
 
-from release_preflight import INTERMEDIATE_BUILDS, ROOT, verify_published
+from release_preflight import INTERMEDIATE_BUILDS, ROOT, release_link, version_key, verify_published
 
 HOST = 'github.com'
 DOWNLOADS = {'release-assets.githubusercontent.com', 'objects.githubusercontent.com',
@@ -369,7 +369,25 @@ def report(documents, releases, sources, results, issues, expected, latest):
         raise ValueError('Review the release and link check summary')
 
 
-def check(documents, published=False, expected=''):
+def pending_heading(documents, version, latest, releases):
+    if not valid_tag('v' + version) or version in INTERMEDIATE_BUILDS:
+        return None
+    versions = {m[1] for path in documents
+                if (m := re.fullmatch(r'docs/releases/(\d+\.\d+\.\d+)\.md', str(path)))
+                and valid_tag('v' + m[1]) and m[1] not in INTERMEDIATE_BUILDS}
+    ordered = sorted(versions, key=version_key, reverse=True)
+    if (len(ordered) < 2 or ordered[0] != version or latest != 'v' + ordered[1]
+            or releases != {'v' + v for v in ordered[1:]}):
+        return None
+    for line, heading in enumerate(documents.get('CHANGELOG.md', '').splitlines(), 1):
+        if heading.startswith('## '):
+            if heading == '## ' + release_link(version):
+                return f'CHANGELOG.md:{line}'
+            break
+    return None
+
+
+def check(documents, published=False, expected='', pending=''):
     if expected and (not published or not valid_tag(expected) or expected[1:] in INTERMEDIATE_BUILDS):
         raise ValueError('Invalid expected Stable release')
     session = Session()
@@ -393,5 +411,11 @@ def check(documents, published=False, expected=''):
         if '#' in link and '/download/' not in link:
             session.html.add(link.split('#', 1)[0])
     results = {url: session.probe(url) for url in sorted(sources)}
+    # Never excuse a broken URL also referenced outside the upcoming heading.
+    if pending and published and not expected and not issues:
+        url = REPO + '/releases/tag/v' + pending
+        if (url in results and results[url].reason == 'HTTP 404' and not results[url].redirects
+                and sources[url] == {pending_heading(named, pending, latest, releases)}):
+            results[url] = Result('pending publication')
     report(len(named), releases, sources, results, issues, expected, latest)
     return {url: r.reason for url, r in results.items()}

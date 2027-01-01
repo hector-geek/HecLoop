@@ -36,15 +36,9 @@ Windows 10 (22H2) and Windows 11, 64-bit. [What’s new in 3.6.0](docs/releases/
 
 A `1` should appear about once a second.
 
-Change the shortcut under **Activation key**, or use **Start** and **Stop**. Input pauses when the target loses focus. **Hold** keeps a key or button down instead of repeating it. Select a window by title, executable name, or PID. Use **Work everywhere** only if you want input sent to any active application.
+See [Using HecLoop](docs/USAGE.md) for activation keys, profiles, and troubleshooting. [Human simulation](docs/USAGE.md#human-simulation) sets a 400 ms minimum interval and turns on automatically for recognized Path of Exile targets.
 
-**Human simulation** randomizes the timing between repeated actions. The minimum interval is 400 ms. Turning it off restores your original intervals. Path of Exile requires this mode. Switching to another application restores your previous preference.
-
-Right-click the tray icon to change the profile, application, activation key, or settings. HecLoop remembers the window size, position, and monitor. **Start with Windows** follows your [Windows startup settings](docs/UPDATES.md#moving-the-portable-executable).
-
-Open **?** for help, examples, release notes, and updates. Automatic checks are off by default. See how to [verify the update signature](docs/RELEASES.md#verify-the-signature).
-
-HecLoop saves profiles and settings in the Windows registry. Use **•••** beside the profile name to export a profile before moving to another computer.
+HecLoop saves settings in the Windows registry. [Export your profiles](docs/USAGE.md#profiles) before moving to another computer. Automatic updates are off by default. Open **?** to [check for updates](docs/UPDATES.md).
 
 Check the rules of each application before using automation.
 

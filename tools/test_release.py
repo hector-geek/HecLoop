@@ -465,6 +465,37 @@ class ExternalLinks(unittest.TestCase):
 
         self.http.side_effect = request
 
+    def test_pending_heading_only(self):
+        old = self.release()
+        url = links.REPO + '/releases/tag/v3.6.0'
+        docs = {'CHANGELOG.md': '## [3.6.0](' + url + ')',
+                'docs/releases/3.6.0.md': 'New notes', 'docs/releases/3.2.0.md': 'Old notes'}
+        with patch.object(links, 'release_snapshot', return_value=([old], 'v3.2.0', None)):
+            self.http.side_effect = lambda link, method: (404 if link == url else 200, {}, b'')
+            result = links.check(docs, published=True, pending='3.6.0')
+            self.assertEqual(result[url], 'pending publication')
+            self.assertIn('Verified URLs: 1', self.output.getvalue())
+            for invalid in [dict(docs, other=url), {'CHANGELOG.md': docs['CHANGELOG.md']},
+                            {**docs, 'CHANGELOG.md': url}, {**docs, 'docs/releases/3.5.0.md': 'Notes'}]:
+                with self.assertRaises(ValueError):
+                    links.check(invalid, published=True, pending='3.6.0')
+            with self.assertRaises(ValueError):
+                links.check(docs, published=True)
+            self.http.side_effect = lambda link, method: (410 if link == url else 200, {}, b'')
+            with self.assertRaises(ValueError):
+                links.check(docs, published=True, pending='3.6.0')
+
+    def test_published_heading_404_always_fails(self):
+        current = self.release('v3.6.0')
+        url = current['html_url']
+        docs = {'CHANGELOG.md': '## [3.6.0](' + url + ')',
+                'docs/releases/3.6.0.md': 'Notes', 'docs/releases/3.2.0.md': 'Notes'}
+        self.http.side_effect = lambda link, method: (404 if link == url else 200, {}, b'')
+        with patch.object(links, 'release_snapshot', return_value=([current, self.release()], 'v3.6.0', None)):
+            for expected in ('', 'v3.6.0'):
+                with self.assertRaises(ValueError):
+                    links.check(docs, published=True, expected=expected, pending='3.6.0')
+
     def test_release_visibility_and_independent_recheck(self):
         current = self.release()
         old = self.release('v3.0.1')

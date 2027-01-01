@@ -221,7 +221,9 @@ def main() -> None:
         if version and version != VERSION:
             raise SystemExit("Expected Stable version must match Cargo.toml.")
         external_links.check({p.relative_to(ROOT).as_posix(): p.read_text(encoding="utf8")
-                              for p in documents()}, published=True, expected="v" + version if version else "")
+                              for p in documents()}, published=True, expected="v" + version if version else "",
+                             pending=VERSION if os.getenv("GITHUB_EVENT_NAME") == "push"
+                             and os.getenv("GITHUB_REF") == "refs/heads/hecloop" else "")
 
 
 if __name__ == "__main__":

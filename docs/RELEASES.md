@@ -31,7 +31,7 @@ Stable tags use `vMAJOR.MINOR.PATCH`. A push or tag alone can't publish a releas
 
 ## Intermediate builds
 
-The [changelog](../CHANGELOG.md) lists published releases in descending version order. Each version links to its GitHub release. Keep detailed notes in `docs/releases/`.
+The [changelog](../CHANGELOG.md) lists published releases in descending version order. Each version links to its GitHub release. Keep detailed notes in `docs/releases/`. Aim for three to five short bullets per changelog entry. Lead with changes users will notice and leave implementation details in the release notes.
 
 List intermediate builds under **Development history**. Use `INTERMEDIATE_BUILDS` in [release preflight](../tools/release_preflight.py) to map each build to its stable release. Link to that release and any separate build notes.
 
@@ -43,7 +43,7 @@ If the build has [separate notes](releases/3.3.1.md), follow the title with this
 
 Write the title and body in US English in `docs/releases/X.Y.Z.md`. Use a short title such as `# HecLoop 3.4.1`. Add a descriptive suffix for a major feature, as in `# HecLoop 3.5.0 — Action Editing`. Only Git tags take the `v` prefix. Version 3.0.1 keeps the TenKeyClicker name.
 
-The workflow removes the leading `# `, skips one blank line, and publishes the remaining Markdown verbatim. Start with the first relevant category. Use the headings, emoji, and order in [CATEGORIES](../tools/release_preflight.py). Omit empty sections, language headings, flags, dividers, and repeated titles. Describe one change per bullet. Keep emoji in headings. Write measurements as 1,000 ms, 0.5 s, 850–1,150 ms, and ±15%.
+The workflow removes the leading `# `, skips one blank line, and publishes the remaining Markdown verbatim. Start with the first relevant category. Use the headings, emoji, and order in [CATEGORIES](../tools/release_preflight.py). Prefer New Features, Improvements, Bug Fixes, Security, Compatibility, and Important Notes. Group timing changes under Improvements, reserving Profile Management for changes to how profiles are managed. Omit empty sections, language headings, flags, dividers, and repeated titles. Describe one change per bullet. Keep emoji in headings. Write measurements as 1,000 ms, 0.5 s, 850–1,150 ms, and ±15%.
 
 Compare the [notes](releases/3.6.0.md) with the changelog and the changes since the previous stable tag, including intermediate builds. Run `python tools/test_release.py` and `python tools/release_preflight.py`. For corrections to published notes, update only the title and body on GitHub and keep the Markdown in sync.
 

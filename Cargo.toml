@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.88"
 license = "MIT"
 repository = "https://github.com/hector-geek/HecLoop"
-description = "Lightweight, open-source keyboard and mouse automation for Windows."
+description = "A lightweight, portable keyboard and mouse automation tool written in Rust."
 authors = ["Hector Geek"]
 
 [[bin]]

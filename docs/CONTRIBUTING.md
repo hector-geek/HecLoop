@@ -32,7 +32,7 @@ The official attribution check may block a PR. Arrange an identity and privacy r
 
 **External Links** checks public links and compares published release notes with the Markdown sources every Monday at 12:17 UTC and on relevant changes to `hecloop`. Use **Actions → External Links → Run workflow** or run `python tools/handbook.py check --external` locally. The default check works offline.
 
-Routine checks warn about temporary network errors and differences in release text. Confirmed broken links fail the check. After a [stable release](RELEASES.md#after-publication), the same check also requires the expected version and matching release notes.
+Routine checks warn about temporary network errors and differences in release text. Confirmed broken links fail the check. On a push to `hecloop`, a 404 for the upcoming version’s changelog heading is reported as pending only when the release notes exist and GitHub confirms the previous version as Latest. Scheduled, manual, and post-publication checks always treat that 404 as a failure. After a [stable release](RELEASES.md#after-publication), the same check also requires the expected version and matching release notes.
 
 ## Repository owner
 
