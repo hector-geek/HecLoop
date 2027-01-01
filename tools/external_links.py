@@ -335,7 +335,7 @@ def report(documents, releases, sources, results, issues, expected, latest):
     for link, r in results.items():
         if r.level == 'SUCCESS':
             continue
-        base = re.split(r'[?#]', link, 1)[0]
+        base = re.split(r'[?#]', link, maxsplit=1)[0]
         safe = base if PUBLIC.fullmatch(base) else '[redacted URL]'
         problems.append((safe + ' · ' + ', '.join(sorted(sources[link])), r))
     verified = sum(r.level == 'SUCCESS' for r in results.values())
