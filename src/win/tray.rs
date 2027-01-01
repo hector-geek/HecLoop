@@ -3083,43 +3083,118 @@ fn desktop_matrix_on_both_sides() {
 #[cfg(test)]
 #[test]
 fn popup_region_matches_pixels_on_all_four_edges() {
+    use std::io::Write;
+
+    struct Region(HRGN);
+    impl Drop for Region {
+        fn drop(&mut self) {
+            let deleted = unsafe { DeleteObject(self.0) };
+            if !std::thread::panicking() {
+                assert_ne!(deleted, 0);
+            }
+        }
+    }
+    impl Region {
+        fn bounds(&self) -> Rect {
+            assert!(!self.0.is_null());
+            let mut b: RECT = unsafe { zeroed() };
+            assert_ne!(unsafe { GetRgnBox(self.0, &mut b) }, 0);
+            rect(b.left, b.top, b.right - b.left, b.bottom - b.top)
+        }
+    }
+
+    let mut cases = 0;
+    let mut asymmetric = Vec::new();
     for dpi in [96, 106, 120, 130, 144, 168, 192] {
         let scale = dpi as f32 / 96.;
+        let px = |n: i32| (n * dpi + 48) / 96;
         for (radius, w, h) in [
             (MENU_RADIUS, 340, 604),
             (SIDE_RADIUS, 401, 305),
             (HINT_RADIUS, 293, 63),
         ] {
             let k = renderer::popup_diameter(radius, scale);
-            assert!((k as f32 - 2. * radius as f32 * scale).abs() <= 0.5);
+            assert_eq!(k, px(2 * radius));
             let r = rect(0, 0, w, h).scaled(scale);
-            for inset in [0, scale.round() as i32] {
+            assert_eq!(r, rect(0, 0, px(w), px(h)));
+            assert_eq!(scale.round() as i32, px(1));
+            for inset in [0, px(1)] {
+                cases += 1;
                 let b = r.inset(inset);
-                unsafe {
-                    let region = renderer::rounded_region(b, k - 2 * inset);
-                    assert!(!region.is_null());
-                    let mut box_ = zeroed();
-                    assert_ne!(GetRgnBox(region, &mut box_), 0);
-                    assert_eq!(
-                        (box_.left, box_.top, box_.right, box_.bottom),
-                        (b.x, b.y, b.x + b.w, b.y + b.h)
-                    );
-                    assert_eq!(PtInRegion(region, b.x, b.y), 0);
-                    for y in 0..=k / 2 {
-                        for x in 0..=k / 2 {
-                            let (l, t, r, d) =
-                                (b.x + x, b.y + y, b.x + b.w - 1 - x, b.y + b.h - 1 - y);
-                            let pix = PtInRegion(region, l, t) != 0;
-                            for (a, c) in [(r, t), (l, d), (r, d)] {
-                                assert_eq!(PtInRegion(region, a, c) != 0, pix);
+                let d = k - 2 * inset;
+                let context = format!("dpi={dpi} width={w} inset={inset} diameter={d}");
+                let actual = Region(renderer::rounded_region(b, d));
+                assert_eq!(actual.bounds(), b, "{context}");
+
+                // Check the exclusive last pixel independently, including at odd diameters.
+                let raw = Region(unsafe { CreateRoundRectRgn(0, 0, b.w, b.h, d, d) });
+                assert_eq!(raw.bounds(), rect(0, 0, b.w - 1, b.h - 1), "{context}");
+                let native = Region(unsafe { CreateRoundRectRgn(0, 0, b.w + 1, b.h + 1, d, d) });
+                assert_eq!(native.bounds(), rect(0, 0, b.w, b.h), "{context}");
+                let mask = surface::region_mask(native.0, b.w, b.h);
+                assert_ne!(unsafe { OffsetRgn(native.0, b.x, b.y) }, 0);
+                assert_ne!(unsafe { EqualRgn(actual.0, native.0) }, 0, "{context}");
+
+                // GDI chooses which boundary pixels belong to an arc. Check each
+                // corner against its own painted pixels, not the opposite corner.
+                let rows = |y: i32| {
+                    let start = (y * b.w) as usize;
+                    &mask[start..start + b.w as usize]
+                };
+                let mut previous = [d / 2; 4];
+                let mut first = None;
+                for y in 0..=(b.h - 1) / 2 {
+                    let mut cuts = [0; 4];
+                    for (side, line) in [y, b.h - 1 - y].into_iter().enumerate() {
+                        let row = rows(line);
+                        let left = row.iter().position(|&p| p).expect("empty scanline");
+                        let right = row.iter().rposition(|&p| p).unwrap();
+                        assert!(row[left..=right].iter().all(|&p| p), "{context} y={line}");
+                        cuts[side * 2] = left as i32;
+                        cuts[side * 2 + 1] = b.w - 1 - right as i32;
+                        if y <= k / 2 {
+                            for x in 0..=k / 2 {
+                                for col in [x, b.w - 1 - x] {
+                                    let hit =
+                                        unsafe { PtInRegion(actual.0, b.x + col, b.y + line) };
+                                    assert_eq!(
+                                        hit != 0,
+                                        row[col as usize],
+                                        "{context} ({col},{line})"
+                                    );
+                                }
                             }
                         }
                     }
-                    assert_ne!(DeleteObject(region), 0);
+                    // Four open corners, monotone arcs and complete straight edges.
+                    assert!(y != 0 || cuts.iter().all(|&c| c > 0), "{context}");
+                    assert!(
+                        cuts.iter().zip(previous).all(|(&c, p)| c <= p),
+                        "{context} y={y}"
+                    );
+                    if y >= d / 2 {
+                        assert_eq!(cuts, [0; 4], "{context} y={y}");
+                    }
+                    if first.is_none() && cuts != [cuts[0]; 4] {
+                        first = Some((y, cuts));
+                    }
+                    previous = cuts;
+                }
+                if let Some((y, cuts)) = first {
+                    asymmetric.push(format!("{context} y={y} cuts={cuts:?}"));
                 }
             }
         }
     }
+    assert_eq!(cases, 42);
+    // Record native rasterization differences even on successful CI runs.
+    writeln!(
+        std::io::stdout().lock(),
+        "GDI: {cases} regions, {} asymmetric (TL TR BL BR)\n{}",
+        asymmetric.len(),
+        asymmetric.join("\n")
+    )
+    .unwrap();
 }
 
 #[test]

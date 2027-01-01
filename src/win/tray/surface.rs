@@ -333,6 +333,16 @@ impl Surface {
     }
 }
 
+#[cfg(test)]
+pub(super) fn region_mask(region: HRGN, w: i32, h: i32) -> Vec<bool> {
+    let mut dib = Dib::new(w, h).expect("region test bitmap");
+    dib.pixels().fill(0);
+    unsafe {
+        assert_ne!(FillRgn(dib.dc, region, GetStockObject(WHITE_BRUSH)), 0);
+    }
+    dib.pixels().iter().map(|p| p & 0xffffff != 0).collect()
+}
+
 #[test]
 fn fractional_stroke_and_transparent_corners() {
     for dpi in [96, 120, 144, 168, 192] {
