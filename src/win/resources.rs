@@ -32,11 +32,6 @@ impl Signal {
             CreateEventW(null(), 0, 0, null())
         })?))
     }
-    pub fn wake(&self) {
-        unsafe {
-            SetEvent(self.0.0);
-        }
-    }
     pub fn raw(&self) -> HANDLE {
         self.0.0
     }
@@ -71,4 +66,49 @@ pub fn frequency() -> i64 {
         QueryPerformanceFrequency(&mut t);
     }
     t
+}
+
+// A second auto-reset event handles a failed primary signal immediately.
+// The engine also bounds its wait in case neither event can be signalled.
+pub struct Wake(Signal, Signal);
+impl Wake {
+    pub fn new() -> Option<Self> {
+        Some(Self(Signal::new()?, Signal::new()?))
+    }
+    pub fn handles(&self) -> [HANDLE; 2] {
+        [self.0.raw(), self.1.raw()]
+    }
+    pub fn wake(&self) -> bool {
+        Self::notify(self.handles())
+    }
+    pub fn notify(events: [HANDLE; 2]) -> bool {
+        events
+            .into_iter()
+            .any(|h| !h.is_null() && unsafe { SetEvent(h) } != 0)
+    }
+    pub fn wait(&self, timeout: u32) -> u32 {
+        unsafe { WaitForMultipleObjects(2, self.handles().as_ptr(), 0, timeout) }
+    }
+}
+#[test]
+fn secondary_signal_wakes_an_idle_wait() {
+    let e = Wake::new().unwrap();
+    assert!(e.wake());
+    assert_eq!(e.wait(20), WAIT_OBJECT_0);
+    let mut handles = e.handles();
+    // A read-only duplicate is valid for waiting but cannot be signalled.
+    unsafe {
+        let mut read = null_mut();
+        let process = GetCurrentProcess();
+        assert_ne!(
+            DuplicateHandle(process, handles[0], process, &mut read, 0x100000, 0, 0),
+            0
+        );
+        let read = Handle::new(read).unwrap();
+        handles[0] = read.0;
+        assert!(Wake::notify(handles));
+        assert_eq!(e.wait(20), 1);
+        assert_eq!(e.wait(0), WAIT_TIMEOUT);
+        assert!(!Wake::notify([read.0; 2]));
+    }
 }

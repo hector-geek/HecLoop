@@ -6,7 +6,7 @@ Try the [Notepad example](../README.md#getting-started) first. Open **?** in the
 
 Stop automation before changing a profile. Choose one way to direct input.
 
-- **Window / process** binds the profile to one running instance. Search by window title, executable name, or process ID (PID). Check the PID if several copies are open. The list refreshes when you open it. Use the circular arrow to refresh without losing your search.
+- **Application** binds the profile to one running instance. Search by window title, executable name, or process ID (PID). Check the PID if several copies are open. The list refreshes when you open it. Close and reopen the list to refresh it. The tray also shows the selected PID when you hover over an ambiguous or shortened name.
 - **Auto-detect Diablo** and **Auto-detect Path of Exile** wait for a matching game window in the foreground. Launchers don't count. Path of Exile 2 is included.
 - **Work everywhere** sends input to the active application. Check which window has focus before starting.
 
@@ -32,17 +32,17 @@ The action list has 97 choices in eight groups. Use letters, digits, punctuation
 
 ### Intervals
 
-Enter or paste a whole number from 1–600,000 ms using up to six digits without commas. Press Enter or leave the field to save. For half a second, enter `500`. A red border marks an invalid value when you try to save. Empty, negative, fractional, and out-of-range values block startup. Correct the entry or press Esc to restore the last saved value.
+Enter or paste a whole number from 1–600,000 ms in standard mode using up to six digits without commas. Press Enter or leave the field to save. For half a second, enter `500`. A red border marks an invalid value when you try to save. Empty, negative, fractional, and out-of-range values block startup. Correct the entry or press Esc to restore the last saved value.
 
 Standard mode uses fixed intervals. If two rows repeat the same input at the same time, HecLoop sends one press. Each row keeps its own schedule. Windows scheduling and system load can delay delivery.
 
-### Low load mode
+### Human simulation
 
-Stop automation and use the leaf switch under **Performance** in the main window or tray. The setting starts off. Path of Exile auto-detection and recognized manual PoE and PoE 2 targets turn it on and lock it. Choosing a different target restores your preference.
+Stop automation and switch on **Human simulation** under **Work mode** in the main window or tray. It randomizes the time between repeated actions. The minimum interval is 400 ms. Holds and releases work independently of repeat timing.
 
-The minimum interval is 500 ms per input, even across duplicate rows. A saved 100 ms interval displays as 500 ms. Hover over it to see both values. Turning off the mode restores the shorter interval.
+The mode starts off. While it is on, shorter saved intervals display as 400 ms. Enter at least 400 ms when editing an interval in this mode. Turning it off restores your original intervals.
 
-The first press can happen immediately. Other rows start in sequence, with at least 30 ms between different inputs. Each repeat varies by up to ±15% of the effective interval, subject to the 500 ms minimum. For example, 500 ms gives 500–575 ms and 1,000 ms gives 850–1,150 ms. A repeat delayed by a full base interval is skipped. Holds and releases don't wait for a repeat slot.
+Path of Exile auto-detection and recognized Path of Exile or Path of Exile 2 windows turn this mode on and lock the switch. Choosing a different target restores your previous preference.
 
 ## Search
 
@@ -68,13 +68,17 @@ You only need `HecLoop.exe` to run the app. No installation is required. HecLoop
 
 To back up profiles or move them to another computer, export each one as a `.tkc` file. On the new computer, import each file from the profile menu or drop it onto the main window. Review the profile, choose a unique name, and confirm. Check the target and enabled actions before starting.
 
-Each file contains one profile, including its target, activation key, actions, intervals, and Low load mode setting. Review names and assignments before sharing. See [migration and rollback](UPDATES.md#from-tenkeyclicker-301).
+Each file contains one profile, including its target, activation key, actions, intervals, and Human simulation preference. Review names and assignments before sharing. See [migration and rollback](UPDATES.md#from-tenkeyclicker-301).
 
 ## System tray
 
 Drag an empty part of the title bar to move the window. Minimize to hide it in the tray and keep unfinished profile edits for this session. Windows may place the icon in the overflow menu.
 
-Right-click the tray icon to check the status, profile, target, and activation key. Use the menu to open the profile, window, or activation key list. Use the sun or moon to switch themes and the language selector to change languages in the tray or title bar. Choose a permanent folder for the EXE before enabling **Start with Windows**.
+Right-click the Loop H icon to start or stop actions. Open **Profile**, **Application**, or **Activation key** to make a selection in a side menu. Press Esc to close the list, then press Esc again to close the tray. Theme, language, and settings stay in sync with the main window.
+
+Choose **Open HecLoop** to restore the window. HecLoop remembers its monitor, size, position, and maximized state. If the monitor is disconnected, the window moves into view on an available display. You can change **Always on top** while automation runs.
+
+**Start in tray** hides the window at launch. **Start with Windows** launches HecLoop at sign-in. See [moving the portable executable](UPDATES.md#moving-the-portable-executable).
 
 ## Troubleshooting
 

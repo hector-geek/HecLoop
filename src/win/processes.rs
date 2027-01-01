@@ -59,11 +59,10 @@ pub fn selected(target: &str, items: &[Process]) -> usize {
 impl Process {
     pub fn pin(&self) -> Option<Selection> {
         let (handle, path) = inspect(self.pid)?;
-        let pinned = Pin::new(self.pid, handle)?;
+        let mut pinned = Pin::new(self.pid, handle)?;
+        pinned.window = self.window;
         let window = self.window as HWND;
-        if unsafe { IsWindowVisible(window) == 0 || id(window) != self.pid } {
-            return None;
-        }
+        surface(window, self.pid)?.rank()?;
         if !same(&path, &self.path) || pinned.born != self.born {
             return None;
         }
@@ -73,68 +72,391 @@ impl Process {
         }))))
     }
 }
-unsafe extern "system" fn collect(h: HWND, data: LPARAM) -> i32 {
+// This policy is exclusively for the picker. Background game detection,
+// update safety and previously pinned targets must not depend on shell state.
+#[derive(Default)]
+struct Surface {
+    class: String,
+    style: u32,
+    extended: u32,
+    cloaked: bool,
+    shell: bool,
+    owned: bool,
+    root_visible: bool,
+    last_popup: bool,
+    frame_content: Option<u32>,
+}
+impl Surface {
+    fn rank(&self) -> Option<u8> {
+        let app = self.extended & WS_EX_APPWINDOW != 0;
+        if self.cloaked
+            || self.shell
+            || self.style & WS_VISIBLE == 0
+            || self.style & WS_CHILD != 0
+            || self.extended & WS_EX_TOOLWINDOW != 0
+            || !app && self.extended & WS_EX_NOACTIVATE != 0
+            || matches!(
+                self.class.as_str(),
+                "progman"
+                    | "workerw"
+                    | "shell_traywnd"
+                    | "shell_secondarytraywnd"
+                    | "tooltips_class32"
+                    | "#32768"
+                    | "#32769"
+                    | "sysshadow"
+                    | "desktopwindowxamlsource"
+                    | "multitaskingviewframe"
+                    | "foregroundstaging"
+            )
+            || self.class == "applicationframewindow" && self.frame_content.is_none()
+        {
+            return None;
+        }
+        if app {
+            return Some(3);
+        }
+        if !self.owned {
+            return Some(2);
+        }
+        if !self.root_visible || self.last_popup {
+            Some(1)
+        } else {
+            None
+        }
+    }
+}
+
+fn surface(h: HWND, pid: u32) -> Option<Surface> {
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
     unsafe {
-        let all = &mut *(data as *mut Vec<Process>);
-        let pid = id(h);
         if pid == 0
             || pid == GetCurrentProcessId()
+            || IsWindow(h) == 0
             || IsWindowVisible(h) == 0
-            || all.iter().any(|p| p.pid == pid)
+            || id(h) != pid
+            || GetAncestor(h, GA_ROOT) != h
         {
-            return 1;
+            return None;
         }
-        let mut title = [0; 256];
-        if GetWindowTextW(h, title.as_mut_ptr(), 256) == 0 {
-            return 1;
+        let mut class = [0u16; 128];
+        if GetClassNameW(h, class.as_mut_ptr(), class.len() as i32) == 0 {
+            return None;
         }
-        let Some((handle, path)) = inspect(pid) else {
-            return 1;
-        };
-        let Some((born, _)) = lifetime(handle.0) else {
-            return 1;
-        };
-        let mut info: SHFILEINFOW = zeroed();
-        let icon = if SHGetFileInfoW(
-            wide(&path).as_ptr(),
-            0,
-            &mut info,
-            size_of::<SHFILEINFOW>() as u32,
-            SHGFI_ICON | SHGFI_SMALLICON,
-        ) != 0
-            && !info.hIcon.is_null()
-        {
-            Some(Icon(info.hIcon))
+        let class = text(&class).to_ascii_lowercase();
+        let mut hidden = 0u32;
+        // DWM is optional on some desktops. Keep the other checks on failure.
+        let cloaked = DwmGetWindowAttribute(
+            h,
+            DWMWA_CLOAKED as u32,
+            (&mut hidden as *mut u32).cast(),
+            size_of::<u32>() as u32,
+        ) >= 0
+            && hidden != 0;
+        let root = GetAncestor(h, GA_ROOTOWNER);
+        let owned = !GetWindow(h, GW_OWNER).is_null();
+        // Keep the foreground frame as the binding target. A detached frame
+        // with no CoreWindow is not a standalone Settings window.
+        let frame_content = if class == "applicationframewindow" {
+            let child = FindWindowExW(
+                h,
+                null_mut(),
+                windows_sys::w!("Windows.UI.Core.CoreWindow"),
+                null(),
+            );
+            if child.is_null() {
+                None
+            } else {
+                Some(id(child)).filter(|p| {
+                    *p != 0 && GetAncestor(child, GA_ROOT) == h && IsWindowVisible(child) != 0
+                })
+            }
         } else {
             None
         };
-        all.push(Process {
-            window: h as usize,
-            pid,
-            born,
-            title: text(&title),
-            exe: exe(&path).into(),
-            poe: !games::excluded(exe(&path))
-                && games::known(&path)
-                    .or_else(|| read_identity(&path))
-                    .is_some_and(|title| games::accepts(&Binding::Poe, title)),
-            path,
-            icon,
-        });
-        (all.len() < 256) as i32
+        Some(Surface {
+            class,
+            style: GetWindowLongW(h, GWL_STYLE) as u32,
+            extended: GetWindowLongW(h, GWL_EXSTYLE) as u32,
+            cloaked,
+            shell: h == GetShellWindow() || h == GetDesktopWindow(),
+            owned,
+            root_visible: owned && !root.is_null() && root != h && IsWindowVisible(root) != 0,
+            last_popup: owned && !root.is_null() && GetLastActivePopup(root) == h,
+            frame_content,
+        })
     }
 }
-pub fn list() -> Option<Vec<Process>> {
-    let mut items = Vec::<Process>::new();
+struct Candidate {
+    window: usize,
+    pid: u32,
+    title: String,
+    rank: u8,
+    core: bool,
+    content: Option<u32>,
+}
+fn consider(all: &mut Vec<Candidate>, window: usize, pid: u32, title: String, s: &Surface) {
+    let Some(rank) = s.rank() else { return };
+    if title.trim().is_empty() {
+        return;
+    }
+    let candidate = Candidate {
+        window,
+        pid,
+        title,
+        rank,
+        core: s.class == "windows.ui.core.corewindow",
+        content: s.frame_content,
+    };
+    if let Some(prior) = all.iter_mut().find(|p| p.pid == pid) {
+        if prior.rank < rank {
+            *prior = candidate;
+        }
+    } else {
+        all.push(candidate);
+    }
+}
+fn caption(h: HWND) -> Option<String> {
     unsafe {
-        if EnumWindows(Some(collect), (&mut items as *mut Vec<Process>) as isize) == 0
-            && items.len() < 256
+        let mut title = vec![0; (GetWindowTextLengthW(h) + 2).clamp(256, 4096) as usize];
+        (GetWindowTextW(h, title.as_mut_ptr(), title.len() as i32) > 0).then(|| text(&title))
+    }
+}
+unsafe extern "system" fn collect(h: HWND, data: LPARAM) -> i32 {
+    unsafe {
+        let all = &mut *(data as *mut Vec<Candidate>);
+        let pid = id(h);
+        if let Some(s) = surface(h, pid)
+            && s.rank().is_some()
+        {
+            let mut title = [0; 256];
+            if GetWindowTextW(h, title.as_mut_ptr(), title.len() as i32) > 0 {
+                consider(all, h as usize, pid, text(&title), &s);
+            }
+        }
+        1
+    }
+}
+fn representatives(mut candidates: Vec<Candidate>) -> Vec<Candidate> {
+    let hosted: Vec<_> = candidates.iter().filter_map(|c| c.content).collect();
+    candidates.retain(|c| !c.core || !hosted.contains(&c.pid));
+    candidates
+}
+fn windows() -> Option<Vec<Candidate>> {
+    let mut candidates = Vec::new();
+    unsafe {
+        if EnumWindows(
+            Some(collect),
+            (&mut candidates as *mut Vec<Candidate>) as isize,
+        ) == 0
         {
             return None;
         }
     }
+    Some(representatives(candidates))
+}
+pub fn list() -> Option<Vec<Process>> {
+    let mut items = Vec::new();
+    unsafe {
+        for candidate in windows()? {
+            let Candidate {
+                pid, window, title, ..
+            } = candidate;
+            let Some((handle, path)) = inspect(pid) else {
+                continue;
+            };
+            let Some((born, _)) = lifetime(handle.0) else {
+                continue;
+            };
+            if surface(window as HWND, pid)
+                .and_then(|s| s.rank())
+                .is_none()
+            {
+                continue;
+            }
+            let mut info: SHFILEINFOW = zeroed();
+            let icon = if SHGetFileInfoW(
+                wide(&path).as_ptr(),
+                0,
+                &mut info,
+                size_of::<SHFILEINFOW>() as u32,
+                SHGFI_ICON | SHGFI_SMALLICON,
+            ) != 0
+                && !info.hIcon.is_null()
+            {
+                Some(Icon(info.hIcon))
+            } else {
+                None
+            };
+            items.push(Process {
+                window,
+                pid,
+                born,
+                title,
+                exe: exe(&path).into(),
+                poe: !games::excluded(exe(&path))
+                    && games::known(&path)
+                        .or_else(|| read_identity(&path))
+                        .is_some_and(|title| games::accepts(&Binding::Poe, title)),
+                path,
+                icon,
+            });
+            if items.len() == 256 {
+                break;
+            }
+        }
+    }
     items.sort_by_cached_key(|p| p.exe.to_lowercase());
     Some(items)
+}
+
+#[cfg(test)]
+mod surface_tests {
+    use super::*;
+    fn visible() -> Surface {
+        Surface {
+            style: WS_VISIBLE,
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn hidden_settings_does_not_reserve_a_pid() {
+        let mut candidates = Vec::new();
+        for (i, name) in [
+            "Settings",
+            "ChatGPT",
+            "Downloads",
+            "Microsoft Edge",
+            "Steam",
+            "Settings",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let s = Surface {
+                cloaked: i == 0 || i == 5,
+                class: if i == 0 {
+                    "applicationframewindow".into()
+                } else {
+                    "ordinary".into()
+                },
+                ..visible()
+            };
+            consider(&mut candidates, i, 10 + i as u32, name.into(), &s);
+        }
+        assert_eq!(
+            candidates
+                .iter()
+                .map(|c| c.title.as_str())
+                .collect::<Vec<_>>(),
+            ["ChatGPT", "Downloads", "Microsoft Edge", "Steam"]
+        );
+        let frame = Surface {
+            class: "applicationframewindow".into(),
+            frame_content: Some(15),
+            ..visible()
+        };
+        consider(&mut candidates, 8, 10, "Settings".into(), &frame);
+        consider(
+            &mut candidates,
+            9,
+            15,
+            "Settings".into(),
+            &Surface {
+                class: "windows.ui.core.corewindow".into(),
+                ..visible()
+            },
+        );
+        assert_eq!(representatives(candidates).len(), 5);
+    }
+    #[test]
+    fn picker_eligibility_precedes_deduplication() {
+        for class in [
+            "progman",
+            "shell_traywnd",
+            "workerw",
+            "#32768",
+            "tooltips_class32",
+            "applicationframewindow",
+        ] {
+            assert!(
+                Surface {
+                    class: class.into(),
+                    ..visible()
+                }
+                .rank()
+                .is_none()
+            );
+        }
+        let mut v = Vec::new();
+        for ex in [WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE] {
+            consider(
+                &mut v,
+                1,
+                12,
+                "Auxiliary".into(),
+                &Surface {
+                    extended: ex,
+                    ..visible()
+                },
+            );
+        }
+        let owned = Surface {
+            owned: true,
+            root_visible: true,
+            ..visible()
+        };
+        assert!(owned.rank().is_none());
+        assert!(
+            Surface {
+                last_popup: true,
+                class: String::new(),
+                ..owned
+            }
+            .rank()
+            .is_some()
+        );
+        assert!(
+            Surface {
+                extended: WS_EX_APPWINDOW,
+                ..owned
+            }
+            .rank()
+            .is_some()
+        );
+        assert!(
+            Surface {
+                class: "cabinetwclass".into(),
+                ..visible()
+            }
+            .rank()
+            .is_some()
+        );
+        for pid in [12, 13] {
+            consider(
+                &mut v,
+                3,
+                pid,
+                "Game".into(),
+                &Surface {
+                    style: WS_VISIBLE | WS_MINIMIZE,
+                    ..visible()
+                },
+            );
+            consider(
+                &mut v,
+                4,
+                pid,
+                "Modal".into(),
+                &Surface {
+                    owned: true,
+                    ..visible()
+                },
+            );
+        }
+        assert_eq!(v.len(), 2);
+        assert!(v.iter().all(|c| c.window == 3));
+    }
 }
 
 use hecloop::games;
@@ -432,6 +754,7 @@ fn lifetime(h: HANDLE) -> Option<(u64, u64)> {
     }
 }
 struct Pin {
+    window: usize,
     pid: u32,
     born: u64,
     handle: OwnedHandle,
@@ -442,6 +765,7 @@ impl Pin {
         // Transfer the sole CloseHandle responsibility to OwnedHandle.
         let raw = std::mem::ManuallyDrop::new(h).0;
         Some(Self {
+            window: 0,
             pid,
             born,
             handle: unsafe { OwnedHandle::from_raw_handle(raw) },
@@ -546,31 +870,205 @@ fn retry_later(previous: (u32, u64), candidate: (u32, u64), elapsed: std::time::
     previous == candidate && elapsed < std::time::Duration::from_millis(900)
 }
 fn unique_client(name: &str, pid: u32) -> bool {
+    instances(name) == Some(Instances::One(pid))
+}
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Instances {
+    None,
+    One(u32),
+    Many,
+}
+fn instances(name: &str) -> Option<Instances> {
     use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
     unsafe {
-        let Some(snapshot) = Handle::new(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)) else {
-            return false;
-        };
+        let snapshot = Handle::new(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0))?;
         let mut entry: PROCESSENTRY32W = zeroed();
         entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
         if Process32FirstW(snapshot.0, &mut entry) == 0 {
-            return false;
+            return None;
         }
-        let mut found = false;
+        let mut found = Instances::None;
         loop {
             if same(name, &text(&entry.szExeFile)) {
-                if entry.th32ProcessID != pid {
-                    return false;
+                if found != Instances::None {
+                    return Some(Instances::Many);
                 }
-                found = true;
+                found = Instances::One(entry.th32ProcessID);
             }
             if Process32NextW(snapshot.0, &mut entry) == 0 {
-                return found && GetLastError() == ERROR_NO_MORE_FILES;
+                return (GetLastError() == ERROR_NO_MORE_FILES).then_some(found);
             }
         }
     }
 }
 
+// Only the process handle and birth time identify an instance. The window is a
+// display hint, never a new input target or a persisted profile field.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct Client {
+    window: usize,
+    pid: u32,
+    born: u64,
+}
+impl Client {
+    pub(super) fn foreground(mode: &Binding) -> Option<Self> {
+        if !matches!(mode, Binding::Diablo | Binding::Poe) {
+            return None;
+        }
+        unsafe {
+            let h = GetForegroundWindow();
+            let pid = id(h);
+            if pid == 0 || pid == GetCurrentProcessId() || IsIconic(h) != 0 {
+                return None;
+            }
+            let (handle, path) = inspect(pid)?;
+            matching(mode, &path, pid, &handle, true).0?;
+            let born = lifetime(handle.0)?.0;
+            (GetForegroundWindow() == h && id(h) == pid).then_some(Self {
+                window: h as usize,
+                pid,
+                born,
+            })
+        }
+    }
+}
+
+pub(super) enum Detail {
+    Live {
+        client: Client,
+        title: String,
+        exe: String,
+        multiple: bool,
+        handle: OwnedHandle,
+    },
+    Closed,
+    Unavailable,
+    Choose,
+    Hidden,
+}
+impl Detail {
+    pub(super) fn valid(&self) -> bool {
+        let Self::Live { client, handle, .. } = self else {
+            return true;
+        };
+        let h = client.window as HWND;
+        unsafe {
+            WaitForSingleObject(handle.as_raw_handle(), 0) == WAIT_TIMEOUT
+                && id(h) == client.pid
+                && IsWindowVisible(h) != 0
+        }
+    }
+    pub(super) fn pid(&self) -> Option<u32> {
+        match self {
+            Self::Live { client, .. } => Some(client.pid),
+            _ => None,
+        }
+    }
+}
+
+impl Selection {
+    // Called once after hover. Reuse picker eligibility, without retrieving
+    // shell icons or reading the metadata of unrelated applications.
+    pub(super) fn detail(&self, target: &Binding, active: Option<Client>) -> Detail {
+        let manual = matches!(target, Binding::Manual(_));
+        let chosen = if manual {
+            let Ok(state) = self.0.lock() else {
+                return Detail::Unavailable;
+            };
+            if let Some(p) = &state.pin {
+                match unsafe { WaitForSingleObject(p.handle.as_raw_handle(), 0) } {
+                    WAIT_OBJECT_0 => return Detail::Closed,
+                    WAIT_TIMEOUT => {}
+                    _ => return Detail::Unavailable,
+                }
+                Some(Client {
+                    window: p.window,
+                    pid: p.pid,
+                    born: p.born,
+                })
+            } else {
+                None
+            }
+        } else if matches!(target, Binding::Diablo | Binding::Poe) && active.is_some() {
+            active
+        } else {
+            return Detail::Hidden;
+        };
+        let unknown = || {
+            if manual {
+                Detail::Unavailable
+            } else {
+                Detail::Hidden
+            }
+        };
+        let counts = if let Binding::Manual(name) = target {
+            let Some(found) = instances(name) else {
+                return unknown();
+            };
+            if chosen.is_none() {
+                match found {
+                    Instances::Many => return Detail::Choose,
+                    Instances::None => return Detail::Closed,
+                    _ => {}
+                }
+            }
+            Some(found)
+        } else {
+            None
+        };
+        let pid = match (chosen, counts) {
+            (Some(c), _) => c.pid,
+            (_, Some(Instances::One(pid))) => pid,
+            _ => return unknown(),
+        };
+        let Some((handle, path)) = inspect(pid) else {
+            return unknown();
+        };
+        let Some(pin) = Pin::new(pid, handle) else {
+            return unknown();
+        };
+        let name = exe(&path);
+        if chosen.is_some_and(|c| c.born != pin.born)
+            || manual && !same(target.manual(), name)
+            || !manual
+                && !games::known(&path)
+                    .or_else(|| read_identity(&path))
+                    .is_some_and(|title| games::accepts(target, title))
+        {
+            return unknown();
+        }
+        let window = if let Some(c) = chosen.filter(|c| c.window != 0) {
+            c.window
+        } else {
+            let Some(candidate) =
+                windows().and_then(|items| items.into_iter().find(|c| c.pid == pid))
+            else {
+                return unknown();
+            };
+            candidate.window
+        };
+        let h = window as HWND;
+        if surface(h, pid).and_then(|s| s.rank()).is_none()
+            || !manual && unsafe { IsIconic(h) != 0 }
+        {
+            return unknown();
+        }
+        let Some(title) = caption(h) else {
+            return unknown();
+        };
+        Detail::Live {
+            client: Client {
+                window,
+                pid,
+                born: pin.born,
+            },
+            title,
+            exe: name.into(),
+            multiple: !manual || counts == Some(Instances::Many),
+            handle: pin.handle,
+        }
+    }
+}
 #[derive(Default)]
 pub struct Target {
     pub session: Option<(Arc<std::sync::atomic::AtomicU64>, u64)>,
@@ -769,4 +1267,41 @@ fn focus_sample_tracks_window_and_process_lifetime() {
     assert!(target.changed_target(0, 0, false));
     target.handle = Handle::new(unsafe { CreateEventW(null(), 0, 0, null()) });
     assert!(target.changed_target(10, 20, false));
+}
+
+#[test]
+fn no_hint_from_an_unverified_foreground_or_arbitrary_desktop() {
+    let selection = Selection::default();
+    for target in [
+        Binding::Unselected,
+        Binding::Everywhere,
+        Binding::Diablo,
+        Binding::Poe,
+    ] {
+        assert!(matches!(selection.detail(&target, None), Detail::Hidden));
+    }
+    for detail in [
+        Detail::Hidden,
+        Detail::Closed,
+        Detail::Choose,
+        Detail::Unavailable,
+    ] {
+        assert_eq!(detail.pid(), None);
+    }
+    for class in [
+        "shell_secondarytraywnd",
+        "workerw",
+        "applicationframewindow",
+        "progman",
+    ] {
+        assert_eq!(
+            Surface {
+                class: class.into(),
+                style: WS_VISIBLE,
+                ..Default::default()
+            }
+            .rank(),
+            None
+        );
+    }
 }

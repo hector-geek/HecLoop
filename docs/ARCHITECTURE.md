@@ -45,11 +45,11 @@ The library tests cover scheduler and version behavior. [`tests/regression.rs`](
 
 [Help](../src/win/help.rs) uses the main window's canvas and input events. The **?** button opens the overlay. Use the arrow keys, Tab, Enter and Escape to navigate it. The footer explains unavailable actions and shows interval errors. No input statistics are accumulated. Only explicit actions can open HTTPS links through the shell.
 
-[Transitions](../src/motion.rs) use monotonic time. A reversal starts at the current value. The main window shares a timer across control fades, list transitions, theme changes, dialogs and Help. The tray popup owns its own short-lived transitions. Each timer stops when its queue is empty. GDI reuses stock brush and pen objects on the private memory DC. The renderer clips updates to damaged areas, including the final icon pass.
+[Transitions](../src/motion.rs) use monotonic time. A reversal starts at the current value. The main window shares a timer across control fades, list transitions, theme changes, dialogs and Help. The [tray surface](../src/win/tray/surface.rs) draws the menu and its shadow. Once a hint is visible, the main window and tray switch its text immediately without restarting the panel fade. Each timer stops when its queue is empty. GDI reuses stock brush and pen objects on the private memory DC. The renderer clips updates to damaged areas, including the final icon pass.
 
 [Tray](../src/win/tray.rs) caches icon handles by role and size. State, language, DPI or a shell restart can refresh the icon. The window class, restore message and named locks retain their old identifiers to coordinate with 3.0.1. See [migration](UPDATES.md).
 
-The window keeps native resizing and system commands without a Windows caption. After device loss, the renderer retries on a later paint.
+The window keeps native resizing and system commands without a Windows caption. [Window placement](../src/win/placement.rs) stores monitor identity, work area, and DPI separately from profiles. [Startup registration](../src/win/registry/startup.rs) checks the Windows startup entry and executable identity before updating a moved path. After device loss, the renderer retries on a later paint.
 
 ## Stable updates
 
@@ -57,7 +57,7 @@ The window keeps native resizing and system commands without a Windows caption. 
 
 The [schedule](../src/update_policy.rs) stores the last successful check, validated ETag, available version and retry state in the current user’s `UpdateSchedule` value. `Settings.AutoUpdates` enables a rearmed window timer. Power and clock events recalculate the deadline. A named mutex serializes low-priority downloads. HTTP 304 requires a cached validator and reuses release metadata only. The package still needs signature and file verification.
 
-The [installation guard](../src/win/guard.rs) waits on process handles, rescans for other clients every 0.5 s and observes window creation during a 30-second grace period. Each preparation request has its own reply channel. A late reply cannot authorize another attempt. The input worker must confirm that it is idle and has released held inputs before handoff. The helper checks the saved binding, process snapshot and file again before replacement. No game, window or profile data goes into the update request.
+The [installation guard](../src/win/guard.rs) monitors matching clients for automatic updates. A relaunch, sleep, or a session lock interrupts the 30-second wait. Manual installation skips this wait. Each preparation request has its own reply channel. A late reply cannot authorize another attempt. The input worker must confirm that it is idle and has released held inputs before handoff. The helper checks the saved binding, process snapshot and file again before replacement. No game, window or profile data goes into the update request.
 
 ## Profile binding
 
@@ -73,7 +73,7 @@ TKC3 and TKP3 version 2 insert one mode byte before each TKP1 record. Values 0 t
 
 Keyboard holds add a 200 ms upper bound to the next scheduler deadline. Focus events still wake the worker immediately. Three consecutive failed sends produce **Input blocked**. Failed releases are retried before another hold. The UI debounces snapshot writes and retries transient failures after 0.5, 1, 2 and 5 seconds. It compares the stored snapshot with its original before writing. An ambiguous client is reconsidered after a short delay using PID and creation time.
 
-A worker reply identifies the input session. A delayed window message only wakes the UI. On Stop, the worker makes up to 12 release attempts within a 200 ms retry budget. A subsequent Stop retries only outstanding inputs.
+A worker reply identifies the input session. A delayed window message only wakes the UI. On Stop, the worker makes up to 12 release attempts within a 200 ms retry budget. A subsequent Stop retries only outstanding inputs. If Windows accepts only the press, the engine consumes that repeat before retrying the release. The worker checks for Stop even if a wake signal fails.
 
 ## Assignments and activation
 
@@ -89,15 +89,13 @@ The registry reads TKC3 v1–5 and import reads TKP3 v1–4. Variable counts, bl
 
 A scan updates the process entries without replacing the editor. Reopening during a pending scan discards its results and requests fresh data. Selection checks the live process, PID, creation time and executable path. A heading or window title cannot authorize automation. Icons use the explicit game mode, then a recognized manual image, then whole name tokens. An ambiguous name stays neutral. Icons are computed in memory and reuse the settings glyphs. The header uses the measured brand width, content origin and remaining space before the window controls.
 
-## Timing and Low load mode
+## Timing and Human simulation
 
-The profile stores raw intervals separately from the Low load mode setting in bit 7 of the mode byte. `Profile::low_load` also applies the target policy. PoE auto-detection and recognized manual clients share the game classifier. Focus changes do not alter the policy. The editor validates the full draft against the saved interval range. The readout and the engine use `Row::effective_ms`. The worker receives a validated snapshot. Draft edits do not change the profile.
+The profile stores raw intervals separately from the Human simulation preference in bit 7 of the mode byte. `Profile::low_load` also applies the target policy. PoE auto-detection and recognized manual clients share the game classifier. Focus changes do not alter the policy. The editor validates the full draft against the active mode’s interval limits. The readout and the engine use `Row::effective_ms`. The worker receives a validated snapshot. Draft edits do not change the profile.
 
-Both modes use up to 15 clocks on one worker. Before sending, the worker checks the key, target and command generation. Stop invalidates the session before waking the worker. Pending releases take priority. In standard mode a bit set merges identical repeats in one pass. Clocks keep their phase unless less than half a period remains after a late wake. Focus recovery starts a fresh phase.
+Both modes use up to 15 clocks on one worker. Before sending, the worker checks the key, target and command generation. Stop invalidates the session before waking the worker. Pending releases take priority. In standard mode a bit set merges identical repeats in one pass. A missed period or a late wake too close to the next press resets the phase. Focus recovery starts a fresh phase.
 
-Low load mode staggers initial starts over the shortest active base period. Each successful repeat schedules one next deadline relative to the return of SendInput. This conservative timestamp includes the call itself. With B = max(500, configured milliseconds), the worker draws a uniform integer from max(500, ceil(0.85 B)) through floor(1.15 B). One SplitMix64 stream per worker uses rejection sampling. The input field stops at 600,000 ms. Internal waits may reach 690,000 ms.
-
-The original deadline survives conflicts. The worker applies the latest of that deadline, any retry time, the shared 500 ms key limit and the global 30 ms limit. Accepted downs count even if a partial pair needs a separate release. A failed down consumes no slot. The oldest ready deadline wins among nominated keys. Circular order resolves ties and duplicate assignments. A full base period late, the occurrence expires and the row restarts without catch-up. Key history survives session changes in memory. Holds and releases bypass pacing.
+Human simulation randomizes the time between repeated actions. The minimum interval is 400 ms. Shorter saved intervals remain in the profile. Holds and releases operate independently of repeat timing.
 
 ## Row count and layout
 

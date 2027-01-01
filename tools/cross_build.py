@@ -61,7 +61,8 @@ def main():
         os.environ["CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER"] = str(args.runner.resolve())
         run("cargo", "test", *common, "--all-targets", "--", "--test-threads=1")
     run("cargo", "build", *common, "--bin", "HecLoop")
-    run("python3", "tools/package_windows.py", ROOT / "target" / TARGET / "release/HecLoop.exe")
+    binary = ROOT / "target" / TARGET / "release" / "HecLoop.exe"
+    run("python3", "tools/package_windows.py", binary)
 
 
 if __name__ == "__main__":

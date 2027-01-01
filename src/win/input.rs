@@ -47,7 +47,9 @@ impl Sink for processes::Target {
         counter()
     }
     fn eligible(&mut self, mouse: bool) -> bool {
-        self.accepts(mouse)
+        self.session.as_ref().is_none_or(|(current, session)| {
+            current.load(std::sync::atomic::Ordering::Acquire) == *session
+        }) && self.accepts(mouse)
     }
     fn attempt(&mut self, key: usize, kind: Kind) -> Option<u32> {
         self.attempt_before(key, kind, i64::MAX)

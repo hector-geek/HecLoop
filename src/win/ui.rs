@@ -1,5 +1,6 @@
 use super::*;
 use Control::*;
+use std::borrow::Cow;
 use windows_sys::Win32::Graphics::Dwm::*;
 #[derive(Clone, Copy, PartialEq)]
 pub enum List {
@@ -133,6 +134,52 @@ impl ProfileDialog {
     }
 }
 pub(super) const MOTION: usize = 13;
+fn available_while_running(c: Control) -> bool {
+    matches!(
+        c,
+        Start
+            | Setting(ALWAYS_ON_TOP_SETTING)
+            | Info
+            | Minimize
+            | Maximize
+            | Close
+            | Theme(_)
+            | Lang(_)
+    )
+}
+
+#[test]
+fn only_window_pin_is_available_among_running_settings() {
+    assert_eq!(
+        language::setting(ALWAYS_ON_TOP_SETTING, true),
+        "Always on top"
+    );
+    assert_eq!(
+        language::setting(ALWAYS_ON_TOP_SETTING, false),
+        "Поверх всех окон"
+    );
+    for i in 0..SETTING_COUNT {
+        assert_eq!(
+            available_while_running(Setting(i)),
+            i == ALWAYS_ON_TOP_SETTING
+        );
+    }
+    for c in [
+        Start,
+        Info,
+        Minimize,
+        Maximize,
+        Close,
+        Theme(true),
+        Lang(false),
+    ] {
+        assert!(available_while_running(c));
+    }
+    for c in [Profile, Process, Hot, Interval(0), Hold(0), Key(0)] {
+        assert!(!available_while_running(c));
+    }
+}
+
 pub struct App {
     pub motion: Motion,
     pub motion_timer: Option<u32>,
@@ -141,17 +188,20 @@ pub struct App {
     pub store: registry::Store,
     pub worker: worker::Worker,
     pub hot: input::Hotkey,
+    pub(super) activation: Activation,
     pub tray: tray::Tray,
     pub layout: Layout,
     pub reflow: Option<Reflow>,
     pub canvas: Option<renderer::Canvas>,
+    pub paint_retry: paint::PaintRetry,
     pub focus: Option<Control>,
     pub hover: Option<Control>,
     pub down: Option<Control>,
     pub keyboard: bool,
     pub running: bool,
     pub state: usize,
-    pub startup: bool,
+    pub startup: registry::Startup,
+    pub startup_page: StartupPage,
     pub processes: Vec<processes::Process>,
     pub rescan: bool,
     pub scan: Option<files::Job<Option<Vec<processes::Process>>>>,
@@ -174,6 +224,7 @@ pub struct App {
     pub track_leave: bool,
     pub hidden: bool,
     pub tracking: bool,
+    pub display_recorded: bool,
     pub taskmsg: u32,
     pub restoremsg: u32,
     pub suspended: bool,
@@ -184,16 +235,14 @@ pub struct App {
     pub unconfirmed: Option<std::time::Instant>,
     pub asleep: bool,
     pub locked_session: bool,
+    pub disconnected: bool,
     pub high: u16,
-    pub tip: Option<(Rect, &'static str, Option<std::time::Instant>)>,
+    pub tip: hecloop::motion::HoverHint<(Rect, &'static str)>,
     pub slide: Option<(std::time::Instant, f32)>,
 }
 impl App {
     pub fn l<'a>(&self, ru: &'a str, en: &'a str) -> &'a str {
         if self.cfg.en { en } else { ru }
-    }
-    pub fn status(&self) -> &'static str {
-        tray::tray_status(self.state, self.cfg.en)
     }
     pub fn start_text(&self) -> &'static str {
         if self.running {
@@ -208,7 +257,7 @@ impl App {
             Binding::Poe => self.l("Авто · Path of Exile", "Auto · Path of Exile"),
             Binding::Diablo => self.l("Авто · Diablo", "Auto · Diablo"),
             Binding::Manual(exe) => exe,
-            Binding::Unselected => self.l("Выберите окно", "Select a window"),
+            Binding::Unselected => self.l("Выберите приложение", "Select an application"),
         }
     }
     pub fn option(&self, i: usize) -> bool {
@@ -219,7 +268,7 @@ impl App {
             self.cfg.active().low_load(),
             self.cfg.top,
             self.cfg.tray,
-            self.startup,
+            self.startup.enabled(),
             self.cfg.single,
         ][i - LOW_LOAD_SETTING]
     }
@@ -231,10 +280,7 @@ impl App {
             return false;
         }
         if self.running {
-            return matches!(
-                c,
-                Start | Setting(4) | Info | Minimize | Maximize | Close | Theme(_) | Lang(_)
-            );
+            return available_while_running(c);
         }
         match c {
             Setting(LOW_LOAD_SETTING) => !self.cfg.active().requires_low_load(),
@@ -273,33 +319,78 @@ impl App {
     pub fn foot(&self) {
         self.damage(self.layout.footer())
     }
-    pub fn hint(&self) -> &str {
-        if self.info.is_some()
+    // Priority messages and keyboard focus never wait behind mouse dwell.
+    fn priority_hint(&self) -> Option<Cow<'_, str>> {
+        if self.hidden
+            || self.info.is_some()
             || self.popup.is_some()
             || self.profile_dialog.is_some() && self.notice.is_empty()
         {
-            return "";
+            return Some(Cow::Borrowed(""));
         }
         if !self.notice.is_empty() {
-            return &self.notice;
+            return Some(Cow::Borrowed(&self.notice));
         }
         if self.interval_invalid {
-            return self.l(
-                "Введите целое число от 1 до 600 000 мс. Esc отменяет ввод.",
-                "Enter a whole number from 1 to 600,000 ms. Esc cancels the edit.",
-            );
+            return Some(Cow::Borrowed(if self.cfg.active().low_load() {
+                self.l(
+                    "Введите целое число от 400 до 600 000 мс. Esc отменяет ввод.",
+                    "Enter a whole number from 400 to 600,000 ms. Esc cancels the edit.",
+                )
+            } else {
+                self.l(
+                    "Введите целое число от 1 до 600 000 мс. Esc отменяет ввод.",
+                    "Enter a whole number from 1 to 600,000 ms. Esc cancels the edit.",
+                )
+            }));
         }
-        let hint = if self.keyboard {
-            self.focus
-        } else {
-            self.motion.hint
-        };
+        self.keyboard.then(|| self.control_hint(self.focus))
+    }
+    pub(super) fn footer_text(&self) -> Cow<'_, str> {
+        self.priority_hint()
+            .unwrap_or_else(|| Cow::Borrowed(self.motion.hint.shown().map_or("", |s| s.as_ref())))
+    }
+    pub(super) fn sync_footer_hint(&mut self) -> bool {
+        if self.keyboard || self.priority_hint().is_some() {
+            let active = self.motion.hint.active();
+            if self.motion.hint.shown().is_some() {
+                self.foot();
+            }
+            self.motion.clear_hint();
+            return active;
+        }
+        let text = self.control_hint(self.hover);
+        let update = self.motion.hint.target(
+            (!text.is_empty()).then_some(text),
+            std::time::Instant::now(),
+            self.motion.enabled,
+        );
+        if update.repaint {
+            self.foot();
+        }
+        update.reschedule
+    }
+    fn control_hint(&self, hint: Option<Control>) -> Cow<'static, str> {
         let profile = self.cfg.active();
-        match hint {
+        if hint.and_then(row).is_some_and(|i| i >= profile.rows.len()) {
+            return Cow::Borrowed("");
+        }
+        Cow::Borrowed(match hint {
+            Some(Setting(6)) if self.startup.issue(self.cfg.en).is_some() => {
+                self.startup.issue(self.cfg.en).unwrap()
+            }
             Some(Interval(i)) if profile.rows.get(i).is_some_and(|r| r.hold) => self.l(
-                "Интервал не используется во время удержания.",
-                "Intervals are not used while holding a key.",
+                "При удержании повторов нет. Интервал сохранён.",
+                "A held key does not repeat. Your interval is saved.",
             ),
+            Some(Interval(i)) => {
+                return Cow::Owned(language::interval(
+                    profile.rows[i].ms,
+                    profile.low_load(),
+                    profile.requires_low_load(),
+                    self.cfg.en,
+                ));
+            }
             Some(Key(_)) if self.running => self.l(
                 "Остановите автоматизацию для изменения действия.",
                 "Stop automation to change this action.",
@@ -327,19 +418,31 @@ impl App {
                 "Stop automation before changing this setting.",
             ),
             Some(Theme(_)) if !self.keyboard => "",
+            Some(Setting(LOW_LOAD_SETTING)) if profile.low_load() => {
+                language::simulation_enabled(self.cfg.en)
+            }
             Some(c) => language::tip(c, self.cfg.en),
             None => "",
-        }
+        })
     }
     fn settle_rows(&mut self) {
         if let Some(flow) = self.reflow.take() {
+            let local = flow.from.left == flow.to.left && flow.from.settings == flow.to.settings;
             self.layout = flow.to;
-            self.redraw();
+            if local {
+                self.damage(self.layout.left);
+            } else {
+                self.redraw();
+            }
         }
     }
     pub fn reset_motion(&mut self) {
         self.settle_rows();
         self.cancel_tip();
+        if self.info.as_ref().is_some_and(|p| p.closing) {
+            self.end_help();
+            self.redraw();
+        }
         self.motion.reset();
         self.closing = None;
         self.hover = None;
@@ -375,6 +478,10 @@ impl App {
                 self.motion_timer = next;
                 return;
             }
+            if self.info.as_ref().is_some_and(|p| p.closing) {
+                self.end_help();
+                self.redraw();
+            }
             self.motion.reset();
             self.settle_rows();
 
@@ -387,6 +494,9 @@ impl App {
         }
     }
     pub fn tick_motion(&mut self) {
+        if self.motion.hint.delay(std::time::Instant::now()).is_some() {
+            self.sync_footer_hint();
+        }
         let now = std::time::Instant::now();
         if let Some(menu) = &mut self.popup
             && let Some((at, h)) = menu.resize_from
@@ -395,7 +505,8 @@ impl App {
                 menu.resize_from = None
             }
             let d = menu.box_;
-            self.damage(Rect { h: d.h.max(h), ..d }.inset(-5))
+            let damage = menu.bounds_at(d.h.max(h));
+            self.damage(damage.inset(-21))
         }
         let mut rows = 0u16;
         let mut help = false;
@@ -410,12 +521,12 @@ impl App {
             if elapsed >= flow.duration_ms() || !self.motion.enabled {
                 self.settle_rows()
             } else {
-                flow.sample(&mut self.layout, elapsed)
-            }
-            if local {
-                self.damage(self.layout.left)
-            } else {
-                full = true;
+                flow.sample(&mut self.layout, elapsed);
+                if local {
+                    self.damage(self.layout.left)
+                } else {
+                    full = true;
+                }
             }
         }
 
@@ -437,16 +548,22 @@ impl App {
                         }
                     }
 
-                    Part::Help => help = true,
+                    Part::Help => full = true,
+                    Part::HelpPage(_) => help = true,
+                    Part::HelpCard(_) if self.info.is_some() => {
+                        self.damage(self.layout.help_update_card())
+                    }
                     Part::Run => {
                         self.damage_control(Start);
                         let b = self.layout.right;
-                        self.damage(rect(b.x + b.w - 178, b.y + 10, 176, 38));
+                        self.damage(paint::status_band(b));
                     }
                     Part::Palette | Part::Dialog => full = true,
                     Part::Menu => {
                         if let Some(menu) = self.popup.as_ref().or(self.closing.as_ref()) {
-                            self.damage(menu.box_.inset(-4));
+                            // A closing picker can still be taller than the
+                            // latest filter target. Include its last painted extent.
+                            self.damage(menu.resize_damage(menu.box_).inset(-21));
                             if let Some(c) = self.focus {
                                 self.damage(self.layout.at(c));
                             }
@@ -457,6 +574,12 @@ impl App {
             }
         });
         self.motion = motion;
+        if self.info.as_ref().is_some_and(|p| p.closing)
+            && self.motion.value(Part::Help, false, now) <= 0.
+        {
+            self.end_help();
+            full = true;
+        }
         if self.motion.value(Part::Menu, false, now) <= 0. {
             self.closing = None;
         }
@@ -475,13 +598,10 @@ impl App {
     }
     fn hover_to(&mut self, next: Option<Control>) {
         let old = self.hover;
-        let repaint = old != next;
         self.motion.point(old, next, std::time::Instant::now());
         self.hover = next;
+        self.sync_footer_hint();
         self.schedule_motion();
-        if repaint {
-            self.foot();
-        }
     }
     fn clear_notice(&mut self) {
         if !self.notice.is_empty() && !self.confirm_exit {
@@ -492,7 +612,7 @@ impl App {
         }
     }
     pub fn leave(&mut self) {
-        self.cancel_tip();
+        self.schedule_tip(None);
         if let Some(p) = &mut self.popup
             && p.hover.take().is_some()
         {
@@ -513,6 +633,7 @@ impl App {
         }
         if let Some(panel) = &mut self.info {
             panel.hover = None;
+            self.sync_card_motion();
             self.help_damage();
         }
     }
@@ -523,6 +644,25 @@ impl App {
             self.damage(rect(left.x + 8, r.y - 3, left.w - 16, r.h + 6))
         } else {
             self.damage(r)
+        }
+    }
+    pub fn refresh_startup(&mut self) {
+        let (status, failed) = self.store.refresh_registration(&self.startup, self.h);
+        if status != self.startup {
+            if self.startup.disabled_by_windows()
+                && [true, false]
+                    .into_iter()
+                    .any(|en| self.notice == self.startup.error(en))
+            {
+                self.notice.clear();
+            }
+            self.startup = status;
+            self.damage_control(Setting(6));
+            self.tray.repaint();
+            self.foot();
+        }
+        if failed {
+            self.notify(self.startup.error(self.cfg.en));
         }
     }
     pub fn flush(&mut self) -> bool {
@@ -614,6 +754,7 @@ impl App {
         if self.tray.update(self.h, self.state, self.cfg.en) {
             self.close_popup();
             self.commit_interval();
+            self.remember();
             self.flush();
             self.hidden = true;
             self.reset_motion();
@@ -635,6 +776,7 @@ impl App {
         }
     }
     pub fn restore(&mut self) {
+        self.refresh_startup();
         self.hidden = false;
         self.tray.dismiss();
         self.fit_work_area();
@@ -650,12 +792,18 @@ impl App {
                     SW_RESTORE
                 },
             );
-            if let Some(canvas) = &self.canvas {
-                canvas.present_first(self.h)
+            // ShowWindow can change the client while the App borrow
+            // prevents nested WM_SIZE and WM_PAINT from handling it.
+            self.resize();
+            if !self
+                .canvas
+                .as_ref()
+                .is_some_and(|c| c.present_main(self.h, self.layout.scale))
+            {
+                self.prime();
             }
             SetForegroundWindow(self.h);
         }
-        self.resize();
         self.redraw();
     }
     // A monitor may disappear while the app is hidden. Keep the caption
@@ -705,8 +853,15 @@ impl App {
             if let Some((i, _)) = &self.interval {
                 self.layout.reveal(*i)
             }
-            if self.popup.is_some() {
-                self.close_popup()
+            if let Some(p) = &mut self.popup {
+                if let List::Actions(i) = p.list
+                    && i < self.layout.count
+                {
+                    self.layout.reveal(i);
+                }
+                if !p.reanchor(&self.layout) {
+                    self.close_popup()
+                }
             }
             if let Some(dialog) = &mut self.profile_dialog {
                 dialog.positions.get_mut().clear()
@@ -717,7 +872,11 @@ impl App {
     }
     pub fn remember(&mut self) {
         unsafe {
-            if !self.tracking || self.hidden || IsIconic(self.h) != 0 {
+            if !self.tracking
+                || self.hidden
+                || IsIconic(self.h) != 0
+                || IsWindowVisible(self.h) == 0
+            {
                 return;
             }
             let previous = (self.cfg.maximized, self.cfg.rect);
@@ -738,6 +897,26 @@ impl App {
                     ];
                 }
             }
+            if let Some(screen) =
+                placement::Screen::query(MonitorFromWindow(self.h, MONITOR_DEFAULTTONEAREST))
+            {
+                if self.cfg.maximized
+                    && let Some(from) = &self.store.screen
+                    && from != &screen
+                {
+                    self.cfg.rect = from.relocate(self.cfg.rect, &screen);
+                }
+                // Persist the first visible placement even if it didn't move.
+                if self.store.screen.as_ref() != Some(&screen)
+                    || previous.1 != self.cfg.rect
+                    || !self.display_recorded
+                {
+                    self.store.note_display(screen, self.cfg.rect);
+                    self.display_recorded = true;
+                    self.changed();
+                    return;
+                }
+            }
             if (self.cfg.maximized, self.cfg.rect) != previous {
                 self.changed()
             }
@@ -755,7 +934,7 @@ impl App {
             return true;
         };
         let i = *i;
-        let Some(ms) = parse_interval(&text.text, false) else {
+        let Some(ms) = text.interval_value(self.cfg.active().low_load()) else {
             self.interval_invalid = true;
             self.focus = Some(Interval(i));
             self.damage_control(Interval(i));
@@ -770,27 +949,16 @@ impl App {
         true
     }
     pub(super) fn interval_editor(&mut self, i: usize) -> &mut Editor {
-        let ms = self.cfg.active().rows[i].ms;
+        let p = self.cfg.active();
         &mut self
             .interval
-            .get_or_insert_with(|| {
-                let text = ms.to_string();
-                (
-                    i,
-                    Editor {
-                        caret: text.len(),
-                        text,
-                        ..Default::default()
-                    },
-                )
-            })
+            .get_or_insert_with(|| (i, Editor::interval(p.rows[i], p.low_load())))
             .1
     }
     fn draft_changed(&mut self, i: usize) {
-        self.interval_invalid = self
-            .interval
-            .as_ref()
-            .is_some_and(|(_, e)| !e.text.is_empty() && parse_interval(&e.text, false).is_none());
+        self.interval_invalid = self.interval.as_ref().is_some_and(|(_, e)| {
+            !e.text.is_empty() && e.interval_value(self.cfg.active().low_load()).is_none()
+        });
         self.clear_notice();
         self.damage_control(Interval(i));
         self.foot()
@@ -837,6 +1005,7 @@ impl App {
         }
         // A lost PostMessage cannot strand a transition. This timer is
         // disarmed on acknowledgment and never runs in steady state.
+        self.activation.cancel();
         self.command_started = Some(std::time::Instant::now());
         if unsafe { SetTimer(self.h, 30, 50, None) } == 0 || !self.worker.try_send(cmd) {
             self.worker.try_send(worker::Command::Stop);
@@ -948,6 +1117,9 @@ impl App {
                 return;
             }
         }
+        self.after_toggle();
+    }
+    pub(super) fn after_toggle(&mut self) {
         self.reset_install();
         self.transition(Part::Run, self.running, 120);
         self.focus = Some(Start);
@@ -956,6 +1128,9 @@ impl App {
         self.sync_tray();
     }
     pub fn sync_tray(&mut self) {
+        if self.running {
+            self.tray.drop_side();
+        }
         self.tray.update(self.h, self.state, self.cfg.en);
     }
     fn assignment_warning(&mut self, issue: Issue) {
@@ -971,6 +1146,7 @@ impl App {
         }
     }
     pub fn rebind(&mut self) {
+        self.activation.cancel_start();
         self.refresh_badge();
         if self.suspended {
             return;
@@ -1005,7 +1181,7 @@ impl App {
                 self.cfg.edit().choose_target(target, false)
             }
             LOW_LOAD_SETTING => self.cfg.edit().low_load_mode_enabled = v,
-            4 => {
+            ALWAYS_ON_TOP_SETTING => {
                 if !self.set_top(v) {
                     return;
                 }
@@ -1013,19 +1189,33 @@ impl App {
             }
             5 => self.cfg.tray = v,
             6 => {
-                if registry::set_startup(v).is_err() {
-                    self.warning(
-                        "Не удалось изменить автозапуск",
-                        "Cannot change Windows startup",
-                    );
+                if self.startup.disabled_by_windows() {
+                    // A stale OFF click must never turn an externally enabled
+                    // registration back off. Shell dispatch is outside the UI borrow.
+                    self.refresh_startup();
+                    if self.startup.disabled_by_windows() {
+                        self.tray.dismiss();
+                        if self.startup_page.request(std::time::Instant::now())
+                            && unsafe { PostMessageW(self.h, OPEN_STARTUP_PAGE, 0, 0) } == 0
+                        {
+                            self.startup_page.take();
+                            self.notify(self.startup.error(self.cfg.en));
+                        }
+                    }
                     return;
                 }
-                self.startup = v
+                let changed = self.store.set_startup(&self.startup, self.h);
+                self.refresh_startup();
+                if changed.is_err() {
+                    self.notify(self.startup.error(self.cfg.en));
+                    return;
+                }
             }
             7 => self.cfg.single = v,
             _ => return,
         }
         if i < 3 {
+            self.activation.cancel_start();
             self.refresh_badge();
             self.pins[self.cfg.current] = Default::default();
             self.reset_install();
@@ -1040,6 +1230,9 @@ impl App {
         self.schedule_motion();
         if i != 6 {
             self.changed();
+            if i >= ALWAYS_ON_TOP_SETTING {
+                self.flush();
+            }
         }
         self.tray.repaint();
         self.redraw()
@@ -1064,7 +1257,14 @@ impl App {
                 });
             }
             Subtract | Remove(_) => {
-                if self.reflow.as_ref().is_some_and(|f| f.removed.is_some()) {
+                // A moving trash button must still belong to the pressed row.
+                // The stationary minus button always means the current last row.
+                if let Remove(i) = c
+                    && self
+                        .reflow
+                        .as_ref()
+                        .is_some_and(|f| f.removed.is_some_and(|(removed, _)| i >= removed))
+                {
                     return;
                 }
                 let i = match c {
@@ -1085,8 +1285,7 @@ impl App {
                     .animate(Part::Toggle(c), r.on, 120, std::time::Instant::now());
                 self.schedule_motion();
                 self.damage_control(c);
-                let a = self.layout.left;
-                self.damage(rect(a.x + a.w - 162, a.y + 8, 152, 36))
+                self.damage(self.layout.counter())
             }
             Hold(i) => {
                 let mut r = self.cfg.active().rows[i];
@@ -1159,9 +1358,6 @@ impl App {
         } else {
             self.popup = None;
         }
-        unsafe {
-            KillTimer(self.h, 23);
-        }
         self.redraw()
     }
     pub fn complete_io(&mut self) {
@@ -1176,6 +1372,7 @@ impl App {
                     .popup
                     .as_ref()
                     .is_some_and(|m| m.list == List::Processes)
+                    || self.tray.scanning()
                 {
                     if stale {
                         self.start_scan()
@@ -1208,27 +1405,9 @@ impl App {
             self.redraw()
         }
     }
-    pub fn spin(&mut self) {
-        if let Some(p) = &mut self.popup
-            && p.loading
-        {
-            p.spin = p.spin.wrapping_add(1);
-            let d = p.refresh();
-            self.damage(d);
-        } else {
-            unsafe {
-                KillTimer(self.h, 23);
-            }
-        }
-    }
-    fn start_scan(&mut self) {
+    pub(super) fn start_scan(&mut self) {
         if let Some(p) = &mut self.popup {
             p.loading = true;
-            if self.motion.enabled {
-                unsafe {
-                    SetTimer(self.h, 23, 45, None);
-                }
-            }
         }
         if self.scan.is_some() {
             self.rescan = true;
@@ -1240,6 +1419,10 @@ impl App {
         }
     }
     fn finish_scan(&mut self, items: Option<Vec<processes::Process>>) {
+        if self.tray.scanning() {
+            self.finish_tray_scan(items);
+            return;
+        }
         let Some(menu) = &mut self.popup else { return };
         let old = menu.box_;
         menu.loading = false;
@@ -1273,6 +1456,10 @@ impl App {
         self.repaint_menu(old);
     }
     pub fn repaint_menu(&mut self, old: Rect) {
+        let area = self
+            .popup
+            .as_ref()
+            .map_or(old, |menu| menu.resize_damage(old));
         if let Some(menu) = &mut self.popup
             && menu.has_clear == menu.editor.text.is_empty()
         {
@@ -1298,15 +1485,9 @@ impl App {
         {
             self.damage(tip)
         }
-        self.damage(old.inset(-5));
-        if let Some(m) = &self.popup
-            && m.box_ != old
-        {
-            self.damage(m.box_.inset(-5))
-        }
+        self.damage(area.inset(-21));
     }
-    fn open(&mut self, c: Control) {
-        self.settle_rows();
+    pub(super) fn picker(&self, c: Control) -> Option<Popup> {
         let a = self.layout.at(c);
         let p = self.cfg.active();
         let mut all = Vec::new();
@@ -1363,14 +1544,20 @@ impl App {
                     },
                 )
             }
-            _ => return,
+            _ => return None,
         };
         let mut popup = Popup::new(list, a, &self.layout, all, selected, !self.cfg.can_delete());
         popup.protect = p.name.eq_ignore_ascii_case("General");
         if list == List::Processes {
-            popup.bound = !matches!(p.target, Binding::Unselected);
-            popup.rebuild();
+            popup.bound = matches!(p.target, Binding::Manual(_));
+            popup.place(&self.layout);
         }
+        Some(popup)
+    }
+    fn open(&mut self, c: Control) {
+        self.settle_rows();
+        let Some(popup) = self.picker(c) else { return };
+        let list = popup.list;
         self.high = 0;
         self.reset_motion();
         self.motion
@@ -1405,12 +1592,37 @@ impl App {
         let ghost = removed.map(|i| (i, prev.rows[i]));
         let reflow = prev.rows.len() != next.active().rows.len();
         let switch = self.cfg.current != next.current || prev.name != next.active().name;
+        self.activation.cancel_start();
         self.cfg = next;
         if reflow || switch {
+            // Keep a full repaint for interrupted theme, header or menu
+            // transitions. A plain row click only changes the action card.
+            let local = !switch
+                && !self.keyboard
+                && self.motion.rows_only()
+                && self.motion.hint.shown().is_none()
+                && self.notice.is_empty()
+                && self.closing.is_none()
+                && self.popup.is_none()
+                && self.profile_dialog.is_none()
+                && self.info.is_none()
+                && self.interval.is_none()
+                && self.slide.is_none()
+                && matches!(self.focus, Some(Add | Subtract | Remove(_)));
+            let old = (
+                self.layout.left,
+                self.layout.right,
+                self.layout.settings,
+                self.layout.scale,
+            );
             self.down = None;
             self.interval = None;
             self.interval_invalid = false;
             self.cancel_tip();
+            if self.info.as_ref().is_some_and(|p| p.closing) {
+                self.end_help();
+                self.redraw();
+            }
             self.motion.reset();
             self.hover = None;
             self.focus = if let Some(index) = removed {
@@ -1459,7 +1671,19 @@ impl App {
                     self.schedule_motion();
                 }
             }
-            self.redraw();
+            if local
+                && old
+                    == (
+                        self.layout.left,
+                        self.layout.right,
+                        self.layout.settings,
+                        self.layout.scale,
+                    )
+            {
+                self.damage(self.layout.left);
+            } else {
+                self.redraw();
+            }
         }
         self.reset_install();
         self.dirty = false;
@@ -1606,12 +1830,89 @@ impl App {
         }
     }
     fn unpin(&mut self) {
-        self.pins[self.cfg.current] = Default::default();
-        self.cfg.edit().choose_target(Binding::Unselected, false);
-        self.refresh_badge();
-        self.changed();
-        self.reset_install();
-        self.close_popup()
+        if self.pick(List::Processes, 0) {
+            self.close_popup()
+        }
+    }
+    // Persist a complete choice before replacing live settings or a process pin.
+    pub(super) fn pick(&mut self, list: List, id: usize) -> bool {
+        if self.running || self.suspended || self.file_job.is_some() {
+            return false;
+        }
+        let old = self.cfg.active().hot;
+        let mut pin = None;
+        let mut binding = None;
+        let hot = match list {
+            List::Hotkeys => {
+                if let Err(issue) = self.cfg.active().check_hot(id) {
+                    self.assignment_warning(issue);
+                    return false;
+                }
+                Some(id)
+            }
+            List::Profiles => {
+                let Some(Some(p)) = self.cfg.profiles.get(id) else {
+                    return false;
+                };
+                Some(p.hot)
+            }
+            List::Processes => {
+                if id == 0 {
+                    pin = Some(Default::default());
+                    binding = Some((Binding::Unselected, false));
+                } else {
+                    let Some(entry) = self.processes.get(id - 1) else {
+                        return false;
+                    };
+                    pin = entry.pin();
+                    if pin.is_none() {
+                        self.warning(
+                            "Приложение уже закрыто. Обновляем список…",
+                            "Application closed. Refreshing the list…",
+                        );
+                        return false;
+                    }
+                    binding = Some((Binding::Manual(entry.exe.clone()), entry.poe));
+                }
+                None
+            }
+            _ => return false,
+        };
+        if let Some(next) = hot
+            && next != old
+            && Catalog::Activation.supports(next)
+        {
+            self.hot.set(self.h, next);
+            if !self.hot.available() {
+                self.hot.set(self.h, old);
+                self.assignment_warning(Issue::Unavailable);
+                return false;
+            }
+        }
+        let ok = self.transaction(move |cfg| {
+            match list {
+                List::Hotkeys => cfg.edit().hot = id,
+                List::Profiles => cfg.current = id,
+                _ => {
+                    if let Some((target, poe)) = binding {
+                        cfg.edit().choose_target(target, poe);
+                    }
+                }
+            }
+            Ok(())
+        });
+        if !ok {
+            self.hot.set(self.h, old);
+            return false;
+        }
+        if let Some(pin) = pin {
+            self.pins[self.cfg.current] = pin;
+            self.refresh_badge();
+        }
+        self.observe_menu();
+        self.sync_tray();
+        self.redraw();
+        true
     }
     pub fn select(&mut self, i: usize) {
         let Some(menu) = self.popup.take() else {
@@ -1633,21 +1934,6 @@ impl App {
                 r.key = id;
                 self.commit_row(row, r);
             }
-            List::Hotkeys => {
-                if let Err(issue) = self.cfg.active().check_hot(id) {
-                    self.assignment_warning(issue);
-                } else {
-                    self.cfg.edit().hot = id;
-                    self.rebind();
-                    self.changed()
-                }
-            }
-            List::Profiles => {
-                self.transaction(|cfg| {
-                    cfg.current = id;
-                    Ok(())
-                });
-            }
             List::Manage => {
                 if let Some((k, _)) = menu.row {
                     self.row_command(k, id)
@@ -1655,31 +1941,17 @@ impl App {
                     self.manage(id)
                 }
             }
-            List::Processes => {
-                if let Some(pin) = self.processes[id - 1].pin() {
-                    self.pins[self.cfg.current] = pin;
-                    let entry = &self.processes[id - 1];
-                    self.cfg
-                        .edit()
-                        .choose_target(Binding::Manual(entry.exe.clone()), entry.poe);
-                    self.refresh_badge();
-                    self.changed();
-                } else {
+            list => {
+                if !self.pick(list, id) && list == List::Processes {
                     let mut menu = menu;
-                    menu.loading = true;
                     menu.all.clear();
                     menu.rebuild();
                     self.popup = Some(menu);
                     self.processes.clear();
-                    self.warning(
-                        "Окно уже закрыто. Обновляем список…",
-                        "Window closed. Refreshing the list…",
-                    );
                     self.redraw();
                     self.start_scan();
                     return;
                 }
-                self.reset_install();
             }
         }
         self.close_popup();
@@ -1876,10 +2148,12 @@ impl App {
             {
                 self.damage_control(c)
             }
+            if self.keyboard {
+                self.keyboard = false;
+                self.foot();
+            }
             self.hover_to(hover);
             self.schedule_tip(hover);
-            self.keyboard = false;
-            self.clear_notice();
             if !self.motion.enabled
                 && let Some(c) = hover
             {
@@ -1954,10 +2228,6 @@ impl App {
                     }
                 }
                 self.repaint_menu(old);
-            } else if p.list == List::Processes && p.refresh().has(x, y) {
-                if !p.loading {
-                    self.start_scan()
-                }
             } else if p.bound && p.footer().has(x, y) {
                 self.unpin()
             } else if p.limit() > 0 && p.track().has(x, y) {
@@ -1994,7 +2264,8 @@ impl App {
             self.down = None;
             return;
         }
-        if double && matches!(at, Some(Remove(_) | Subtract)) {
+        if double && matches!(at, Some(Remove(_))) {
+            self.down = None;
             return;
         }
 
@@ -2006,10 +2277,6 @@ impl App {
         }
         self.focus = c;
         self.down = c;
-        if self.motion.hint.is_some() {
-            self.motion.clear_hint();
-            self.foot();
-        }
         if let Some(c) = c {
             self.transition(Part::Press(c), true, 50);
             self.damage_control(c);
@@ -2054,7 +2321,7 @@ impl App {
         if let Some(p) = self.popup.as_mut()
             && p.list != List::Manage
         {
-            p.scroll_to((p.top as i32 - n).clamp(0, p.limit() as i32) as usize);
+            p.wheel(n);
             let r = p.box_;
             self.repaint_menu(r)
         } else if self.popup.is_none()
@@ -2152,8 +2419,8 @@ impl App {
                 }
                 VK_UP => p.step(-1),
                 VK_DOWN => p.step(1),
-                VK_PRIOR => p.step(-(p.rows.len().max(1) as i32)),
-                VK_NEXT => p.step(p.rows.len().max(1) as i32),
+                VK_PRIOR => p.step(-p.page()),
+                VK_NEXT => p.step(p.page()),
                 VK_HOME | VK_END if p.focus == FocusPart::Results => {
                     p.step(if key == VK_HOME { -1000 } else { 1000 })
                 }
@@ -2285,10 +2552,12 @@ impl App {
                         if !self.commit_interval() {
                             return;
                         }
+                        let simulation = self.cfg.active().low_load();
                         let r = &mut self.cfg.edit().rows[i];
-                        let old = r.ms;
+                        let old = r.effective_ms(simulation);
                         let value = (old as i32 + if key == VK_UP { 1 } else { -1 })
-                            .clamp(1, MAX_MS as i32) as u32;
+                            .clamp(minimum_ms(simulation) as i32, MAX_MS as i32)
+                            as u32;
                         if old == value {
                             return;
                         }
@@ -2411,20 +2680,51 @@ impl App {
         from + (end - from) * hecloop::motion::ease(progress)
     }
     pub fn cancel_tip(&mut self) {
-        if let Some((area, _, started)) = self.tip.take() {
+        if self.tip.active() {
             unsafe {
                 KillTimer(self.h, 10);
             }
-            if started.is_some() {
-                self.damage(area)
+            if let Some((r, _)) = self.tip.shown() {
+                self.damage(*r);
             }
+            self.tip = Default::default();
         }
     }
     fn schedule_tip(&mut self, hover: Option<Control>) {
-        self.cancel_tip();
-        let Some(c) = hover else { return };
+        let target = hover.and_then(|c| self.header_tip(c));
+        let now = std::time::Instant::now();
+        let old = self.tip.shown().map(|v| v.0);
+        let update = self.tip.target(target, now, self.motion.enabled);
+        if update.repaint {
+            self.damage_header_tip(old);
+        }
+        if update.reschedule {
+            self.arm_header_tip(now);
+        }
+    }
+    fn damage_header_tip(&self, old: Option<Rect>) {
+        // Invalidate both anchors before Windows paints the new snapshot.
+        let new = self.tip.shown().map(|v| v.0);
+        if let Some(r) = old.filter(|r| Some(*r) != new) {
+            self.damage(r);
+        }
+        if let Some(r) = new {
+            self.damage(r);
+        }
+    }
+    fn arm_header_tip(&mut self, now: std::time::Instant) {
+        unsafe {
+            KillTimer(self.h, 10);
+            if let Some(ms) = self.tip.delay(now)
+                && SetTimer(self.h, 10, ms, None) == 0
+            {
+                self.cancel_tip();
+            }
+        }
+    }
+    fn header_tip(&self, c: Control) -> Option<(Rect, &'static str)> {
         if self.down.is_some() || self.tray.open() || !self.available(c) {
-            return;
+            return None;
         }
         let label = match c {
             Profile => self.l("Выбрать профиль", "Select profile"),
@@ -2437,7 +2737,7 @@ impl App {
             Maximize if unsafe { IsZoomed(self.h) } != 0 => self.l("Восстановить", "Restore"),
             Maximize => self.l("Развернуть", "Maximize"),
             Close => self.l("Закрыть", "Close"),
-            _ => return,
+            _ => return None,
         };
         let r = self.layout.at(c);
         let width = self
@@ -2465,16 +2765,14 @@ impl App {
                     area.y = r.y - area.h - 8
                 }
                 if area.y < units(mi.rcWork.top - origin.y) || area.y < 0 {
-                    return;
+                    return None;
                 }
             }
             if low > high {
-                return;
+                return None;
             }
             area.x = area.x.clamp(low, high);
-            if SetTimer(self.h, 10, 300, None) != 0 {
-                self.tip = Some((area, label, None))
-            }
+            Some((area, label))
         }
     }
     pub fn tick_header(&mut self, id: usize) {
@@ -2490,20 +2788,13 @@ impl App {
                 self.damage_control(Lang(false));
                 self.damage_control(Lang(true));
                 self.tray.repaint_language();
-            } else if let Some((r, _, start)) = &mut self.tip {
-                if start.is_none() {
-                    KillTimer(self.h, id);
-                    *start = Some(std::time::Instant::now());
-                    if !animations() || SetTimer(self.h, id, 15, None) == 0 {
-                        *start =
-                            Some(std::time::Instant::now() - std::time::Duration::from_millis(150));
-                    }
+            } else if self.tip.active() {
+                let now = std::time::Instant::now();
+                let old = self.tip.shown().map(|v| v.0);
+                if self.tip.tick(now, self.motion.enabled) {
+                    self.damage_header_tip(old);
                 }
-                if start.is_some_and(|t| t.elapsed().as_millis() >= 125) {
-                    KillTimer(self.h, id);
-                }
-                let area = *r;
-                self.damage(area)
+                self.arm_header_tip(now);
             }
         }
     }
@@ -2646,4 +2937,43 @@ fn picker_filters_both_languages_and_preserves_persistent_ids() {
         menu.rebuild();
         assert_eq!(current(&menu), (list == List::Hotkeys).then_some(68));
     }
+}
+
+#[derive(Default)]
+pub struct StartupPage {
+    pending: bool,
+    last: Option<std::time::Instant>,
+}
+impl StartupPage {
+    fn request(&mut self, now: std::time::Instant) -> bool {
+        if self.pending
+            || self.last.is_some_and(|t| {
+                now.saturating_duration_since(t) < std::time::Duration::from_secs(2)
+            })
+        {
+            return false;
+        }
+        self.last = Some(now);
+        self.pending = true;
+        true
+    }
+    pub fn take(&mut self) -> bool {
+        std::mem::take(&mut self.pending)
+    }
+}
+
+#[test]
+fn startup_page_coalesces_clicks_and_consumes_each_request_once() {
+    use std::time::{Duration, Instant};
+    let mut page = StartupPage::default();
+    let now = Instant::now();
+    assert!(!page.take());
+    assert!(page.request(now));
+    assert!(!page.request(now + Duration::from_secs(3)));
+    assert!(page.take());
+    assert!(!page.take());
+    for ms in [10, 300, 1999] {
+        assert!(!page.request(now + Duration::from_millis(ms)))
+    }
+    assert!(page.request(now + Duration::from_secs(2)));
 }

@@ -9,7 +9,7 @@ use std::{
     thread::{self, JoinHandle},
 };
 use windows_sys::Win32::UI::Accessibility::*;
-thread_local! {static NOTIFY:Cell<HANDLE>=const{Cell::new(null_mut())};}
+thread_local! {static NOTIFY:Cell<[HANDLE;2]>=const{Cell::new([null_mut();2])};}
 unsafe extern "system" fn foreground(
     _: HWINEVENTHOOK,
     _: u32,
@@ -20,11 +20,7 @@ unsafe extern "system" fn foreground(
     _: u32,
 ) {
     NOTIFY.with(|v| {
-        if !v.get().is_null() {
-            unsafe {
-                SetEvent(v.get());
-            }
-        }
+        Wake::notify(v.get());
     });
 }
 pub enum Command {
@@ -60,7 +56,7 @@ fn drain(engine: &mut Engine, sink: &mut impl Sink, mut pause: impl FnMut() -> b
 }
 pub struct Worker {
     reply: Arc<AtomicU64>,
-    wake: Arc<Signal>,
+    wake: Arc<Wake>,
     tx: Sender<(u64, Command)>,
     generation: Arc<AtomicU64>,
     join: Option<JoinHandle<()>>,
@@ -89,8 +85,22 @@ impl Worker {
                 .fetch_add(1, Ordering::AcqRel)
                 .wrapping_add(1)
         };
+        let stopping = matches!(c, Command::Stop);
         let sent = self.tx.send((generation, c)).is_ok();
-        self.wake.wake();
+        if !self.wake.wake() {
+            // The bounded wait still observes this Stop. Keep its generation
+            // and let the UI wait for the actual drain result, including failure.
+            if stopping && sent {
+                return true;
+            }
+            // Invalidate any queued Start even if the worker only wakes later.
+            let stop = self
+                .generation
+                .fetch_add(1, Ordering::AcqRel)
+                .wrapping_add(1);
+            let _ = self.tx.send((stop, Command::Stop));
+            return false;
+        }
         sent
     }
     pub fn new(hwnd: HWND) -> Option<Self> {
@@ -103,7 +113,7 @@ impl Worker {
             if !(1000..=100_000_000_000).contains(&hz) {
                 return None;
             }
-            let wake = Arc::new(Signal::new()?);
+            let wake = Arc::new(Wake::new()?);
             let event = wake.clone();
             let (tx, rx) = channel();
             let generation = Arc::new(AtomicU64::new(0));
@@ -127,7 +137,7 @@ impl Worker {
                 )
             });
             let fallback = hooks[0].is_null();
-            NOTIFY.with(|v| v.set(wake.raw()));
+            NOTIFY.with(|v| v.set(wake.handles()));
             let spawned = thread::Builder::new()
                 .name("Click Engine".into())
                 .spawn(move || {
@@ -201,7 +211,7 @@ impl Worker {
                                 failed_release = true;
                                 publish(ack(applied, 5));
                                 if current.load(Ordering::Acquire) == applied
-                                    && wait(1, &event.raw(), INFINITE) == WAIT_FAILED
+                                    && wait(2, event.handles().as_ptr(), 100) == WAIT_FAILED
                                 {
                                     break;
                                 }
@@ -266,8 +276,9 @@ impl Worker {
                         } else {
                             2
                         };
-                        let mut handles = [event.raw(), null_mut(), null_mut()];
-                        let mut count = 1;
+                        let [primary, backup] = event.handles();
+                        let mut handles = [primary, backup, null_mut(), null_mut()];
+                        let mut count = 2;
                         if engine.enabled {
                             if let Some(h) = sink.process() {
                                 handles[count] = h;
@@ -301,8 +312,23 @@ impl Worker {
                         } else if let Some(t) = &timer {
                             CancelWaitableTimer(t.0);
                         }
+                        if current.load(Ordering::Acquire) != applied {
+                            continue;
+                        }
                         publish(ack(applied, status));
-                        let r = wait(count as u32, handles.as_ptr(), timeout);
+                        // A queued command must survive the loss of both events.
+                        // Keep the original armed timer and avoid refreshing the
+                        // target on watchdog ticks. Never infer an ACK from time.
+                        let limit = if engine.enabled { 100 } else { 1000 };
+                        let r = loop {
+                            let result = wait(count as u32, handles.as_ptr(), timeout.min(limit));
+                            if result != WAIT_TIMEOUT
+                                || timeout != INFINITE
+                                || current.load(Ordering::Acquire) != applied
+                            {
+                                break result;
+                            }
+                        };
                         if r == WAIT_FAILED {
                             break;
                         }
@@ -319,7 +345,7 @@ impl Worker {
                     }
                 });
             let Ok(join) = spawned else {
-                NOTIFY.with(|v| v.set(null_mut()));
+                NOTIFY.with(|v| v.set([null_mut(); 2]));
                 for hook in hooks {
                     if !hook.is_null() {
                         UnhookWinEvent(hook);
@@ -338,13 +364,13 @@ impl Worker {
         }
     }
     pub fn changed(&self) {
-        self.wake.wake()
+        self.wake.wake();
     }
 }
 impl Drop for Worker {
     fn drop(&mut self) {
         self.try_send(Command::Quit);
-        NOTIFY.with(|v| v.set(null_mut()));
+        NOTIFY.with(|v| v.set([null_mut(); 2]));
         unsafe {
             for hook in self.hooks {
                 if !hook.is_null() {
@@ -378,7 +404,7 @@ fn broken_worker_rejects_start_and_stop() {
     drop(rx);
     let mut w = Worker {
         tx,
-        wake: Arc::new(Signal::new().unwrap()),
+        wake: Arc::new(Wake::new().unwrap()),
         generation: Arc::new(AtomicU64::new(0)),
         reply: Arc::new(AtomicU64::new(0)),
         join: None,
@@ -558,6 +584,44 @@ mod release_tests {
         assert_eq!(s.log.last(), Some(&(10, Kind::Up, 1)));
     }
     #[test]
+    fn fifteen_rows_release_q_and_mouse_only_once_before_idle() {
+        let mut e = Engine::default();
+        let mut sink = Controlled::default();
+        let keys = [1, 2, 3, 4, 5, 26, 59, 10, 11, 12, 13, 14, 15, 111, 112];
+        let rows = keys.map(|key| Row {
+            key,
+            ms: 1000,
+            on: true,
+            hold: matches!(key, 26 | 111 | 112),
+        });
+        e.start(rows, 1000, 0);
+        e.tick(&mut sink, 1000);
+        sink.failures = 1;
+        assert!(!drain(&mut e, &mut sink, || false));
+        assert!(!e.clean());
+        assert!(drain(&mut e, &mut sink, || true));
+        assert!(e.clean() && !e.enabled);
+        for key in [26, 111, 112] {
+            for event in [Kind::Down, Kind::Up] {
+                assert_eq!(
+                    sink.log.iter().filter(|&&a| a == (key, event, 1)).count(),
+                    1
+                );
+            }
+        }
+        assert!(
+            sink.log
+                .iter()
+                .filter(|e| e.1 == Kind::Up)
+                .all(|e| matches!(e.0, 26 | 111 | 112))
+        );
+        let size = sink.log.len();
+        for _ in 0..100 {
+            e.tick(&mut sink, 1000);
+        }
+        assert_eq!(size, sink.log.len());
+    }
+    #[test]
     fn interrupted_drain_keeps_ownership_and_has_a_deadline() {
         let (mut e, mut s) = held(&[26, 112]);
         s.failures = 100;
@@ -587,4 +651,33 @@ fn stop_survives_an_undeliverable_state_message() {
             thread::yield_now();
         }
     }
+}
+
+#[test]
+fn lost_wake_cannot_strand_a_stop() {
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+    static WAITING: AtomicBool = AtomicBool::new(false);
+    let w = Worker::with_wait(INVALID_HANDLE_VALUE, frequency(), |count, handles, ms| {
+        WAITING.store(true, Ordering::Release);
+        unsafe { WaitForMultipleObjects(count, handles, 0, ms) }
+    })
+    .unwrap();
+    let t = Instant::now();
+    while !WAITING.load(Ordering::Acquire) {
+        assert!(t.elapsed() < Duration::from_secs(3));
+        thread::sleep(Duration::from_millis(1));
+    }
+    // Enqueue normally, but deliberately deliver neither notification.
+    let generation = w.generation.fetch_add(1, Ordering::AcqRel) + 1;
+    w.tx.send((generation, Command::Stop)).unwrap();
+    let t = Instant::now();
+    while w.status() != Some(0) {
+        assert!(
+            t.elapsed() < Duration::from_millis(1800),
+            "lost both wake signals"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(w.reply.load(Ordering::Acquire), ack(generation, 0));
 }

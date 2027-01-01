@@ -18,11 +18,14 @@ impl Clock {
         if self.due > now {
             return;
         }
-        let elapsed = (now - self.start) as i128 * 1000;
+        let elapsed = (i128::from(now) - i128::from(self.start)) * 1000;
         let left = self.period as i128 - elapsed % self.period as i128;
         // Keep the phase under ordinary jitter. A late wake just before the
         // next boundary must not produce an accelerated catch-up pair.
-        if left * 2 < self.period as i128 {
+        // After a missed period the old phase is no longer a useful
+        // baseline. Count the next full interval from the accepted send.
+        let late = (i128::from(now) - i128::from(self.due)) * 1000;
+        if late >= self.period as i128 || left * 2 < self.period as i128 {
             self.start = now;
             self.due = now.saturating_add((self.period + 999) / 1000);
         } else {
@@ -35,7 +38,7 @@ pub fn relative(ticks: i64, hz: i64) -> i64 {
 }
 
 use crate::profiles::MIN_KEY_INTERVAL_MS;
-pub const RANDOMIZATION_PERCENT: u32 = 15;
+pub const RANDOMIZATION_PERCENT: u32 = 20;
 pub const GLOBAL_MIN_GAP_MS: u32 = 30;
 
 pub fn interval_bounds(configured: u32) -> (u32, u32) {

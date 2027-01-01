@@ -147,7 +147,7 @@ pub fn permission(
     running: bool,
     suspended: bool,
     manual: bool,
-    startup: bool,
+    _startup: bool,
 ) -> Permission {
     if suspended {
         return Permission::Wait;
@@ -159,10 +159,10 @@ pub fn permission(
             Permission::Wait
         };
     }
-    match target {
-        Binding::Diablo | Binding::Poe | Binding::Manual(_) => Permission::Watch,
-        Binding::Everywhere | Binding::Unselected if manual || startup => Permission::Direct,
-        _ => Permission::Wait,
+    if manual || matches!(target, Binding::Unselected) {
+        Permission::Direct
+    } else {
+        Permission::Watch
     }
 }
 
@@ -284,11 +284,11 @@ mod tests {
         }
         assert_eq!(
             permission(&Binding::Everywhere, false, false, false, false),
-            Permission::Wait
+            Permission::Watch
         );
         assert_eq!(
             permission(&Binding::Everywhere, false, false, false, true),
-            Permission::Direct
+            Permission::Watch
         );
         assert_eq!(
             permission(&Binding::Everywhere, false, false, true, false),
@@ -327,7 +327,7 @@ mod tests {
             );
             assert_eq!(
                 permission(&mode, false, false, true, false),
-                Permission::Watch
+                Permission::Direct
             );
         }
         let mut g = Grace::default();
@@ -340,5 +340,50 @@ mod tests {
         assert_eq!(g.observe(90100, true), Some(30000));
         assert_eq!(g.observe(120100, true), Some(0));
         assert_eq!(g.observe(120101, false), None);
+    }
+}
+
+#[test]
+fn grace_checks_reappearance_before_during_and_after_expiry() {
+    for returned in [29_000, 30_000, 31_000] {
+        let mut grace = Grace::default();
+        assert_eq!(grace.observe(0, true), Some(GRACE_MS));
+        assert_eq!(grace.observe(returned, false), None);
+        let closed = returned + 1;
+        assert_eq!(grace.observe(closed, true), Some(GRACE_MS));
+        assert_eq!(grace.observe(closed + GRACE_MS - 1, true), Some(1));
+        assert_eq!(grace.observe(closed + GRACE_MS, true), Some(0));
+    }
+}
+
+#[test]
+fn confirmed_clear_interval_is_invalidated_by_any_returning_client() {
+    for mode in [Binding::Everywhere, Binding::Poe, Binding::Diablo] {
+        assert_eq!(
+            permission(&mode, false, false, false, false),
+            Permission::Watch
+        );
+        assert_eq!(
+            permission(&mode, true, false, false, false),
+            Permission::Wait
+        );
+        assert_eq!(
+            permission(&mode, false, true, true, false),
+            Permission::Wait
+        );
+        for delta in [1000, 10000, 20000, 29000, 29900, 29999, 30000, 30001, 31000] {
+            let mut g = Grace::default();
+            assert_eq!(g.observe(0, false), None);
+            assert_eq!(g.observe(1, false), None);
+            assert_eq!(g.observe(2, true), Some(GRACE_MS));
+            assert_eq!(
+                g.observe(2 + delta, true),
+                Some(GRACE_MS.saturating_sub(delta))
+            );
+            assert_eq!(g.observe(2 + delta, false), None);
+            assert_eq!(g.observe(3 + delta, true), Some(GRACE_MS));
+            assert_eq!(g.observe(3 + delta + GRACE_MS - 1, true), Some(1));
+            assert_eq!(g.observe(3 + delta + GRACE_MS, true), Some(0));
+        }
     }
 }

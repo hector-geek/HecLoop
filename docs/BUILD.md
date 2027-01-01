@@ -23,7 +23,7 @@ cargo fetch --locked --target x86_64-pc-windows-msvc
 python3 tools/cross_build.py /usr/x86_64-w64-mingw32/lib --runner /usr/lib/wine/wine64
 ```
 
-Use an isolated graphical Wine prefix. Without `--runner` the script only builds and packages. Native and cross-build toolchains can produce different bytes. Test each new SHA-256 separately. See [release verification](RELEASES.md).
+Use an isolated graphical Wine prefix. Without `--runner` the script only builds and packages. The cross-build includes the Zig and MinGW license notices in the executable. The native Windows build omits those two notices, so its bytes differ. Test each new SHA-256 separately. See [release verification](RELEASES.md).
 
 The screenshots in the [README](../README.md) were captured under Wine using the same sample profile. Rendering may differ slightly on Windows.
 

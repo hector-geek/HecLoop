@@ -61,17 +61,17 @@ fn step(e: &mut Engine, s: &mut Receiver, t: i64) -> i64 {
 #[test]
 fn repeated_assignments_share_capacity_without_starvation() {
     for n in 2..=MAX_ACTION_ROWS {
-        let (mut e, mut s) = setup(n, 500);
+        let (mut e, mut s) = setup(n, 400);
         for r in &mut e.rows {
             r.key = 1;
         }
         let mut hits = [0; MAX_ACTION_ROWS];
         let mut t = 0;
-        let mut last = -500;
+        let mut last = -400;
         for _ in 0..10000 {
             let next = step(&mut e, &mut s, t);
             if !s.events.is_empty() {
-                assert!(t - last >= 500);
+                assert!(t - last >= 400);
                 last = t;
                 hits[(e.cursor + MAX_ACTION_ROWS - 1) % MAX_ACTION_ROWS] += 1;
             }
@@ -85,33 +85,34 @@ fn repeated_assignments_share_capacity_without_starvation() {
 #[test]
 fn exact_bounds_for_all_intervals_and_frequency_rounding() {
     for (ms, lo, hi) in [
-        (1, 500, 575),
-        (10, 500, 575),
-        (100, 500, 575),
-        (250, 500, 575),
-        (499, 500, 575),
-        (500, 500, 575),
-        (501, 500, 576),
-        (550, 500, 632),
-        (588, 500, 676),
-        (589, 501, 677),
-        (600, 510, 690),
-        (750, 638, 862),
-        (1000, 850, 1150),
-        (2000, 1700, 2300),
-        (5000, 4250, 5750),
-        (10000, 8500, 11500),
-        (599999, 510000, 689998),
-        (600000, 510000, 690000),
+        (1, 400, 480),
+        (10, 400, 480),
+        (100, 400, 480),
+        (250, 400, 480),
+        (399, 400, 480),
+        (400, 400, 480),
+        (401, 400, 481),
+        (450, 400, 540),
+        (499, 400, 598),
+        (500, 400, 600),
+        (501, 401, 601),
+        (600, 480, 720),
+        (750, 600, 900),
+        (1000, 800, 1200),
+        (2000, 1600, 2400),
+        (5000, 4000, 6000),
+        (10000, 8000, 12000),
+        (599999, 480000, 719998),
+        (600000, 480000, 720000),
     ] {
         assert_eq!(interval_bounds(ms), (lo, hi));
     }
-    // Independently derive the symmetric integer radius from the fraction 3/20.
+    // Independently derive the symmetric integer radius from the fraction 1/5.
     for ms in 1..=600_000 {
-        let base = ms.max(500);
-        let radius = base * 3 / 20;
+        let base = ms.max(400);
+        let radius = base / 5;
         let (lo, hi) = interval_bounds(ms);
-        assert_eq!((lo, hi), ((base - radius).max(500), base + radius));
+        assert_eq!((lo, hi), ((base - radius).max(400), base + radius));
         assert!(lo <= hi);
         for hz in [1000, 1001, 3_579_545, 100_000_000_000] {
             let t = ticks(hz, hi);
@@ -120,14 +121,14 @@ fn exact_bounds_for_all_intervals_and_frequency_rounding() {
         }
     }
     assert_eq!(
-        Clock::new(i64::MAX - 100, 100_000_000_000, 690_000).due,
+        Clock::new(i64::MAX - 100, 100_000_000_000, 720_000).due,
         i64::MAX
     );
 }
 
 #[test]
 fn inclusive_draws_are_uniform_without_a_spike_at_the_floor() {
-    for ms in [100, 500, 550, 589, 1000, 600000] {
+    for ms in [100, 400, 450, 500, 501, 1000, 600000] {
         let mut rng = TimingRng(71);
         let (lo, hi) = interval_bounds(ms);
         let width = (hi - lo + 1) as usize;
@@ -147,7 +148,7 @@ fn inclusive_draws_are_uniform_without_a_spike_at_the_floor() {
             .sum::<f64>();
         println!(
             "base={} n={n} range={lo}..{hi} endpoints={}/{} mean={:.4} chi2={chi2:.3} df={}",
-            ms.max(500),
+            ms.max(400),
             hist[0],
             hist[width - 1],
             sum as f64 / n as f64,
@@ -160,10 +161,30 @@ fn inclusive_draws_are_uniform_without_a_spike_at_the_floor() {
 }
 
 #[test]
+fn low_load_uses_the_saved_interval_above_the_floor() {
+    for (ms, upper) in [(100, 480), (400, 480), (500, 600)] {
+        let (mut e, mut s) = setup(1, ms);
+        let mut now = 0;
+        let mut shortest = i64::MAX;
+        let mut longest = 0;
+        for _ in 0..4096 {
+            let next = step(&mut e, &mut s, now);
+            assert_eq!(s.events, [(0, Kind::Pair)]);
+            shortest = shortest.min(next - now);
+            longest = longest.max(next - now);
+            now = next;
+        }
+        assert_eq!((shortest, longest), (400, upper));
+        assert_eq!(e.rows[0].ms, ms);
+    }
+}
+
+#[test]
 fn initial_phases_and_round_robin_on_ties() {
     let (mut e, mut s) = setup(5, 100);
     for i in 0..5 {
-        step(&mut e, &mut s, i * 100);
+        assert_eq!(e.clocks[i as usize].due, i * 80);
+        step(&mut e, &mut s, i * 80);
         assert_eq!(s.events, [(i as usize, Kind::Pair)]);
     }
     for count in [2, 3, 10] {
@@ -220,12 +241,12 @@ fn conflict_keeps_original_age_draw_and_uses_the_accepted_send() {
 
 #[test]
 fn expiry_is_measured_from_original_not_deferred_deadline() {
-    for age in [499, 500, 501, 1_000_000] {
-        let (mut e, mut s) = setup(1, 500);
+    for age in [399, 400, 401, 1_000_000] {
+        let (mut e, mut s) = setup(1, 400);
         e.clocks[0].due = 1000;
-        e.retry_at[0] = 1400;
+        e.retry_at[0] = 1300;
         let next = step(&mut e, &mut s, 1000 + age);
-        assert_eq!(s.events.len(), usize::from(age < 500));
+        assert_eq!(s.events.len(), usize::from(age < 400));
         assert!(next > 1000 + age);
         step(&mut e, &mut s, next);
         assert_eq!(s.events.len(), 1);
@@ -238,7 +259,7 @@ fn history_survives_changes_but_standard_has_no_floor() {
     step(&mut e, &mut s, 0);
     let rows = e.rows;
     e.start_mode(rows, 1000, 1, true);
-    assert_eq!(step(&mut e, &mut s, 2), 500);
+    assert_eq!(step(&mut e, &mut s, 2), 400);
     assert!(s.events.is_empty());
     let mut other = rows;
     other[0].key = 111;
@@ -254,8 +275,8 @@ fn history_survives_changes_but_standard_has_no_floor() {
     }
     assert_eq!(e.rng.0, state);
     e.start_mode(other, 1000, 44, true);
-    assert_eq!(step(&mut e, &mut s, 50), 543);
-    step(&mut e, &mut s, 543);
+    assert_eq!(step(&mut e, &mut s, 50), 443);
+    step(&mut e, &mut s, 443);
     assert_eq!(s.events.len(), 1);
 }
 
@@ -284,14 +305,14 @@ fn failure_partial_pair_hold_and_stop_during_long_wait() {
         e.rows[1].key = key;
         step(&mut e, &mut s, 0);
         assert_eq!(s.events, [(key, Kind::Down), (0, Kind::Pair)]);
-        e.clocks[0].due = 690000;
+        e.clocks[0].due = 720000;
         step(&mut e, &mut s, 1);
         assert!(s.events.is_empty());
         e.enabled = false;
         e.tick(&mut s, 1000);
         assert_eq!(s.events, [(key, Kind::Up)]);
         s.events.clear();
-        s.t = 690001;
+        s.t = 720001;
         assert_eq!(e.tick(&mut s, 1000), (false, None));
         assert!(s.events.is_empty() && e.clean());
     }
@@ -299,7 +320,7 @@ fn failure_partial_pair_hold_and_stop_during_long_wait() {
 
 #[test]
 fn standard_intervals_and_ten_synchronous_rows_never_draw() {
-    for ms in [1, 5, 9, 10, 16, 33, 100, 234, 500, 1000, 600000] {
+    for ms in [1, 5, 9, 10, 16, 33, 100, 234, 400, 500, 1000, 600000] {
         let (mut e, mut s) = setup(10, ms);
         let seed = e.rng.0;
         e.start(e.rows, 1000, 0);
@@ -345,7 +366,7 @@ fn million_accepted_low_load_repeats() {
             on: i < n,
             key: [1, 111, 2, 3, 4, 5, 116, 7, 8, 1, 9, 10, 11, 12, 13][i],
             ms: [
-                100, 500, 501, 550, 589, 750, 1000, 2000, 5000, 500, 505, 600, 777, 1000, 3000,
+                100, 400, 401, 450, 499, 750, 1000, 2000, 5000, 500, 501, 600, 777, 1000, 3000,
             ][i],
             hold: false,
         });
@@ -472,7 +493,7 @@ fn million_accepted_low_load_repeats() {
                 if let Some(prev) = last_actual[key].replace(t) {
                     let gap = t - prev;
                     min_same = min_same.min(gap);
-                    assert!(gap >= 500);
+                    assert!(gap >= 400);
                 }
                 if let Some((pk, prev)) = last_any.replace((key, t))
                     && pk != key
@@ -566,5 +587,151 @@ fn reconnect_reestablishes_owned_holds_once_without_catch_up() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn split_pair_release_must_not_replay_the_same_tick() {
+    let (mut e, mut s) = setup(1, 1_000);
+    e.start([e.rows[0]], 1000, 0);
+    s.reject_up = true;
+    s.result = Some(1);
+    let retry = step(&mut e, &mut s, 1000);
+    assert!(!e.clean());
+    assert_eq!(s.events, [(0, Kind::Pair)]);
+    s.reject_up = false;
+    assert_eq!(step(&mut e, &mut s, retry), 2000);
+    assert_eq!(s.events, [(0, Kind::Up)]);
+    assert!(e.clean());
+}
+
+#[test]
+fn stall_matrix_drops_backlogs_without_releasing_owned_holds() {
+    for n in [1, 5, 10, 15] {
+        for ms in [
+            50, 100, 250, 399, 400, 401, 499, 500, 501, 750, 999, 1000, 1001, 1500, 2000, 5000,
+            10000, 30000, 60000,
+        ] {
+            for low in [false, true] {
+                for shape in 0..4 {
+                    let (mut e, mut s) = setup(n, 1000);
+                    let mut rows = e.rows;
+                    for (i, r) in rows.iter_mut().take(n).enumerate() {
+                        match shape {
+                            1 => r.ms = 400 + i as u32 * 125,
+                            2 => r.key = i % 2,
+                            3 => r.hold = i == 0,
+                            _ => {}
+                        }
+                    }
+                    let active = &rows[..n];
+                    e.start_mode(active, 1000, 0, low);
+                    let mut due = step(&mut e, &mut s, 0);
+                    let mut prev = [None; KEYS.len()];
+                    let mut last = None;
+                    let mut pause = false;
+                    for _ in 0..100 {
+                        let mut at = due;
+                        if !pause && at >= 4000 {
+                            at += ms;
+                            pause = true;
+                        }
+                        due = step(&mut e, &mut s, at);
+                        assert!(due > at);
+                        let mut seen = 0u128;
+                        for &(k, kind) in &s.events {
+                            if kind == Kind::Down {
+                                assert!(at == 0);
+                                continue;
+                            }
+                            assert_eq!(kind, Kind::Pair);
+                            assert_eq!(seen & (1 << k), 0);
+                            seen |= 1 << k;
+                            if let Some(p) = prev[k] {
+                                let floor = if low { 400 } else { i64::from(rows[k].ms) / 2 };
+                                assert!(at - p >= floor, "{at} {p} {n} {ms} {low} {shape}");
+                            }
+                            if low && let Some(p) = last {
+                                assert!(at - p >= 30)
+                            }
+                            prev[k] = Some(at);
+                            last = Some(at);
+                        }
+                    }
+                    assert!(pause);
+                    assert_eq!(e.held[0], shape == 3);
+                    e.enabled = false;
+                    assert!(e.release(&mut s) && e.clean());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_missed_cycle_starts_a_fresh_period() {
+    for ms in [1000, 1450, 30000, 60400] {
+        let mut c = Clock::new(0, 1000, 1000);
+        c.advance(1000 + ms);
+        assert_eq!(c.due, 2000 + ms);
+    }
+    let mut c = Clock::new(-1000, 1000, 1000);
+    c.advance(i64::MAX);
+    assert_eq!(c.due, i64::MAX);
+}
+
+#[test]
+fn delayed_send_completion_consumes_only_one_slot() {
+    // Pause the sink inside the system call. Completion is later than the
+    // scheduling decision, even when there was no lateness at dispatch.
+    struct Slow(i64, i64);
+    impl Sink for Slow {
+        fn eligible(&mut self, _: bool) -> bool {
+            true
+        }
+        fn now(&self) -> i64 {
+            self.0
+        }
+        fn send(&mut self, _: usize, kind: Kind) -> u32 {
+            assert_eq!(kind, Kind::Pair);
+            self.0 += self.1;
+            2
+        }
+    }
+    for delay in [0, 499, 500, 501, 999, 1000, 1001, 5119, 60000] {
+        let (mut engine, _) = setup(1, 1000);
+        let rows = engine.rows;
+        engine.start(&rows[..1], 1000, 0);
+        let mut sink = Slow(1000, delay);
+        let next = engine.tick(&mut sink, 1000).1.unwrap();
+        assert_eq!(
+            next - sink.now(),
+            if delay > 500 { 1000 } else { 1000 - delay }
+        );
+    }
+}
+
+#[test]
+fn failed_hold_releases_do_not_transfer_to_a_new_session() {
+    for key in [1, 26, 111, 112, 113] {
+        let (mut e, mut s) = setup(1, 1000);
+        let mut row = e.rows[0];
+        row.key = key;
+        row.hold = true;
+        e.start([row], 1000, 0);
+        step(&mut e, &mut s, 0);
+        assert_eq!(s.events, [(key, Kind::Down)]);
+        e.enabled = false;
+        s.reject_up = true;
+        for attempt in 1..=15 {
+            step(&mut e, &mut s, attempt * 200);
+            assert!(!e.clean() && s.events.is_empty());
+            e.start([Row { key: 9, ..row }], 1000, attempt * 200);
+            assert!(!e.enabled);
+        }
+        s.reject_up = false;
+        assert!(e.release(&mut s));
+        assert!(e.release(&mut s));
+        assert_eq!(s.events, [(key, Kind::Up)]);
     }
 }

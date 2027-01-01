@@ -143,7 +143,7 @@ def check_readme(readme):
         if f"]({link})" not in intro:
             fail("missing README download, releases or documentation link")
     for block, names in ((intro, ("main-dark", "main-light")),
-                         (sections["Screenshots"], ("help-dark", "help-light", "action-dark", "activation-light"))):
+                         (sections["Screenshots"], ("tray-dark", "tray-light", "help-dark", "help-light", "application-dark", "action-dark"))):
         gallery = Gallery()
         gallery.feed(block)
         gallery.close()

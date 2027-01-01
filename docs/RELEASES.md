@@ -45,7 +45,7 @@ Write the title and body in US English in `docs/releases/X.Y.Z.md`. Use a short 
 
 The workflow removes the leading `# `, skips one blank line, and publishes the remaining Markdown verbatim. Start with the first relevant category. Use the headings, emoji, and order in [CATEGORIES](../tools/release_preflight.py). Omit empty sections, language headings, flags, dividers, and repeated titles. Describe one change per bullet. Keep emoji in headings. Write measurements as 1,000 ms, 0.5 s, 850–1,150 ms, and ±15%.
 
-Compare the [notes](releases/3.5.0.md) with the changelog and the changes since the previous stable tag, including intermediate builds. Run `python tools/test_release.py` and `python tools/release_preflight.py`. For corrections to published notes, update only the title and body on GitHub and keep the Markdown in sync.
+Compare the [notes](releases/3.6.0.md) with the changelog and the changes since the previous stable tag, including intermediate builds. Run `python tools/test_release.py` and `python tools/release_preflight.py`. For corrections to published notes, update only the title and body on GitHub and keep the Markdown in sync.
 
 ## Draft and immutable release checks
 

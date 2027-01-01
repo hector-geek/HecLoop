@@ -4,7 +4,7 @@ pub fn setting(i: usize, en: bool) -> &'static str {
         ["Работать везде", "Work everywhere"],
         ["Автоопределение Path of Exile", "Auto-detect Path of Exile"],
         ["Автоопределение Diablo", "Auto-detect Diablo"],
-        ["Режим низкой нагрузки", "Low load mode"],
+        ["Имитация человека", "Human simulation"],
         ["Поверх всех окон", "Always on top"],
         ["Запуск сразу в трей", "Start in tray"],
         ["Автозапуск с Windows", "Start with Windows"],
@@ -14,8 +14,8 @@ pub fn setting(i: usize, en: bool) -> &'static str {
 pub fn issue(i: Issue, en: bool) -> &'static str {
     let pair = match i {
         Issue::NoTarget => [
-            "Выберите окно или режим работы перед запуском.",
-            "Select a window or target mode before starting.",
+            "Выберите приложение или режим работы перед запуском.",
+            "Select an application or work mode before starting.",
         ],
         Issue::Empty => [
             "Включите хотя бы одно действие",
@@ -59,22 +59,32 @@ pub fn issue(i: Issue, en: bool) -> &'static str {
 }
 pub fn forced(en: bool) -> &'static str {
     [
-        "Для выбранного режима Path of Exile режим низкой нагрузки включён автоматически. Чтобы отключить его, измените целевой режим или выбранный процесс.",
-        "Low load mode is automatically enabled for the selected Path of Exile target. Change the target mode or selected process to disable it.",
+        "Для Path of Exile режим обязателен. Интервалы между повторами меняются случайно. Минимум — 400 мс.",
+        "Required for Path of Exile. Randomizes the timing between repeats. Minimum interval: 400 ms.",
     ][en as usize]
 }
-pub fn category(i: usize, en: bool) -> &'static str {
+pub fn forced_tray(en: bool) -> &'static str {
     [
-        ["Режим работы", "Target mode"],
-        ["Производительность", "Performance"],
-        ["Приложение", "Application"],
-    ][i][en as usize]
+        "Обязательно для Path of Exile. Случайные интервалы между повторами от 400 мс.",
+        "Required for Path of Exile. Randomizes repeat intervals. Minimum: 400 ms.",
+    ][en as usize]
+}
+
+pub fn simulation_enabled(en: bool) -> &'static str {
+    [
+        "Включено. Вносит случайные изменения в интервалы между действиями. Минимальный интервал — 400 мс.",
+        "On. Randomizes the timing between actions. Minimum interval: 400 ms.",
+    ][en as usize]
+}
+
+pub fn category(i: usize, en: bool) -> &'static str {
+    [["Режим работы", "Work mode"], ["Настройки", "Settings"]][i][en as usize]
 }
 pub fn tip(c: Control, en: bool) -> &'static str {
     use Control::*;
     let pair = match c {
         Counter => [
-            "Количество включённых строк из общего количества.",
+            "Сколько строк включено из всех настроенных.",
             "Enabled rows out of the total number of rows.",
         ],
         Add => ["Добавить строку.", "Add a row."],
@@ -97,16 +107,16 @@ pub fn tip(c: Control, en: bool) -> &'static str {
             "Sets the delay between presses from 1 to 600,000 ms. Use ↑ and ↓ to adjust by 1 ms.",
         ],
         Profile => [
-            "Загружает действия, процесс и клавишу активации из выбранного профиля.",
-            "Loads actions, the target process and the activation key from a saved profile.",
+            "Загружает действия, приложение и клавишу активации из выбранного профиля.",
+            "Loads actions, the application and the activation key from a saved profile.",
         ],
         Manage => [
             "Создайте, измените, импортируйте или экспортируйте профиль.",
             "Create, edit, import or export a profile.",
         ],
         Process => [
-            "Выбор EXE выключает три режима. Нажатия получит только активное окно этого процесса.",
-            "Selecting an EXE turns off the three switches. Only a matching foreground window receives input.",
+            "При ручном выборе нажатия получает только активное окно выбранного приложения.",
+            "Manual selection sends input only to a matching foreground window.",
         ],
         Hot => [
             "Нажмите клавишу или прокрутите колесо вне HecLoop. Прокрутка также может передаваться активному окну.",
@@ -147,18 +157,18 @@ pub fn tip(c: Control, en: bool) -> &'static str {
             "Sends input to any foreground app. This choice is saved in this profile.",
         ],
         Setting(1) => [
-            "Ждёт активного окна Path of Exile или Path of Exile 2. Снимите флажок, чтобы отменить выбор.",
+            "Ждёт активного окна Path of Exile или Path of Exile 2. Выключите режим, чтобы снять выбор.",
             "Waits for Path of Exile or Path of Exile 2 to be in front. Turn off to clear the selection.",
         ],
         Setting(2) => [
-            "Нажатия получает только активная игра серии Diablo. Снимите флажок, чтобы отменить выбор.",
+            "Нажатия получает только активная игра серии Diablo. Выключите режим, чтобы снять выбор.",
             "Sends input only to a Diablo game in the foreground. Turn off to clear the selection.",
         ],
         Setting(LOW_LOAD_SETTING) => [
-            "Распределяет нажатия во времени и меняет интервалы до ±15%. Минимум на клавишу — 500 мс.",
-            "Spreads key presses over time and varies intervals by up to ±15%. Minimum per key — 500 ms.",
+            "Вносит случайные изменения в интервалы между действиями. Минимальный интервал — 400 мс.",
+            "Randomizes the timing between actions. Minimum interval: 400 ms.",
         ],
-        Setting(4) => [
+        Setting(ALWAYS_ON_TOP_SETTING) => [
             "Удерживает окно HecLoop поверх других приложений.",
             "Keeps the HecLoop window above other applications.",
         ],
@@ -176,4 +186,75 @@ pub fn tip(c: Control, en: bool) -> &'static str {
         ],
     };
     pair[en as usize]
+}
+
+pub fn interval(ms: u32, simulation: bool, forced: bool, en: bool) -> String {
+    if !simulation {
+        return if en {
+            format!("Repeat every {ms} ms. Use ↑ or ↓ to adjust by 1 ms.")
+        } else {
+            format!("Интервал между нажатиями — {ms} мс. Шаг стрелок ↑ и ↓ — 1 мс.")
+        };
+    }
+    let message = if forced {
+        [
+            "Случайные интервалы между повторами · Минимум 400 мс · Обязательно для Path of Exile",
+            "Randomized repeat intervals · Minimum 400 ms · Required for Path of Exile",
+        ]
+    } else if ms < MIN_KEY_INTERVAL_MS {
+        [
+            "Случайные интервалы между повторами · Минимум 400 мс · Исходная настройка сохранена",
+            "Randomized repeat intervals · Minimum 400 ms · Original setting preserved",
+        ]
+    } else {
+        [
+            "Случайные интервалы между повторами · Минимум 400 мс",
+            "Randomized repeat intervals · Minimum 400 ms",
+        ]
+    };
+    message[en as usize].to_owned()
+}
+
+#[test]
+fn interval_explains_temporary_minimum() {
+    for en in [true, false] {
+        let saved = if en {
+            "Original setting preserved"
+        } else {
+            "Исходная настройка сохранена"
+        };
+        let minimum = MIN_KEY_INTERVAL_MS.to_string();
+        assert!(simulation_enabled(en).contains(&minimum));
+        assert!(tip(Control::Setting(LOW_LOAD_SETTING), en).contains(&minimum));
+        for ms in [1, 10, 100, 399, 400, 401, 480, 500, 1000, 600000] {
+            let regular = interval(ms, false, false, en);
+            assert!(regular.contains(&ms.to_string()));
+            assert!(!regular.contains(" · "));
+            for forced in [false, true] {
+                let text = interval(ms, true, forced, en);
+                assert!(text.contains(&minimum));
+                assert_eq!(text.contains("Path of Exile"), forced);
+                assert_eq!(text.contains(saved), !forced && ms < MIN_KEY_INTERVAL_MS);
+                assert!(!text.contains(['%', '–']));
+            }
+        }
+        assert!(!interval(1, false, false, en).contains(&minimum));
+        assert_ne!(
+            simulation_enabled(en),
+            tip(Control::Setting(LOW_LOAD_SETTING), en)
+        );
+        for hint in [
+            forced(en),
+            forced_tray(en),
+            simulation_enabled(en),
+            tip(Control::Setting(LOW_LOAD_SETTING), en),
+        ] {
+            assert!(
+                hint.to_lowercase()
+                    .contains(if en { "random" } else { "случайн" })
+            );
+            assert!(hint.contains(&minimum) && !hint.contains('%'));
+        }
+        assert!(forced(en).contains("Path of Exile") && forced_tray(en).contains("Path of Exile"));
+    }
 }

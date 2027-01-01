@@ -10,7 +10,17 @@ use windows::{
     },
     core::w,
 };
+mod chrome;
+pub(super) use chrome::Layer;
 type Style = (i32, bool, bool);
+pub(super) fn popup_diameter(radius: i32, scale: f32) -> i32 {
+    (2. * radius as f32 * scale).round() as i32
+}
+// CreateRoundRectRgn excludes the last pixel on each axis. The caller
+// owns this region until SetWindowRgn succeeds.
+pub(super) fn rounded_region(r: Rect, diameter: i32) -> HRGN {
+    unsafe { CreateRoundRectRgn(r.x, r.y, r.x + r.w + 1, r.y + r.h + 1, diameter, diameter) }
+}
 fn color(c: u32) -> D2D1_COLOR_F {
     D2D1_COLOR_F {
         r: ((c >> 16) & 255) as f32 / 255.,
@@ -30,6 +40,17 @@ fn bounds(r: Rect) -> D2D_RECT_F {
         bottom: (r.y + r.h) as _,
     }
 }
+pub(super) fn help_switch_pixels(card: Rect, right: i32, scale: f32, level: f32) -> (Rect, Rect) {
+    let px = |d: i32| (d as f32 * scale).round() as i32;
+    let c = card.scaled(scale);
+    let (w, h, pad) = (px(35), px(19), px(3));
+    let track = rect(px(right) - w, c.y + (c.h - h) / 2, w, h);
+    let mut thumb = track.inset(pad);
+    thumb.x += ((w - h) as f32 * level).round() as i32;
+    thumb.w = thumb.h;
+    (track, thumb)
+}
+
 pub fn native(r: Rect) -> RECT {
     RECT {
         left: r.x,
@@ -166,7 +187,7 @@ fn segoe(dc: HDC) -> bool {
     }
 }
 pub struct Canvas {
-    dc: HDC,
+    pub(super) dc: HDC,
     bitmap: HBITMAP,
     old: HGDIOBJ,
     d: Option<Direct>,
@@ -177,7 +198,9 @@ pub struct Canvas {
     pub scale: f32,
     pub width: i32,
     pub height: i32,
+    scope: std::cell::Cell<Option<Rect>>,
     damage: Rect,
+    chrome: RefCell<chrome::Cache>,
     pub dim: std::cell::Cell<f32>,
     pub wash: std::cell::Cell<(u32, f32)>,
 }
@@ -243,6 +266,8 @@ impl Canvas {
                 height: h,
                 dim: Default::default(),
                 wash: Default::default(),
+                scope: Default::default(),
+                chrome: RefCell::default(),
                 damage: rect(0, 0, w, h),
             })
         }
@@ -267,6 +292,7 @@ impl Canvas {
             self.width = w;
             self.height = h;
             if self.scale != scale {
+                *self.chrome.get_mut() = chrome::Cache::default();
                 self.reset_metrics();
             }
             self.scale = scale;
@@ -310,10 +336,11 @@ impl Canvas {
     pub fn direct(&self) -> bool {
         self.d.is_some()
     }
+    #[cfg(test)]
     pub fn frame(&mut self, screen: HDC, damage: Rect, render: impl Fn(&Canvas)) {
-        self.paint_regions(screen, &[native(damage)], render)
+        self.main_frame(screen, &[native(damage)], render);
     }
-    pub fn paint_regions(&mut self, screen: HDC, regions: &[RECT], render: impl Fn(&Canvas)) {
+    pub(super) fn render_regions(&mut self, regions: &[RECT], render: impl Fn(&Canvas)) {
         unsafe {
             loop {
                 self.icons.borrow_mut().clear();
@@ -350,36 +377,85 @@ impl Canvas {
                 DrawIconEx(self.dc, r.x, r.y, icon, r.w, r.h, 0, null_mut(), DI_NORMAL);
                 SelectClipRgn(self.dc, null_mut());
             }
-            for r in regions {
-                BitBlt(
-                    screen,
-                    r.left,
-                    r.top,
-                    r.right - r.left,
-                    r.bottom - r.top,
-                    self.dc,
-                    r.left,
-                    r.top,
-                    SRCCOPY,
-                );
+        }
+    }
+    fn blit(&self, screen: HDC, regions: &[RECT]) -> bool {
+        if screen.is_null() {
+            return true; // Offscreen preparation only.
+        }
+        let mut complete = true;
+        unsafe {
+            'region: for r in regions {
+                if r.left >= r.right || r.top >= r.bottom {
+                    continue;
+                }
+                // SRCCOPY is idempotent. Retry once without queuing another WM_PAINT.
+                for _ in 0..2 {
+                    #[cfg(test)]
+                    if chrome::fail("present") {
+                        continue;
+                    }
+                    let ok = BitBlt(
+                        screen,
+                        r.left,
+                        r.top,
+                        r.right - r.left,
+                        r.bottom - r.top,
+                        self.dc,
+                        r.left,
+                        r.top,
+                        SRCCOPY,
+                    );
+                    if ok != 0 {
+                        continue 'region;
+                    }
+                }
+                complete = false;
             }
         }
+        complete
     }
     // A hidden HWND can have an empty destination clip. Publish the already
     // rendered bitmap as soon as it is visible, before focus or a queued paint.
-    pub fn present_first(&self, hwnd: HWND) {
+    pub fn present_first(&self, hwnd: HWND) -> bool {
         unsafe {
             let mut r = zeroed();
             if GetClientRect(hwnd, &mut r) == 0 || (r.right, r.bottom) != (self.width, self.height)
             {
-                return;
+                return false;
             }
             let dc = GetDC(hwnd);
-            if !dc.is_null() {
-                BitBlt(dc, 0, 0, self.width, self.height, self.dc, 0, 0, SRCCOPY);
-                GdiFlush();
-                ReleaseDC(hwnd, dc);
+            if dc.is_null() {
+                return false;
             }
+            let copied = self.blit(dc, &[r]);
+            let flushed = GdiFlush() != 0;
+            ReleaseDC(hwnd, dc);
+            copied && flushed
+        }
+    }
+    // Main HWND only. The tray retains its original presentation path.
+    pub fn present_main(&self, hwnd: HWND, scale: f32) -> bool {
+        unsafe {
+            let mut r = zeroed();
+            if GetClientRect(hwnd, &mut r) == 0
+                || (r.right, r.bottom, scale) != (self.width, self.height, self.scale)
+            {
+                return false;
+            }
+            let dc = GetDC(hwnd);
+            if dc.is_null() {
+                return false;
+            }
+            #[cfg(test)]
+            if chrome::fail("first") {
+                ReleaseDC(hwnd, dc);
+                return false;
+            }
+            let ok = BitBlt(dc, 0, 0, self.width, self.height, self.dc, 0, 0, SRCCOPY);
+            GdiFlush();
+            ReleaseDC(hwnd, dc);
+            ok != 0
         }
     }
     pub fn inside(&self, r: Rect) -> bool {
@@ -399,11 +475,56 @@ impl Canvas {
         }
         r.overlaps(self.damage)
     }
+    // Rows retain their full geometry. Clip both renderers and delayed
+    // icon compositing to the same visible region, including during resize.
+    pub fn clipped(&self, area: Rect, draw: impl FnOnce()) {
+        let r = area.scaled(self.scale);
+        let prior = self.scope.get();
+        let damage = prior.unwrap_or(self.damage);
+        let x = r.x.max(damage.x);
+        let y = r.y.max(damage.y);
+        let clip = rect(
+            x,
+            y,
+            (r.x + r.w).min(damage.x + damage.w) - x,
+            (r.y + r.h).min(damage.y + damage.h) - y,
+        );
+        if clip.w <= 0 || clip.h <= 0 {
+            return;
+        }
+        unsafe {
+            let saved = if let Some(d) = &self.d {
+                d.target
+                    .PushAxisAlignedClip(&bounds(clip), D2D1_ANTIALIAS_MODE_ALIASED);
+                0
+            } else {
+                let id = SaveDC(self.dc);
+                if id == 0 {
+                    return;
+                }
+                if IntersectClipRect(self.dc, x, y, x + clip.w, y + clip.h) == 0 {
+                    RestoreDC(self.dc, id);
+                    return;
+                }
+                id
+            };
+            self.scope.set(Some(clip));
+            draw();
+            self.scope.set(prior);
+            if let Some(d) = &self.d {
+                d.target.PopAxisAlignedClip();
+            } else {
+                RestoreDC(self.dc, saved);
+            }
+        }
+    }
     pub fn icon(&self, h: HICON, r: Rect) {
         if self.visible(r) {
-            self.icons
-                .borrow_mut()
-                .push((h, r.scaled(self.scale), self.damage))
+            self.icons.borrow_mut().push((
+                h,
+                r.scaled(self.scale),
+                self.scope.get().unwrap_or(self.damage),
+            ))
         }
     }
     pub fn fill(&self, r: Rect, rad: i32, c: u32) {
@@ -415,6 +536,13 @@ impl Canvas {
             px.h = px.h.max(1);
         }
         self.fill_pixels(px, rad, c);
+    }
+    // Round the two edges around one physical axis. Rounding the thumb's
+    // logical edges separately can change its vertical margins at fractional DPI.
+    pub(super) fn help_switch(&self, card: Rect, right: i32, level: f32, off: u32) {
+        let (track, thumb) = help_switch_pixels(card, right, self.scale, level);
+        self.fill_pixels(track, 10, paint::blend(off, 0x3973dc, level));
+        self.fill_pixels(thumb, 7, 0xffffff);
     }
     fn tint(&self, ink: u32) -> u32 {
         let (paper, fade) = self.wash.get();
@@ -430,14 +558,17 @@ impl Canvas {
         }
     }
     fn fill_pixels(&self, r: Rect, rad: i32, c: u32) {
+        self.paint_pixels(r, rad as f32 * self.scale, c);
+    }
+    fn paint_pixels(&self, r: Rect, rad: f32, c: u32) {
         unsafe {
-            if !self.intersects(r, rad > 0) || r.w < 1 || r.h < 1 {
+            if !self.intersects(r, rad > 0.) || r.w < 1 || r.h < 1 {
                 return;
             }
             let c = self.tint(c);
-            let k = (rad as f32 * self.scale).min(r.w.min(r.h) as f32 / 2.);
+            let k = rad.min(r.w.min(r.h) as f32 / 2.);
             if let Some(d) = &self.d {
-                if rad == 0 {
+                if rad == 0. {
                     d.target.FillRectangle(&bounds(r), d.ink(c))
                 } else {
                     d.target.FillRoundedRectangle(
@@ -463,7 +594,7 @@ impl Canvas {
                 && clip.y + clip.h <= r.y + r.h;
             let middle = (clip.x >= r.x + pad && clip.x + clip.w <= r.x + r.w - pad)
                 || (clip.y >= r.y + pad && clip.y + clip.h <= r.y + r.h - pad);
-            if rad == 0 || (inside && middle) {
+            if rad == 0. || (inside && middle) {
                 let x = r.x.max(clip.x);
                 let y = r.y.max(clip.y);
                 PatBlt(
@@ -653,6 +784,30 @@ impl Canvas {
     pub fn mid(&self, r: Rect, t: &str, sz: i32, c: u32) {
         self.label(r, t, sz, c, true, true)
     }
+    // The HWND region clips the outside. Initialize even the corner pixels
+    // before presentation. Inset physical edges equally, including at odd DPI.
+    pub fn popup_surface(&self, radius: i32, edge: u32, bg: u32) {
+        let outer = rect(0, 0, self.width, self.height);
+        self.fill_pixels(outer, 0, edge);
+        let inset = (self.scale.round() as i32).max(1);
+        let inner = outer.inset(inset);
+        let diameter = popup_diameter(radius, self.scale) - 2 * inset;
+        if self.d.is_some() {
+            self.paint_pixels(inner, diameter as f32 / 2., bg);
+        } else {
+            unsafe {
+                // Use the same rasterizer as SetWindowRgn on the fallback path.
+                let region = rounded_region(inner, diameter);
+                if !region.is_null() {
+                    SetDCBrushColor(self.dc, bgr(self.tint(bg)));
+                    FillRgn(self.dc, region, GetStockObject(DC_BRUSH));
+                    DeleteObject(region);
+                } else {
+                    self.fill_pixels(inner, radius - 1, bg);
+                }
+            }
+        }
+    }
     pub fn border(&self, r: Rect, rad: i32, edge: u32, bg: u32) {
         self.fill(r, rad, edge);
         // A one-DIP inset may round to zero on one edge of a compact view.
@@ -729,5 +884,51 @@ fn buffers_and_fonts() {
         if co >= 0 {
             windows_sys::Win32::System::Com::CoUninitialize();
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn popup_surfaces_cover_every_edge_and_release_fallback_objects() {
+    unsafe {
+        let dc = GetDC(null_mut());
+        assert!(!dc.is_null());
+        let dst = CreateCompatibleDC(dc);
+        let bitmap = CreateCompatibleBitmap(dc, 201, 111);
+        let old = SelectObject(dst, bitmap);
+        let first = GetGuiResources(GetCurrentProcess(), 0);
+        for dpi in [96, 106, 120, 130, 144, 168, 192] {
+            let mut g = Canvas::new(dc, 201, 111, dpi as f32 / 96.).unwrap();
+            for fallback in [false, true] {
+                if fallback {
+                    g.device_lost();
+                }
+                for radius in [10, 11, 12] {
+                    g.frame(dst, rect(0, 0, 201, 111), |c| {
+                        c.popup_surface(radius, 0x213042, 0xebeced)
+                    });
+                    println!("surface {dpi} {radius} direct {}", g.direct());
+                    for (x, y) in [
+                        (0, 0),
+                        (0, 110),
+                        (200, 0),
+                        (200, 110),
+                        (100, 0),
+                        (100, 110),
+                        (200, 55),
+                        (0, 55),
+                    ] {
+                        assert_eq!(GetPixel(dst, x, y), bgr(0x213042));
+                    }
+                    assert_eq!(GetPixel(dst, 100, 55), bgr(0xebeced));
+                }
+            }
+        }
+        let last = GetGuiResources(GetCurrentProcess(), 0);
+        println!("GDI before {first}, after {last}");
+        SelectObject(dst, old);
+        DeleteObject(bitmap);
+        DeleteDC(dst);
+        ReleaseDC(null_mut(), dc);
     }
 }

@@ -64,7 +64,7 @@ pub struct Layout {
     pub capacity: usize,
     pub process_card: Rect,
     pub settings: Rect,
-    pub groups: [Rect; 3],
+    pub groups: [Rect; 2],
     pub count: usize,
     pub opacity: [f32; crate::profiles::MAX_ACTION_ROWS],
     pub brand_measured: bool,
@@ -86,22 +86,24 @@ impl Layout {
             .max(0.25);
         let w = (width as f32 / scale).round() as i32;
         let h = (height as f32 / scale).round() as i32;
-        let cw = w.min(1440);
+        let cw = w.min(1832);
+        let margin = if w < 1100 { 12 } else { 20 };
         let ch = h.min(1030);
-        let x = (w - cw) / 2 + 24;
+        let x = (w - cw) / 2 + margin;
         let y = (h - ch) / 2;
-        let rw = (cw * 37 / 100).clamp(342, 470);
+        let rw = ((cw * 29 + 50) / 100).clamp(340, 514);
         let top = y + 78;
         let height = ch - 126;
         let gap = if ch < 760 { 8 } else { 12 };
         let controls = (166 + (ch - 700) / 5).min(192);
         let area = height;
-        let left = rect(x, top, cw - rw - 64, area);
-        let r = x + cw - rw - 48;
+        let bottom = top + area;
+        let left = rect(x, top, cw - rw - 2 * margin - 16, bottom - top);
+        let r = left.x + left.w + 16;
         let right = rect(r, top, rw, controls);
         let process_card = rect(r, top + controls + gap, rw, (84 + (ch - 700) / 7).min(104));
         let sy = process_card.y + process_card.h + gap;
-        let settings = rect(r, sy, rw, top + height - sy);
+        let settings = rect(r, sy, rw, bottom - sy);
         let capacity = ((area - 88) / 54).max(1) as usize;
         let step = ((area - 88) / capacity as i32).min(64);
         let profile = Rect::default();
@@ -133,41 +135,51 @@ impl Layout {
                 (Remove(i), rect(end - 44, a, 34, 34)),
             ]);
         }
-        let hot_y = top + controls - 46;
+        let spare = (controls - 178).max(0);
+        let hot_y = top + controls - 46 - spare / 4;
         items.extend([
             (
                 Start,
-                rect(r + 20, top + 48, rw - 40, (hot_y - top - 84).min(48)),
+                rect(
+                    r + 20,
+                    top + 48 + spare / 3,
+                    rw - 40,
+                    (hot_y - top - 84).min(48),
+                ),
             ),
             (Hot, rect(r + 20, hot_y, rw - 40, 36)),
             (
                 Process,
-                rect(r + 20, process_card.y + process_card.h - 48, rw - 40, 36),
+                rect(
+                    r + 20,
+                    process_card.y + (process_card.h - 67) / 2 + 31,
+                    rw - 40,
+                    36,
+                ),
             ),
         ]);
-        let mut groups = [Rect::default(); 3];
-        let band = if settings.h < 340 { 22 } else { 26 };
-        let pad = if settings.h < 340 { 4 } else { 10 };
-        let mut section =
-            |g: usize, first: usize, n: usize, left: i32, width: i32, start: i32, h: i32| {
-                groups[g] = rect(left + 14, start, width - 28, band);
-                for k in 0..n {
-                    let at = |k: usize| start + band + (h - band) * k as i32 / n as i32;
-                    items.push((
-                        Setting(first + k),
-                        rect(left + 14, at(k), width - 28, at(k + 1) - at(k)),
-                    ));
-                }
-            };
-        let col = settings.w;
-        let span = settings.h - 2 * pad;
-        let rh = (span - 3 * band) / 8;
-        let a = sy + pad;
-        let b = a + band + 3 * rh;
-        let c = b + band + rh;
-        section(0, 0, 3, settings.x, col, a, b - a);
-        section(1, 3, 1, r, col, b, c - b);
-        section(2, 4, 4, r, col, c, span - (c - a));
+        let mut groups = [Rect::default(); 2];
+        let (band, pad, separation) = if settings.h < 340 {
+            (22, 4, 2)
+        } else {
+            (26, 10, 4)
+        };
+        // Round cumulative positions, so both groups share the same pitch
+        // and rounding never accumulates at the lower edge.
+        let available = settings.h - 2 * (pad + band) - separation;
+        let offset = |i: i32| (available * i + 4) / 8;
+        let stripe = |y, h| rect(r + 14, y, rw - 28, h);
+        for (g, header) in groups.iter_mut().enumerate() {
+            let start = sy + pad + (band + separation) * g as i32;
+            *header = stripe(start + offset(g as i32 * 4), band);
+            for i in g * 4..g * 4 + 4 {
+                let y = offset(i as i32);
+                items.push((
+                    Setting(i),
+                    stripe(start + band + y, offset(i as i32 + 1) - y),
+                ));
+            }
+        }
         let mut layout = Self {
             brand_measured: false,
             scale,
@@ -332,8 +344,11 @@ impl Reflow {
 }
 pub const SETTING_COUNT: usize = 8;
 pub const LOW_LOAD_SETTING: usize = 3;
+pub const ALWAYS_ON_TOP_SETTING: usize = LOW_LOAD_SETTING + 1;
 pub const MENU_WIDTH: i32 = 340;
-pub const MENU_HEIGHT: i32 = 630;
+pub const TRAY_BAND: i32 = 26;
+pub const TRAY_SETTINGS_END: i32 = 180 + 2 * TRAY_BAND + SETTING_COUNT as i32 * 29;
+pub const MENU_HEIGHT: i32 = TRAY_SETTINGS_END + 140;
 /// The anchor and work area are in virtual-screen pixels, including negative origins.
 pub fn place_menu(work: Rect, anchor: (i32, i32), dpi: u32) -> (Rect, f32) {
     let pad = ((dpi as f32 / 16.).round() as i32).min(work.w.min(work.h) / 8);
@@ -351,6 +366,19 @@ pub fn place_menu(work: Rect, anchor: (i32, i32), dpi: u32) -> (Rect, f32) {
         v.clamp(edge, edge + span - size)
     };
     r.x = axis(anchor.0, safe.x, safe.w, r.w);
+    // Reserve space before showing the menu. Move only as far as needed
+    // to provide a full-width picker on the side with the larger free span.
+    let gap = (6. * scale).round() as i32;
+    let room = work.w - r.w - gap;
+    let reserve = ((402. * scale).round() as i32).min(room);
+    if reserve >= (300. * scale).round() as i32 {
+        let left = r.x - work.x;
+        if left >= work.w - r.w - left {
+            r.x = r.x.max(work.x + reserve + gap);
+        } else {
+            r.x = r.x.min(work.x + room - reserve);
+        }
+    }
     r.y = axis(anchor.1, safe.y, safe.h, r.h);
     (r, scale)
 }
@@ -369,12 +397,22 @@ impl Layout {
     pub fn help(&self) -> Rect {
         rect((self.w - 900) / 2, (self.h - 584) / 2, 900, 584)
     }
+    pub fn help_update_card(&self) -> Rect {
+        let d = self.help();
+        rect(d.x + 22, d.y + 446, d.w - 44, 82)
+    }
     pub fn help_buttons(&self) -> [Rect; 2] {
         let d = self.help();
-        let y = d.y + 530;
+        let y = d.y + 13;
+        let card = self.help_update_card();
         [
-            rect(d.x + 307, d.y + 443, 266, 40),
-            rect(d.x + d.w - 136, y, 112, 38),
+            rect(
+                card.x + (card.w - 216) / 2,
+                card.y + (card.h - 38) / 2,
+                216,
+                38,
+            ),
+            rect(d.x + d.w - 62, y, 42, 40),
         ]
     }
 }

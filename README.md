@@ -2,18 +2,16 @@
 
 # HecLoop
 
-A lightweight keyboard and mouse automation tool written in Rust.
-
-Portable. No installation required.
+A lightweight keyboard and mouse automation tool. Written in Rust. Portable. No installation required.
 
 **[Download for Windows](https://github.com/hector-geek/HecLoop/releases/latest/download/HecLoop.exe)** · [All releases](https://github.com/hector-geek/HecLoop/releases) · [Documentation](docs/INDEX.md)
 
-Windows 10 (22H2) and Windows 11, 64-bit. Linux support is planned.
+Windows 10 (22H2) and Windows 11, 64-bit. [What’s new in 3.6.0](docs/releases/3.6.0.md)
 
 <table>
   <tr>
-    <td width="50%" align="center">Main Window — Dark<br><a href="docs/screenshots/main-dark-en.png"><img src="docs/screenshots/main-dark-en.png" alt="Dark main window with two repeating actions and one held key" width="100%"></a></td>
-    <td width="50%" align="center">Main Window — Light<br><a href="docs/screenshots/main-light-en.png"><img src="docs/screenshots/main-light-en.png" alt="Light main window with the same actions and target controls" width="100%"></a></td>
+    <td width="50%" align="center">Main Window — Dark<br><a href="docs/screenshots/main-dark-en.png"><img src="docs/screenshots/main-dark-en.png" alt="Dark main window with three enabled actions at different intervals" width="100%"></a></td>
+    <td width="50%" align="center">Main Window — Mist Light<br><a href="docs/screenshots/main-light-en.png"><img src="docs/screenshots/main-light-en.png" alt="Light main window with the same actions and target controls" width="100%"></a></td>
   </tr>
 </table>
 
@@ -24,25 +22,29 @@ Windows 10 (22H2) and Windows 11, 64-bit. Linux support is planned.
 - Choose your own activation key.
 - Limit input to one application or detect Diablo and Path of Exile automatically.
 - Save multiple profiles and import or export them as `.tkc` files.
-- Control automation from the system tray.
+- Start or stop actions, switch profiles, and select an application directly in the system tray.
 - Check for updates manually or turn on automatic updates.
-- Switch between light and dark themes.
+- Choose Dark or Mist Light and switch between English and Russian.
 
 ## Getting started
 
 1. Download `HecLoop.exe`, [verify the file](docs/RELEASES.md#download-and-verify), and run it.
-2. Open a blank document in Notepad and select it under **Window / process**.
+2. Open a blank document in Notepad and select it under **Application**.
 3. Enable the `1` key under **Actions** and leave **Hold** off.
 4. Set **Interval** to `1000` and press Enter.
 5. Switch to Notepad and press the middle mouse button. Press it again to stop.
 
 A `1` should appear about once a second.
 
-Change the shortcut under **Activation key**. You can also use **Start** and **Stop** in the main window. Input pauses when your selected window loses focus.
+Change the shortcut under **Activation key**, or use **Start** and **Stop**. Input pauses when the target loses focus. **Hold** keeps a key or button down instead of repeating it. Select a window by title, executable name, or PID. Use **Work everywhere** only if you want input sent to any active application.
 
-Open **?** for help or to check for updates. Automatic updates are off by default.
+**Human simulation** randomizes the timing between repeated actions. The minimum interval is 400 ms. Turning it off restores your original intervals. Path of Exile requires this mode. Switching to another application restores your previous preference.
 
-Profiles and settings are stored in the Windows registry. Export your profiles before moving to another computer.
+Right-click the tray icon to change the profile, application, activation key, or settings. HecLoop remembers the window size, position, and monitor. **Start with Windows** follows your [Windows startup settings](docs/UPDATES.md#moving-the-portable-executable).
+
+Open **?** for help, examples, release notes, and updates. Automatic checks are off by default. See how to [verify the update signature](docs/RELEASES.md#verify-the-signature).
+
+HecLoop saves profiles and settings in the Windows registry. Use **•••** beside the profile name to export a profile before moving to another computer.
 
 Check the rules of each application before using automation.
 
@@ -50,12 +52,16 @@ Check the rules of each application before using automation.
 
 <table>
   <tr>
-    <td width="50%" align="center">Help — Dark<br><a href="docs/screenshots/help-dark-en.png"><img src="docs/screenshots/help-dark-en.png" alt="Dark Help window with setup instructions and update controls" width="100%"></a></td>
-    <td width="50%" align="center">Help — Light<br><a href="docs/screenshots/help-light-en.png"><img src="docs/screenshots/help-light-en.png" alt="Light Help window with target modes and row indicators" width="100%"></a></td>
+    <td width="50%" align="center">Tray — Dark<br><a href="docs/screenshots/tray-dark-en.png"><img src="docs/screenshots/tray-dark-en.png" alt="Dark tray menu with the activation key list open" width="100%"></a></td>
+    <td width="50%" align="center">Tray — Mist Light<br><a href="docs/screenshots/tray-light-en.png"><img src="docs/screenshots/tray-light-en.png" alt="Mist Light tray menu with Middle mouse selected" width="100%"></a></td>
   </tr>
   <tr>
-    <td width="50%" align="center">Action Categories<br><a href="docs/screenshots/action-dark-en.png"><img src="docs/screenshots/action-dark-en.png" alt="Action list grouped by mouse input and number keys" width="100%"></a></td>
-    <td width="50%" align="center">Activation Keys<br><a href="docs/screenshots/activation-light-en.png"><img src="docs/screenshots/activation-light-en.png" alt="Activation key list with Middle mouse selected" width="100%"></a></td>
+    <td width="50%" align="center">Help — Dark<br><a href="docs/screenshots/help-dark-en.png"><img src="docs/screenshots/help-dark-en.png" alt="Quick start instructions and update controls in Dark" width="100%"></a></td>
+    <td width="50%" align="center">Help — Mist Light<br><a href="docs/screenshots/help-light-en.png"><img src="docs/screenshots/help-light-en.png" alt="Quick start instructions and update controls in Mist Light" width="100%"></a></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">Applications<br><a href="docs/screenshots/application-dark-en.png"><img src="docs/screenshots/application-dark-en.png" alt="Three windows of the same application with different process IDs" width="100%"></a></td>
+    <td width="50%" align="center">Action Categories<br><a href="docs/screenshots/action-dark-en.png"><img src="docs/screenshots/action-dark-en.png" alt="Mouse and number keys with the saved action selected" width="100%"></a></td>
   </tr>
 </table>
 

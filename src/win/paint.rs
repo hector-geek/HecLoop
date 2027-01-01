@@ -1,7 +1,30 @@
+use super::renderer::Layer;
 use super::*;
 use Control::*;
 use renderer::Canvas;
 use theme::Theme;
+
+// The main HWND owns the retry budget. A replacement Canvas does not reset it.
+#[derive(Default)]
+pub(super) struct PaintRetry(Option<RECT>);
+
+impl PaintRetry {
+    pub(super) fn pending(&self) -> Option<RECT> {
+        self.0
+    }
+
+    // Keep the entire validated bounds, including disjoint failed rectangles.
+    // Only the first failure queues a paint. Further retries need new damage.
+    pub(super) fn finish(&mut self, bounds: RECT, complete: bool) -> bool {
+        if complete {
+            self.0 = None;
+        } else if bounds.left < bounds.right && bounds.top < bounds.bottom {
+            return self.0.replace(bounds).is_none();
+        }
+        false
+    }
+}
+
 pub(super) fn field_label(
     g: &Canvas,
     catalog: Catalog,
@@ -89,11 +112,11 @@ pub(super) fn theme_glyph(g: &Canvas, x: i32, y: i32, fg: u32, face: u32, dark: 
         g.fill(rect(x - 4, y - 13, 18, 18), 9, face);
     }
 }
-pub(super) fn action_color(running: bool, hover: bool) -> u32 {
+pub(super) fn action_color(t: &Theme, running: bool, hover: bool) -> u32 {
     match (running, hover) {
-        (true, true) => 0xd84355,
+        (true, true) => t.ink(0xd84355, 0xd03d50),
         (true, false) => 0xc03144,
-        (false, true) => 0x139366,
+        (false, true) => t.ink(0x139366, 0x0c855b),
         _ => 0x0a8057,
     }
 }
@@ -120,13 +143,49 @@ impl App {
             }
         }
     }
-    pub fn paint(&mut self, dc: HDC, r: RECT, regions: &[RECT]) {
+    // Prepare the destination size without changing the native restore bounds.
+    // WM_NCCALCSIZE maps our maximized client to the monitor work area.
+    // present_main checks the actual dimensions again after ShowWindow.
+    pub fn prime_maximized(&mut self, width: i32, height: i32) {
+        unsafe {
+            let dc = GetDC(self.h);
+            if !dc.is_null() {
+                let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(self.h).max(96);
+                let next = Layout::for_rows(width, height, dpi, self.cfg.active().rows.len());
+                let saved = std::mem::replace(&mut self.layout, next);
+                let client = RECT {
+                    left: 0,
+                    top: 0,
+                    right: width,
+                    bottom: height,
+                };
+                self.paint_sized(dc, client, &[], client, true);
+                self.layout = saved;
+                ReleaseDC(self.h, dc);
+            }
+        }
+    }
+    pub fn paint(&mut self, dc: HDC, r: RECT, regions: &[RECT]) -> bool {
         let mut client = unsafe { zeroed() };
         unsafe {
             GetClientRect(self.h, &mut client);
         }
+        self.paint_sized(dc, r, regions, client, false)
+    }
+    fn paint_sized(
+        &mut self,
+        dc: HDC,
+        r: RECT,
+        regions: &[RECT],
+        client: RECT,
+        preparing_max: bool,
+    ) -> bool {
         if client.right < 1 || client.bottom < 1 || self.hidden {
-            return;
+            return true;
+        }
+        // A toggle, interval or engine state can change without a mouse move.
+        if (self.hover.is_some() || self.motion.hint.active()) && self.sync_footer_hint() {
+            self.schedule_motion();
         }
         if self
             .canvas
@@ -146,23 +205,38 @@ impl App {
                 self.layout.align_profile(g.text_width(NAME, 27, true));
             }
             let was_direct = g.direct();
-            g.paint_regions(dc, regions, |g| self.draw(g));
+            // The hidden HWND still has its restore size and style. Only
+            // present_main may publish this prospective maximized bitmap.
+            let dc = if preparing_max { null_mut() } else { dc };
+            let complete = if let Some(panel) = &self.info {
+                let t = Theme::new(self.cfg.dark);
+                let alpha =
+                    self.motion
+                        .value(Part::Help, !panel.closing, std::time::Instant::now());
+                g.modal(
+                    dc,
+                    regions,
+                    alpha,
+                    self.layout.help(),
+                    |g| self.draw(g, preparing_max),
+                    |g| self.draw_help(g, panel, &t),
+                )
+            } else {
+                g.main_frame(dc, regions, |g| self.draw(g, preparing_max))
+            };
             if recovered || was_direct != g.direct() {
                 self.redraw()
             }
             self.canvas = Some(g);
+            complete
+        } else {
+            false
         }
     }
-    fn draw(&self, g: &Canvas) {
+    fn draw(&self, g: &Canvas, preparing_max: bool) {
         let now = std::time::Instant::now();
         let level = |key, on| self.motion.value(key, on, now);
         let t = Theme::transition(level(Part::Palette, self.cfg.dark));
-        if let Some(panel) = &self.info
-            && g.inside(self.layout.help().inset(15))
-        {
-            self.draw_help(g, panel, &t);
-            return;
-        }
         if self.profile_dialog.is_some() {
             g.dim
                 .set(level(Part::Dialog, true) * if self.cfg.dark { 0.44 } else { 0.28 });
@@ -176,44 +250,18 @@ impl App {
         let p = self.cfg.active();
         g.fill(rect(0, 0, l.w + 4, l.h + 4), 0, t.bg);
         let foot = l.footer();
-        if g.visible(foot) && !self.hint().is_empty() {
+        if let Some(msg) = g
+            .visible(foot)
+            .then(|| self.footer_text())
+            .filter(|s| !s.is_empty())
+        {
             let error = !self.notice.is_empty() || self.interval_invalid;
-            let custom = if !error
-                && let Some(Interval(i)) = if self.keyboard {
-                    self.focus
-                } else {
-                    self.motion.hint
-                }
-                && p.low_load()
-                && !p.rows[i].hold
-            {
-                let saved = p.rows[i].ms;
-                let base = p.rows[i].effective_ms(true);
-                let (lo, hi) = interval_bounds(saved);
-                let lock = if p.requires_low_load() {
-                    self.l(" · Смените цель PoE", " · Change PoE target")
-                } else {
-                    ""
-                };
-                Some(if self.cfg.en {
-                    format!(
-                        "Low load on · Min 500 ms · {base} ms ({lo}–{hi}) · Off · {saved} ms{lock}"
-                    )
-                } else {
-                    format!(
-                        "Низкая нагрузка · Мин. 500 мс · {base} мс ({lo}–{hi}) · Без неё {saved} мс{lock}"
-                    )
-                })
+            let alpha = if error || self.keyboard {
+                1.
             } else {
-                None
+                self.motion.hint.level(now)
             };
-            let fade = |color| {
-                if !error {
-                    blend(t.bg, color, level(Part::Footer, true))
-                } else {
-                    color
-                }
-            };
+            let fade = |color| blend(t.bg, color, alpha);
             g.border(
                 foot,
                 10,
@@ -226,7 +274,7 @@ impl App {
             g.border(rect(cx - 10, cy - 10, 20, 20), 10, blue, fade(t.soft));
             g.fill(rect(cx - 1, cy - 5, 3, 3), 2, blue);
             g.fill(rect(cx - 1, cy, 3, 6), 1, blue);
-            let msg = custom.as_deref().unwrap_or_else(|| self.hint());
+            let msg = msg.as_ref();
             let ink = fade(if error { t.red } else { t.fg });
             let width = foot.w - 55;
             if g.width(msg, 15) > width {
@@ -252,7 +300,7 @@ impl App {
             }
         }
         if g.visible(rect(0, 0, l.w, 72)) {
-            g.icon(self.tray.icon(1, 42, l.scale), rect(22, 15, 42, 42));
+            g.icon(self.tray.icon(1, 34, l.scale), rect(22, 19, 34, 34));
             g.label(rect(74, 14, 134, 44), NAME, 27, t.fg, true, false);
             g.fill(rect(l.w - 169, 20, 1, 32), 0, t.outline);
             let mark = if self.keyboard {
@@ -275,11 +323,6 @@ impl App {
                 g.fill(d, 0, t.card);
                 return;
             }
-            g.fill(
-                rect(d.x, d.y + 2, d.w, d.h),
-                14,
-                if self.cfg.dark { 0x0b0d10 } else { 0xe5e9ee },
-            );
             g.border(d, 14, t.edge, t.card);
         };
         card(l.settings);
@@ -294,8 +337,6 @@ impl App {
             g.fill(track, 3, t.field);
             g.fill(thumb, 3, t.dim);
         }
-        g.fill(rect(0, 71, l.w, 1), 0, t.edge);
-        g.fill(rect(0, l.footer().y - 2, l.w, 1), 0, t.edge);
         let title = |x: i32, y: i32, w: i32, label: &str, icon: usize| {
             let (cx, cy) = (x + 8, y + 14);
             let line = |u, v, a, b| g.line((cx + u, cy + v), (cx + a, cy + b), 1, t.accent);
@@ -362,23 +403,15 @@ impl App {
             );
         }
         g.fill(rect(x + 16, a.y + 78, a.w - 32, 1), 0, t.edge);
-        title(r + 16, b.y + 9, 151, self.l("Управление", "Controls"), 1);
+        let controls = self.l("Управление", "Controls");
+        title(r + 16, b.y + 9, 151, controls, 1);
         let run = level(Part::Run, self.running);
-        let sc = blend(t.dim, t.status(self.state), run);
-        g.fill(
-            rect(r + rw - 168, b.y + 9, 150, 28),
-            14,
-            blend(t.card, sc, 0.1),
-        );
-        g.fill(rect(r + rw - 157, b.y + 19, 8, 8), 4, sc);
-        g.label(
-            rect(r + rw - 147, b.y + 9, 128, 28),
-            self.status(),
-            14,
-            sc,
-            true,
-            true,
-        );
+        if g.visible(status_band(b)) {
+            let sc = blend(t.dim, t.status(self.state), run);
+            if let Some(badge) = main_status(g, b, controls, self.state, self.cfg.en) {
+                badge.paint(g, t.card, sc);
+            }
+        }
         g.txt(
             rect(r + 20, l.at(Hot).y - 26, rw - 40, 25),
             self.l("Клавиша активации", "Activation key"),
@@ -386,13 +419,7 @@ impl App {
             t.dim,
         );
         let py = l.at(Process).y - 31;
-        title(
-            r + 18,
-            py,
-            rw - 36,
-            self.l("Окно / процесс", "Window / process"),
-            2,
-        );
+        title(r + 18, py, rw - 36, self.l("Приложение", "Application"), 2);
         // A fading row is paint data only. It has no entry in the live hit map.
         let ghost = self.reflow.as_ref().and_then(|flow| {
             let (i, row) = flow.removed?;
@@ -433,18 +460,18 @@ impl App {
                 g.fill(line, 8, blend(t.card, t.hover, hot));
             }
             let color = if !row.on {
-                if self.cfg.dark { 0x596477 } else { 0xa6aebc }
+                t.ink(0x596477, 0x68778b)
             } else if row.hold {
-                0x528ffc
+                t.ink(0x528ffc, 0x3771df)
             } else {
-                0x26b680
+                t.ink(0x26b680, 0x218468)
             };
             if i > geometry.first && d.y - geometry.step / 2 + 17 > a.y + 80 {
                 g.fill(rect(x + 16, cy - geometry.step / 2, a.w - 32, 1), 0, t.edge);
             }
             g.fill(
                 rect(x + 17, cy - 4, 8, 8),
-                if row.hold { 1 } else { 4 },
+                if row.on && row.hold { 1 } else { 4 },
                 color,
             );
             g.mid(rect(x + 28, d.y, 26, 34), &(i + 1).to_string(), 14, t.dim);
@@ -516,7 +543,7 @@ impl App {
                     } else {
                         blend(t.dim, t.field, 0.55)
                     };
-                    g.border(d, 7, edge, bg);
+                    g.border(d, 8, edge, bg);
                     g.line((cx - 6, cy), (cx + 6, cy), 2, ink);
                     if c == Add {
                         g.line((cx, cy - 6), (cx, cy + 6), 2, ink)
@@ -626,7 +653,7 @@ impl App {
                     );
                 }
                 Profile => {
-                    g.border(d, 9, edge, bg);
+                    g.border(d, 8, edge, bg);
                     if self.badge == Badge::Neutral {
                         g.fill(rect(d.x + 13, cy - 5, 10, 10), 5, t.accent)
                     } else {
@@ -662,7 +689,7 @@ impl App {
                             g.line((cx - 6, cy - 6), (cx + 6, cy + 6), 2, ink);
                             g.line((cx + 6, cy - 6), (cx - 6, cy + 6), 2, ink)
                         }
-                        _ if unsafe { IsZoomed(self.h) } != 0 => {
+                        _ if preparing_max || unsafe { IsZoomed(self.h) } != 0 => {
                             g.border(rect(cx - 4, cy - 8, 12, 12), 2, ink, face);
                             g.border(rect(cx - 8, cy - 4, 12, 12), 2, ink, face);
                         }
@@ -671,7 +698,7 @@ impl App {
                 }
                 Manage | Info => {
                     let face = blend(blend(t.card, t.hover, heat), t.soft, pressure);
-                    g.border(d, 9, edge, face);
+                    g.border(d, 8, edge, face);
                     match c {
                         Manage => {
                             for m in -1..=1 {
@@ -689,7 +716,13 @@ impl App {
                     }
                 }
                 Start => {
-                    let face = |on| blend(action_color(on, false), action_color(on, true), heat);
+                    let face = |on| {
+                        blend(
+                            action_color(&t, on, false),
+                            action_color(&t, on, true),
+                            heat,
+                        )
+                    };
                     let col = blend(
                         blend(face(false), face(true), run),
                         0x000000,
@@ -716,12 +749,12 @@ impl App {
                     let on = self.option(i);
                     let face = if focus {
                         t.soft
-                    } else if i < LOW_LOAD_SETTING && on {
-                        blend(t.card, t.soft, 0.56 + heat * 0.35)
+                    } else if i <= LOW_LOAD_SETTING && on {
+                        t.selected(i, heat)
                     } else {
                         blend(t.card, t.hover, heat)
                     };
-                    if heat > 0. || focus || i < LOW_LOAD_SETTING && on {
+                    if heat > 0. || focus || i <= LOW_LOAD_SETTING && on {
                         g.fill(d.inset(1), 6, face)
                     }
                     tray::glyph(
@@ -746,11 +779,7 @@ impl App {
                     g.fill(
                         rect(u, cy - 10, 38, 20),
                         10,
-                        blend(
-                            if self.cfg.dark { 0x414a5b } else { 0xb7bfce },
-                            0x4374df,
-                            pos,
-                        ),
+                        blend(t.ink(0x414a5b, 0x68778b), t.ink(0x4374df, 0x3b6cd3), pos),
                     );
                     g.fill(
                         rect(u + 3 + (pos * 18.).round() as i32, cy - 7, 14, 14),
@@ -762,87 +791,92 @@ impl App {
         }
         g.wash.set((0, 0.));
         if let Some(p) = self.popup.as_ref().or(self.closing.as_ref()) {
+            let t = if p.list == List::Manage && self.cfg.dark {
+                t
+            } else {
+                t.picker()
+            };
             let open = level(Part::Menu, self.popup.is_some());
-            let mut d = p.box_;
             let height = p.visible_height(now);
-            d.h = height - ((1. - open) * 12.).round() as i32;
+            let d = p.bounds_at(height - ((1. - open) * 12.).round() as i32);
             g.wash.set((t.card, (1. - open) * 0.5));
-            g.fill(
-                rect(d.x - 2, d.y + 4, d.w + 4, d.h),
-                12,
-                if self.cfg.dark { 0x090b10 } else { 0xc8ced8 },
-            );
-            g.border(d, 11, blend(t.edge, t.outline, open), t.card);
+            g.surface(d, Layer::List, self.cfg.dark, t.outline, t.card);
             if p.list == List::Manage {
-                for (i, action) in p.all.iter().enumerate() {
-                    let r = p.action(i);
-                    if matches!(i, 3 | 5) {
-                        g.fill(rect(r.x + 8, r.y - 5, r.w - 16, 1), 0, t.edge)
+                g.clipped(d.inset(2), || {
+                    for (i, action) in p.all.iter().enumerate() {
+                        let r = p.action(i);
+                        if matches!(i, 3 | 5) {
+                            g.fill(rect(r.x + 8, r.y - 5, r.w - 16, 1), 0, t.edge)
+                        }
+                        let disabled = p.disabled(i);
+                        let deletion = if p.row.is_some() { i == 3 } else { i == 5 };
+                        let active = i == p.cursor && !disabled;
+                        let face = if !active {
+                            t.card
+                        } else if deletion {
+                            blend(t.card, t.red, 0.13)
+                        } else {
+                            t.hover
+                        };
+                        let color = if disabled {
+                            blend(t.dim, t.card, 0.4)
+                        } else if deletion {
+                            t.red
+                        } else {
+                            t.fg
+                        };
+                        if active {
+                            g.fill(r, 6, blend(t.card, face, open))
+                        }
+                        let ink = if disabled || deletion {
+                            color
+                        } else {
+                            t.accent
+                        };
+                        if p.row.is_some() && matches!(i, 1 | 2) {
+                            chevron(g, r.x + 22, r.y + 19, ink, if i == 1 { 1. } else { 0. })
+                        } else {
+                            action_icon(
+                                g,
+                                if deletion {
+                                    5
+                                } else if p.row.is_some() {
+                                    1
+                                } else {
+                                    i
+                                },
+                                r.x + 22,
+                                r.y + 19,
+                                ink,
+                                face,
+                            );
+                        }
+                        g.txt(rect(r.x + 44, r.y, r.w - 48, r.h), &action.name, 15, color);
                     }
-                    let disabled = p.disabled(i);
-                    let deletion = if p.row.is_some() { i == 3 } else { i == 5 };
-                    let active = i == p.cursor && !disabled;
-                    let face = if !active {
-                        t.card
-                    } else if deletion {
-                        blend(t.card, t.red, 0.13)
-                    } else {
-                        t.hover
-                    };
-                    let color = if disabled {
-                        blend(t.dim, t.card, 0.4)
-                    } else if deletion {
-                        t.red
-                    } else {
-                        t.fg
-                    };
-                    if active {
-                        g.fill(r, 7, blend(t.card, face, open))
-                    }
-                    let ink = if disabled || deletion {
-                        color
-                    } else {
-                        t.accent
-                    };
-                    if p.row.is_some() && matches!(i, 1 | 2) {
-                        chevron(g, r.x + 22, r.y + 19, ink, if i == 1 { 1. } else { 0. })
-                    } else {
-                        action_icon(
-                            g,
-                            if deletion {
-                                5
-                            } else if p.row.is_some() {
-                                1
-                            } else {
-                                i
-                            },
-                            r.x + 22,
-                            r.y + 19,
-                            ink,
-                            face,
-                        );
-                    }
-                    g.txt(rect(r.x + 44, r.y, r.w - 48, r.h), &action.name, 15, color);
-                }
+                });
+                g.wash.set((0, 0.));
                 return;
             }
             self.draw_picker(g, p, &t, d);
             g.wash.set((0, 0.));
         }
-        if let Some(panel) = &self.info {
-            self.draw_help(g, panel, &t);
-        } else if let Some(n) = &self.profile_dialog {
+        if let Some(n) = &self.profile_dialog {
             g.dim.set(0.);
             self.draw_dialog(g, n, &t);
-        } else if let Some((d, label, Some(start))) = self.tip
+        } else if let Some(&(d, label)) = self.tip.shown()
             && self.popup.is_none()
             && g.visible(d)
         {
-            let f = (start.elapsed().as_secs_f32() / 0.125).min(1.);
+            let f = self.tip.level(now);
             let base = t.bg;
-            let f = hecloop::motion::ease(f);
             let tip = d;
-            g.border(tip, 7, blend(base, t.outline, f), blend(base, t.hover, f));
+            g.surface(
+                tip,
+                Layer::Tip,
+                self.cfg.dark,
+                blend(base, t.outline, f),
+                blend(base, t.hover, f),
+            );
             g.label(tip, label, 14, blend(base, t.fg, f), false, true)
         }
     }
@@ -858,12 +892,7 @@ impl App {
             3 => self.l("Импортировать профиль", "Import profile"),
             _ => self.l("Удалить профиль?", "Delete profile?"),
         };
-        g.fill(
-            rect(d.x - 3, d.y - 2, d.w + 6, d.h + 7),
-            16,
-            if self.cfg.dark { 0x0b0d12 } else { 0x969ca6 },
-        );
-        g.border(d, 14, t.outline, t.card);
+        g.surface(d, Layer::Dialog, self.cfg.dark, t.outline, t.card);
         let offset = if n.deleting() { 36 } else { 0 };
         g.label(
             rect(x + offset, y + 14, 334, 38),
@@ -975,9 +1004,9 @@ impl App {
             } else if i == 1 {
                 if hover { t.hover } else { t.field }
             } else if n.deleting() {
-                action_color(true, hover)
+                action_color(t, true, hover)
             } else if hover {
-                0x4374df
+                t.ink(0x4374df, 0x3b6cd3)
             } else {
                 0x325fcd
             };
@@ -1111,32 +1140,40 @@ fn action_icon(g: &Canvas, i: usize, x: i32, y: i32, ink: u32, face: u32) {
 }
 
 // A single 16 DIP outline shared by settings, the tray and Help.
-pub(super) fn leaf(g: &Canvas, x: i32, y: i32, ink: u32) {
-    let path = [
-        (-5, 4),
-        (-6, 1),
-        (-5, -2),
+pub(super) fn person(g: &Canvas, x: i32, y: i32, ink: u32) {
+    let outline = |pts: &[(i32, i32)]| {
+        for v in pts.windows(2) {
+            g.stroke(
+                (x + v[0].0, y + v[0].1),
+                (x + v[1].0, y + v[1].1),
+                1.5,
+                ink,
+                true,
+            );
+        }
+    };
+    outline(&[
         (-3, -4),
-        (0, -5),
-        (4, -6),
-        (7, -7),
-        (6, 0),
+        (-2, -6),
+        (0, -7),
+        (2, -6),
+        (3, -4),
+        (2, -2),
+        (0, -1),
+        (-2, -2),
+        (-3, -4),
+    ]);
+    outline(&[
+        (-6, 7),
+        (-6, 5),
+        (-5, 3),
+        (-3, 1),
+        (3, 1),
         (5, 3),
-        (3, 5),
-        (0, 6),
-        (-3, 6),
-        (-5, 4),
-    ];
-    for pair in path.windows(2) {
-        g.stroke(
-            (x + pair[0].0, y + pair[0].1),
-            (x + pair[1].0, y + pair[1].1),
-            1.5,
-            ink,
-            true,
-        );
-    }
-    g.stroke((x - 7, y + 7), (x + 3, y - 3), 1.5, ink, true);
+        (6, 5),
+        (6, 7),
+        (-6, 7),
+    ]);
 }
 
 pub(super) fn profile_icon(g: &Canvas, badge: Badge, x: i32, y: i32, c: u32, bg: u32) {
@@ -1216,11 +1253,7 @@ fn draw_edit(g: &Canvas, t: &Theme, label: Rect, v: EditView<'_>) {
 }
 
 pub(super) fn cyan(t: &Theme) -> u32 {
-    if t.card < 0x808080 {
-        0x7dcaff
-    } else {
-        0x146297
-    }
+    t.ink(0x7dcaff, 0x145c90)
 }
 fn tint(t: &Theme) -> u32 {
     blend(t.card, cyan(t), 0.12)
@@ -1290,8 +1323,89 @@ fn category_icon(g: &Canvas, group: hecloop::search::Category, x: i32, y: i32, t
     }
 }
 
+// One stable damage region includes both the previous and the next pill,
+// including antialiased edges. The title never moves on a state change.
+pub(super) fn status_band(card: Rect) -> Rect {
+    rect(card.x + 14, card.y + 7, card.w - 28, 32)
+}
+
+pub(super) struct StatusBadge {
+    pub(super) pill: Rect,
+    pub(super) label: Rect,
+    pub(super) text: &'static str,
+    pub(super) dot: Option<Rect>,
+}
+impl StatusBadge {
+    // The canvas caches measured advances by text and physical font. Reserve
+    // one DIP per side for rounded advances and fractional device coordinates.
+    pub(super) fn fit(g: &Canvas, area: Rect, main: bool, text: &'static str) -> Option<Self> {
+        let (min, padding, lead, size) = if main {
+            (100, 12, 16, 14)
+        } else {
+            (76, 10, 0, 12)
+        };
+        let measured = g.text_width(text, size, true);
+        Self::measured(area, text, measured, (min, padding, lead))
+    }
+    fn measured(
+        area: Rect,
+        text: &'static str,
+        measured: i32,
+        (min, padding, lead): (i32, i32, i32),
+    ) -> Option<Self> {
+        let need = measured.checked_add(2 * padding + lead + 2)?;
+        if measured <= 0 || need > area.w {
+            return None;
+        }
+        let w = need.max(min).min(area.w);
+        let pill = rect(area.x + area.w - w, area.y, w, area.h);
+        let left = pill.x + (w - measured - lead) / 2;
+        let dot = (lead != 0).then(|| rect(left, pill.y + (pill.h - 8) / 2, 8, 8));
+        let label = rect(left + lead - 1, pill.y, measured + 2, pill.h);
+        Some(Self {
+            pill,
+            label,
+            text,
+            dot,
+        })
+    }
+    pub(super) fn paint(&self, g: &Canvas, card: u32, status: u32) {
+        if let Some(dot) = self.dot {
+            g.fill(self.pill, 14, blend(card, status, 0.1));
+            g.fill(dot, 4, status);
+            g.mid(self.label, self.text, 14, status);
+        } else {
+            g.fill(self.pill, 12, blend(card, status, 0.13));
+            g.mid(self.pill, self.text, 12, status);
+        }
+    }
+}
+
+pub(super) fn main_status(
+    g: &Canvas,
+    card: Rect,
+    title: &str,
+    state: usize,
+    en: bool,
+) -> Option<StatusBadge> {
+    let width = g.text_width(title, 17, true);
+    let left = card.x + 42 + if width > 0 { width } else { 125 } + 10;
+    let area = rect(left, card.y + 9, card.x + card.w - 18 - left, 28);
+    let full = tray::tray_status(state, en);
+    let fit = |text| StatusBadge::fit(g, area, true, text);
+    fit(full).or_else(|| {
+        let short = match (state, en) {
+            (2, true) => "Awaiting window",
+            (4, false) => "Ввод запрещён",
+            (5, false) => "Не отпущено",
+            _ => tray::compact_status(state, en),
+        };
+        fit(short).or_else(|| fit(tray::compact_status(state, en)))
+    })
+}
+
 // GDI and DirectWrite must elide at the same character boundary.
-fn fitting_prefix(g: &Canvas, s: &str, size: i32, bold: bool, w: i32) -> usize {
+pub(super) fn fitting_prefix(g: &Canvas, s: &str, size: i32, bold: bool, w: i32) -> usize {
     if g.text_width(s, size, bold) <= w {
         return s.len();
     }
@@ -1313,7 +1427,101 @@ fn fitting_prefix(g: &Canvas, s: &str, size: i32, bold: bool, w: i32) -> usize {
     }
     lo
 }
-fn fit<'a>(g: &Canvas, s: &'a str, size: i32, bold: bool, w: i32) -> std::borrow::Cow<'a, str> {
+// Only multiline details wrap. The single-line ellipsis still uses fitting_prefix.
+pub(super) fn wrap_detail<'a>(
+    text: &'a str,
+    lines: &mut Vec<&'a str>,
+    fit: impl Fn(&str) -> usize,
+) {
+    fn joined(s: &str, n: usize) -> bool {
+        s[..n].ends_with('\u{200d}')
+            || matches!(
+                s[n..].chars().next(),
+                Some(
+                    '\u{0300}'..='\u{036f}'
+                    | '\u{200d}'
+                    | '\u{fe00}'..='\u{fe0f}'
+                    | '\u{1f3fb}'..='\u{1f3ff}',
+                )
+            )
+    }
+    for part in text.split('\n') {
+        let mut s = part.trim();
+        if s.is_empty() {
+            lines.push("");
+        }
+        while !s.is_empty() {
+            let mut n = fit(s);
+            if n == s.len() {
+                lines.push(s);
+                break;
+            }
+            if !s[n..].starts_with(char::is_whitespace)
+                && let Some(space) = s[..n].rfind(char::is_whitespace)
+            {
+                n = space;
+            }
+            while n > 0 && joined(s, n) {
+                n = s[..n].char_indices().next_back().unwrap().0;
+            }
+            if n == 0 {
+                n = s
+                    .char_indices()
+                    .skip(1)
+                    .map(|(i, _)| i)
+                    .find(|&i| !joined(s, i))
+                    .unwrap_or(s.len());
+            }
+            lines.push(s[..n].trim_end());
+            s = s[n..].trim_start();
+        }
+    }
+}
+#[test]
+fn wrap_words_before_splitting_a_long_token() {
+    let wrap = |s: &'static str, w: usize| {
+        let mut rows = Vec::new();
+        wrap_detail(s, &mut rows, |p| {
+            p.char_indices().nth(w).map_or(p.len(), |a| a.0)
+        });
+        rows
+    };
+    assert_eq!(
+        wrap("Written in Rust. Portable.", 12),
+        ["Written in", "Rust.", "Portable."]
+    );
+    assert_eq!(wrap(" A   B\n\n C\r\nD  ", 3), ["A", "B", "", "C", "D"]);
+    assert_eq!(wrap("a\u{301}b", 1), ["a\u{301}", "b"]);
+    assert_eq!(wrap("👩‍💻X", 0), ["👩‍💻", "X"]);
+    for s in [
+        r"C:\Documents\Long-File.ext",
+        "https://example.com/very-long",
+        "Заголовок написан на Rust. Продолжение.",
+        "hector-geek/HecLoop: A lightweight keyboard and mouse automation tool. Written in Rust. Portable. No installation required. and 4 more pages - Personal - Microsoft Edge",
+        "msedge.exe",
+    ] {
+        for width in 0..80 {
+            let v = wrap(s, width);
+            assert!(v.iter().all(|line| !line.is_empty()
+                && line.trim() == *line
+                && line.chars().count() <= width.max(1)));
+            assert_eq!(
+                v.concat().split_whitespace().collect::<String>(),
+                s.split_whitespace().collect::<String>()
+            );
+            if s.contains("Rust.") && width >= 6 {
+                assert!(v.iter().any(|line| line.contains("Rust.")));
+            }
+        }
+    }
+}
+pub(super) fn fit<'a>(
+    g: &Canvas,
+    s: &'a str,
+    size: i32,
+    bold: bool,
+    w: i32,
+) -> std::borrow::Cow<'a, str> {
     if g.text_width(s, size, bold) <= w {
         return s.into();
     }
@@ -1321,85 +1529,100 @@ fn fit<'a>(g: &Canvas, s: &'a str, size: i32, bold: bool, w: i32) -> std::borrow
     format!("{}…", &s[..n]).into()
 }
 
-// Only accent a literal match in the visible text. Aliases need not be visible.
-fn result_text(g: &Canvas, r: Rect, value: &str, query: &str, bold: bool, t: &Theme) {
-    let plain = || g.label(r, value, 14, t.fg, bold, false);
-    if query.is_empty() {
-        return plain();
-    }
-    let lower = value.to_lowercase();
-    let Some(start) = lower.find(query) else {
+// Preserve the matching segment when the usual right-side truncation
+// would hide it. Keep the original font, alignment and row geometry.
+fn result_text(
+    g: &Canvas,
+    r: Rect,
+    value: &str,
+    needle: Option<&str>,
+    size: i32,
+    t: &Theme,
+) -> bool {
+    let bold = size != 13;
+    let center = size == 12;
+    let fg = if size == 14 { t.fg } else { t.dim };
+    let plain = || {
+        let label = fit(g, value, size, bold, r.w);
+        g.label(r, &label, size, fg, bold, center);
+        label != value
+    };
+    let Some(range) = hecloop::search::Index::span(value, needle) else {
         return plain();
     };
-    let end = start + query.len();
-    if value
-        .get(start..end)
-        .is_none_or(|s| s.to_lowercase() != query)
-        || g.text_width(value, 14, bold) > r.w
-    {
+    let (before, matched, after) = (
+        &value[..range.start],
+        &value[range.clone()],
+        &value[range.end..],
+    );
+    let width = |s: &str| g.text_width(s, size, bold);
+    let hit = width(matched);
+    let dots = width("…");
+    let lead = if width(before) + hit + if after.is_empty() { 0 } else { dots } > r.w {
+        "…"
+    } else {
+        before
+    };
+    let tail = fit(g, after, size, bold, r.w - width(lead) - hit);
+    let total = width(lead) + hit + width(&tail);
+    if total > r.w {
         return plain();
     }
-    let mut x = r.x;
-    for (part, c) in [
-        (&value[..start], t.fg),
-        (&value[start..end], t.accent),
-        (&value[end..], t.fg),
-    ] {
-        g.label(rect(x, r.y, r.x + r.w - x, r.h), part, 14, c, bold, false);
-        x += g.text_width(part, 14, bold);
+    let mut x = r.x + if center { (r.w - total) / 2 } else { 0 };
+    for (part, color) in [(lead, fg), (matched, t.accent), (&tail, fg)] {
+        if !part.is_empty() {
+            g.label(
+                rect(x, r.y, r.x + r.w - x, r.h),
+                part,
+                size,
+                color,
+                bold,
+                false,
+            );
+            x += width(part);
+        }
     }
+    lead != before || tail != after
 }
 
+// Main and tray results share an axis. Reserve the checkmark gutter
+// whether or not the row is selected.
+fn result_boxes(
+    row: Rect,
+    left: i32,
+    right: i32,
+    width: i32,
+    two_lines: bool,
+) -> (Rect, Rect, Rect) {
+    let cy = row.y + row.h / 2;
+    let badge = rect(right - width, cy - 11, width, 22);
+    let w = (badge.x - left - 6).max(0);
+    (
+        badge,
+        rect(left, cy - if two_lines { 21 } else { 11 }, w, 22),
+        rect(left, cy, w, 21),
+    )
+}
 impl App {
-    fn draw_picker(&self, g: &Canvas, p: &Popup, t: &Theme, d: Rect) {
+    pub(super) fn draw_picker(&self, g: &Canvas, p: &Popup, t: &Theme, d: Rect) {
         let f = p.field();
         let focused = p.focus == FocusPart::Edit;
-        let result_count = if p.loading {
-            self.l("Обновление…", "Refreshing…").to_owned()
-        } else {
-            format!(
-                "{}  {} / {}",
-                self.l("Результаты", "Results"),
-                p.filtered.len(),
-                p.all.len()
-            )
-        };
-        g.txt(
-            rect(d.x + 14, d.y + 44, d.w - 24, 23),
-            &result_count,
-            12,
-            t.dim,
+        g.border(
+            f,
+            if p.side { 7 } else { 8 },
+            if focused { t.accent } else { t.outline },
+            t.field,
         );
-        if p.list == List::Processes {
-            let b = p.refresh();
-            g.border(b, 8, t.outline, t.field);
-            let angle = if p.loading { p.spin as f32 * 0.35 } else { 0. };
-            let pt = |i: f32| {
-                let a = angle + i * 0.35;
-                (
-                    b.x + 17 + (8. * a.cos()).round() as i32,
-                    b.y + 17 + (8. * a.sin()).round() as i32,
-                )
-            };
-            for i in 0..15 {
-                g.line(pt(i as f32), pt(i as f32 + 1.), 2, t.accent)
-            }
-            let (x, y) = pt(15.);
-            for k in [-1., 1.] {
-                let a = angle + 0.5 * k;
-                g.line(
-                    (x, y),
-                    (x - (6. * a.cos()) as i32, y - (6. * a.sin()) as i32),
-                    2,
-                    t.accent,
-                )
-            }
-        }
-        g.border(f, 7, if focused { t.accent } else { t.outline }, t.field);
         g.border(rect(f.x + 10, f.y + 9, 13, 13), 6, t.dim, t.field);
         g.line((f.x + 21, f.y + 20), (f.x + 25, f.y + 24), 2, t.dim);
         let e = &p.editor;
-        let label = rect(f.x + 35, f.y, f.w - 68, f.h);
+        let count = p.counter();
+        let mut label = rect(f.x + 35, f.y, f.w - 68, f.h);
+        if let Some(text) = count {
+            let w = g.width(&text, 12) + 12;
+            label.w = (label.w - w).max(1);
+            g.mid(rect(p.erase().x - w, f.y, w, f.h), &text, 12, t.dim);
+        }
         draw_edit(
             g,
             t,
@@ -1410,13 +1633,23 @@ impl App {
                 caret: e.caret,
                 anchor: e.anchor,
                 focused,
-                placeholder: p.placeholder(self.cfg.en),
+                placeholder: if p.list == List::Profiles
+                    && e.text.is_empty()
+                    && g.width(p.placeholder(self.cfg.en), 14) >= label.w
+                {
+                    self.l("Поиск…", "Search…")
+                } else {
+                    p.placeholder(self.cfg.en)
+                },
                 size: 14,
             },
         );
-        let clear = self
-            .motion
-            .value(Part::Erase, !e.text.is_empty(), std::time::Instant::now());
+        let clear = if p.side {
+            f32::from(!e.text.is_empty())
+        } else {
+            self.motion
+                .value(Part::Erase, !e.text.is_empty(), std::time::Instant::now())
+        };
         if clear > 0. {
             let x = p.erase().x + 16;
             let y = f.y + 17;
@@ -1433,21 +1666,28 @@ impl App {
             let message = if p.loading {
                 self.l("Загрузка окон…", "Loading windows…")
             } else if p.error {
-                self.l("Не удалось загрузить окна", "Could not load windows")
+                self.l("Не удалось загрузить список", "Could not load applications")
             } else {
                 self.l("Ничего не найдено", "No results found")
             };
-            g.mid(rect(d.x + 10, d.y + 68, d.w - 20, 34), message, 14, t.dim);
+            g.mid(
+                rect(d.x + 10, p.results_y() - 2, d.w - 20, 34),
+                message,
+                14,
+                t.dim,
+            );
         }
-        let query = e.text.trim().to_lowercase();
+        let query = hecloop::search::Query::new(&e.text);
         let mut tip = None;
-        for &(j, header, r) in &p.rows {
-            if r.y + r.h > d.y + d.h - if p.bound { 45 } else { 3 } {
-                break;
-            }
-            let item = &p.all[p.filtered[j]];
-            if let (Some(h), Some(group)) = (header, item.group) {
-                if j != p.top {
+        let viewport = |r: Rect| {
+            let y = r.y.max(d.y + 8);
+            let lower = p.box_.y + p.box_.h - (p.view().y + p.view().h);
+            let end = (r.y + r.h).min(d.y + d.h - lower);
+            rect(r.x, y, r.w, (end - y).max(0))
+        };
+        g.clipped(viewport(p.view()), || {
+            for &(group, h, pinned) in &p.headers {
+                if !pinned {
                     let inset = 11;
                     g.fill(
                         rect(
@@ -1457,7 +1697,7 @@ impl App {
                             SEPARATOR_HEIGHT,
                         ),
                         0,
-                        blend(t.edge, t.dim, 0.45),
+                        blend(t.card, blend(t.edge, t.dim, 0.45), 0.55),
                     )
                 }
                 g.fill(h, 6, tint(t));
@@ -1471,102 +1711,114 @@ impl App {
                     false,
                 );
             }
-            let selected = item.id == p.selected;
-            let hover = p.hover == Some(j);
-            let bg = if selected {
-                t.soft
-            } else if hover {
-                t.hover
-            } else {
-                t.card
-            };
-            if j == p.cursor && p.focus == FocusPart::Results && !selected {
-                g.border(r, 7, blend(bg, t.accent, 0.65), bg)
-            } else if bg != t.card {
-                g.fill(r, 7, bg)
-            }
-            let cy = r.y + r.h / 2;
-            let indent = if item.group.is_some() { 16 } else { 0 };
-            let x = r.x + 19 + indent;
-            let right = r.x + r.w - 33;
-            let mut left = r.x + 13 + indent;
-            if matches!(p.list, List::Profiles | List::Processes) {
-                if p.list == List::Profiles {
-                    profile_icon(g, item.badge, x, cy, t.fg, bg)
-                } else if let Some(icon) = &self.processes[item.id - 1].icon {
-                    g.icon(icon.0, rect(x - 9, cy - 9, 18, 18))
+        });
+        g.clipped(viewport(p.body()), || {
+            for &(j, r) in &p.rows {
+                let item = &p.all[p.filtered[j]];
+                let needle = item.index.highlight(&query);
+                let selected = item.id == p.selected;
+                let hover = p.hover == Some(j);
+                let bg = if selected {
+                    t.soft
+                } else if hover {
+                    t.hover
                 } else {
-                    g.border(rect(x - 9, cy - 7, 18, 14), 2, t.dim, bg);
-                    g.line((x - 8, cy - 3), (x + 8, cy - 3), 1, t.dim);
-                }
-                left += 26;
-                let width = if item.pid.is_empty() {
-                    0
-                } else {
-                    g.width(&item.pid, 12) + 18
+                    t.card
                 };
-                if width > 0 {
-                    g.fill(rect(right - width, cy - 11, width, 22), 5, t.field);
-                    g.mid(
-                        rect(right - width, cy - 11, width, 22),
-                        &item.pid,
-                        12,
-                        t.dim,
+                if j == p.cursor && p.focus == FocusPart::Results && (!selected || p.side) {
+                    g.border(
+                        r,
+                        if p.side { 7 } else { 6 },
+                        blend(bg, t.accent, if self.cfg.dark { 0.65 } else { 0.85 }),
+                        bg,
                     )
+                } else if bg != t.card {
+                    g.fill(r, if p.side { 7 } else { 6 }, bg)
                 }
-                let w = right - width - left - 6;
-                let y = if item.subtitle.is_empty() {
-                    cy - 11
-                } else {
-                    r.y + 4
-                };
-                let name = fit(g, &item.name, 14, true, w);
-                let subtitle = fit(g, &item.subtitle, 13, false, w);
-                result_text(g, rect(left, y, w, 22), &name, &query, true, t);
-                g.txt(rect(left, r.y + 25, w, 21), &subtitle, 13, t.dim);
-                if hover && (name != item.name || subtitle != item.subtitle) {
-                    tip = Some((item, cy))
-                }
-            } else {
-                if let Some(src @ (Source::Button(_) | Source::WheelUp | Source::WheelDown)) =
-                    p.list.catalog().and_then(|c| c.source(item.id))
-                {
-                    mouse_icon(g, src, x, cy, t.fg, bg);
-                    left += 26;
-                }
-                if !query.is_empty()
-                    && let Some(group) = item.group
-                {
-                    let name = group.title(self.cfg.en);
-                    let w = g.width(name, 12) + 5;
-                    if right - left > w + g.width(&item.name, 14) + 10 {
-                        g.txt(rect(right - w, r.y, w, r.h), name, 12, t.dim)
+                let cy = r.y + r.h / 2;
+                let indent = if item.group.is_some() { 16 } else { 0 };
+                let x = r.x + 19 + indent;
+                let right = r.x + r.w - 33;
+                let mut left = r.x + 13 + indent;
+                if matches!(p.list, List::Profiles | List::Processes) {
+                    if p.list == List::Profiles {
+                        profile_icon(g, item.badge, x, cy, t.fg, bg)
+                    } else if let Some(icon) = self
+                        .processes
+                        .get(item.id - 1)
+                        .and_then(|entry| entry.icon.as_ref())
+                    {
+                        g.icon(icon.0, rect(x - 9, cy - 9, 18, 18))
+                    } else {
+                        g.border(rect(x - 9, cy - 7, 18, 14), 2, t.dim, bg);
+                        g.line((x - 8, cy - 3), (x + 8, cy - 3), 1, t.dim);
                     }
+                    left += 26;
+                    let width = if item.pid.is_empty() {
+                        0
+                    } else {
+                        g.text_width(&item.pid, 12, true) + 18
+                    };
+                    let (pid, title, subtitle) =
+                        result_boxes(r, left, right, width, !item.subtitle.is_empty());
+                    if width > 0 {
+                        g.fill(pid, 5, t.field);
+                        g.mid(pid, &item.pid, 12, if selected { t.accent } else { t.dim });
+                    }
+                    let clipped = result_text(g, title, &item.name, needle, 14, t);
+                    let sub_clipped = !item.subtitle.is_empty()
+                        && result_text(g, subtitle, &item.subtitle, needle, 13, t);
+                    if !p.side && hover && (clipped || sub_clipped) {
+                        tip = Some((item, cy))
+                    }
+                } else {
+                    if let Some(src @ (Source::Button(_) | Source::WheelUp | Source::WheelDown)) =
+                        p.list.catalog().and_then(|c| c.source(item.id))
+                    {
+                        mouse_icon(g, src, x, cy, t.fg, bg);
+                        left += 26;
+                    }
+                    if !p.side
+                        && !query.empty()
+                        && let Some(group) = item.group
+                    {
+                        let name = group.title(self.cfg.en);
+                        let w = g.width(name, 12) + 5;
+                        if right - left > w + g.width(&item.name, 14) + 10 {
+                            g.txt(rect(right - w, r.y, w, r.h), name, 12, t.dim)
+                        }
+                    }
+                    result_text(
+                        g,
+                        rect(left, r.y, right - left, r.h),
+                        &item.name,
+                        needle,
+                        14,
+                        t,
+                    );
                 }
-                result_text(
-                    g,
-                    rect(left, r.y, right - left, r.h),
-                    &item.name,
-                    &query,
-                    false,
-                    t,
-                );
+                if selected {
+                    check(g, r.x + r.w - 18, cy, t.accent)
+                }
             }
-            if selected {
-                check(g, r.x + r.w - 18, cy, t.accent)
-            }
-        }
+        });
         if p.bound {
             let mut r = p.footer();
-            r.y += d.h - p.box_.h;
+            if !p.upwards() {
+                r.y += d.h - p.box_.h;
+            }
             g.fill(rect(r.x, r.y - 4, r.w, 1), 0, t.edge);
             if p.focus == FocusPart::Clear {
                 g.border(r, 6, t.accent, t.soft)
             }
-            g.mid(r, self.l("Снять привязку", "Clear selection"), 14, t.accent);
+            g.mid(r, self.l("Сбросить выбор", "Clear selection"), 14, t.accent);
         }
         if p.limit() > 0 {
             let mut thumb = p.scroll();
+            if thumb.y < d.y + 6 {
+                thumb.h -= d.y + 6 - thumb.y;
+                thumb.y = d.y + 6;
+            }
             thumb.h = thumb.h.min(d.y + d.h - 6 - thumb.y);
             if thumb.h > 0 {
                 g.fill(thumb, 3, t.dim)
@@ -1575,21 +1827,22 @@ impl App {
         if let Some((item, cy)) = tip {
             let area = p.detail_area(&self.layout);
             let mut lines = Vec::new();
-            for mut s in [item.name.as_str(), item.subtitle.as_str()] {
-                while !s.is_empty() {
-                    let cut = fitting_prefix(g, s, 13, false, area.w - 22);
-                    if cut == 0 {
-                        break;
-                    }
-                    lines.push(&s[..cut]);
-                    s = &s[cut..]
+            for value in [&item.name, &item.subtitle] {
+                if !value.is_empty() {
+                    wrap_detail(value, &mut lines, |s| {
+                        fitting_prefix(g, s, 13, false, area.w - 22)
+                    });
                 }
             }
             let height = (lines.len() as i32 * 18 + 12).min(area.h);
             let y = (cy - height / 2).clamp(area.y, area.y + area.h - height);
             let r = rect(area.x, y, area.w, height);
             p.last_tip.set(Some(r));
-            g.border(r, 6, t.outline, t.field);
+            if p.side {
+                g.border(r, 6, t.outline, t.field);
+            } else {
+                g.surface(r, Layer::Tip, self.cfg.dark, t.outline, t.field);
+            }
             for (i, s) in lines.iter().take(((height - 12) / 18) as usize).enumerate() {
                 g.txt(
                     rect(r.x + 10, y + 6 + i as i32 * 18, r.w - 20, 18),
@@ -1600,4 +1853,70 @@ impl App {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn result_blocks_share_the_icon_and_selection_axis() {
+    for w in [330, 370, 402, 540] {
+        for width in [0, 49, 96, 122] {
+            for two in [true, false] {
+                let row = rect(7, 71, w - 22, 50);
+                let y = row.y + 25;
+                let (pid, name, sub) =
+                    result_boxes(row, row.x + 39, row.x + row.w - 33, width, two);
+                assert_eq!(pid.y + pid.h / 2, y);
+                assert_eq!(
+                    name.y + if two { sub.y + sub.h } else { name.y + name.h },
+                    2 * y
+                );
+                assert_eq!(name.x + name.w + 6, pid.x);
+                assert!(name.x > row.x + 19 + 9 && pid.x + pid.w < row.x + row.w - 18);
+                assert!(name.w > 0);
+                for dpi in [96, 106, 120, 130, 144, 168, 192] {
+                    let scale = dpi as f32 / 96.;
+                    for b in [pid, rect(row.x + 10, y - 9, 18, 18), row] {
+                        let px = b.scaled(scale);
+                        assert!(
+                            (2 * px.y + px.h - 2 * (y as f32 * scale).round() as i32).abs() <= 1
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn assert_main_status_fits(g: &Canvas, state: usize, en: bool) {
+    // Retain the former 128 DIP constraint as a narrow-slot test.
+    let title = if en {
+        "Controls"
+    } else {
+        "Управление"
+    };
+    let w = 42 + g.text_width(title, 17, true) + 10 + 18 + 129 + 40;
+    let badge = main_status(g, rect(0, 0, w, 60), title, state, en).unwrap();
+    let text = badge.text;
+    let width = g.text_width(text, 14, true);
+    assert!(
+        (1..=128).contains(&width),
+        "{text:?} at {}x: {width} DIP",
+        g.scale
+    );
+    let full = tray::tray_status(state, en);
+    if g.text_width(full, 14, true) <= 127 {
+        assert_eq!(text, full);
+    }
+}
+
+#[test]
+fn badge_limits_reject_invalid_metrics_and_use_only_available_space() {
+    let fit = |w, n| StatusBadge::measured(rect(0, 0, w, 28), "test", n, (100, 12, 16));
+    assert!(fit(0, 10).is_none());
+    assert!(fit(128, 0).is_none());
+    assert!(fit(128, i32::MAX).is_none());
+    assert!(fit(128, 640).is_none());
+    assert_eq!(fit(85, 24).unwrap().pill.w, 85);
+    assert_eq!(fit(280, 130).unwrap().pill.w, 172);
 }

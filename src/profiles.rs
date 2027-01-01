@@ -38,7 +38,7 @@ impl Binding {
 }
 pub const SLOTS: usize = 24;
 pub const MAX_MS: u32 = 600_000;
-pub const MIN_KEY_INTERVAL_MS: u32 = 500;
+pub const MIN_KEY_INTERVAL_MS: u32 = 400;
 pub const SNAPSHOT_VERSION: u8 = 5;
 pub const MIN_ACTION_ROWS: usize = 1;
 pub const DEFAULT_ACTION_ROWS: usize = 9;

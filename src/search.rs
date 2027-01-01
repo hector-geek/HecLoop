@@ -84,12 +84,62 @@ fn alternate(s: &str) -> Option<String> {
     )
 }
 
+fn gap_char(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '_' | '-' | '‑' | '–' | '—' | '‐')
+}
+
+// Keep the byte offsets of the original characters, including lowercasing
+// expansions. A match must not split an expansion or leave a trailing accent.
+fn source_span(text: &str, needle: &str) -> Option<std::ops::Range<usize>> {
+    if needle.is_empty() {
+        return None;
+    }
+    let mut flat = String::with_capacity(text.len());
+    let mut offsets = Vec::with_capacity(text.len());
+    for (at, c) in text.char_indices() {
+        if !gap_char(c) {
+            offsets.push((flat.len(), at, at + c.len_utf8()));
+            flat.extend(c.to_lowercase());
+        }
+    }
+    if flat.is_empty() && text.trim() == needle {
+        let i = text.len() - text.trim_start().len();
+        return Some(i..i + needle.len());
+    }
+    let start = flat.find(needle)?;
+    let end = start + needle.len();
+    let first = offsets.binary_search_by_key(&start, |p| p.0).ok()?;
+    let last = if end == flat.len() {
+        offsets.len()
+    } else {
+        offsets.binary_search_by_key(&end, |p| p.0).ok()?
+    };
+    let from = offsets[first].1;
+    let mut to = offsets[last - 1].2;
+    for c in text[to..].chars() {
+        if !combining(c) {
+            break;
+        }
+        to += c.len_utf8();
+    }
+    if text[from..].starts_with(combining)
+        || text[..from].ends_with('\u{200d}')
+        || text[to..].starts_with('\u{200d}')
+    {
+        return None;
+    }
+    Some(from..to)
+}
+fn combining(c: char) -> bool {
+    matches!(c,'\u{0300}'..='\u{036f}'|'\u{1ab0}'..='\u{1aff}'|'\u{1dc0}'..='\u{1dff}'|'\u{20d0}'..='\u{20ff}'|'\u{fe00}'..='\u{fe0f}'|'\u{fe20}'..='\u{fe2f}')
+}
+
 fn normalized(s: &str) -> String {
     let lower = s.trim().to_lowercase();
     let mut out = String::with_capacity(lower.len());
     let mut gap = false;
     for c in lower.chars() {
-        if c.is_whitespace() || matches!(c, '_' | '-' | '‑' | '–' | '—' | '‐') {
+        if gap_char(c) {
             gap = !out.is_empty();
         } else {
             if gap {
@@ -432,6 +482,25 @@ impl Index {
             .any(|t| t.score(q).is_some_and(|s| s <= 2))
             .then_some(5)
     }
+    // Use the same winning layout as rank. A hidden alias or category
+    // does not imply a match in the displayed label.
+    pub fn highlight<'a>(&self, q: &'a Query) -> Option<&'a str> {
+        if q.empty() {
+            return None;
+        }
+        let rank = self.rank(q)?;
+        if rank % 6 >= 4 {
+            return None;
+        }
+        Some(if rank >= 6 {
+            &q.other.as_ref()?.compact
+        } else {
+            &q.primary.compact
+        })
+    }
+    pub fn span(text: &str, needle: Option<&str>) -> Option<std::ops::Range<usize>> {
+        source_span(text, needle?)
+    }
     pub fn rank(&self, q: &Query) -> Option<u8> {
         if q.empty() {
             return Some(0);
@@ -686,4 +755,26 @@ mod tests {
             assert_eq!(Badge::for_profile(&binding, "P2 • D4"), expected);
         }
     }
+}
+
+#[test]
+fn visible_ranges_use_source_bytes_and_winning_layout() {
+    let idx = Index::process("Receiver.exe", "Cafe\u{301} — Testing", 7123);
+    for (q, field, want) in [
+        ("ecei", "Receiver.exe", "ecei"),
+        ("PID 71", "PID 7123", "PID 71"),
+        ("усуш", "Receiver.exe", "ecei"),
+        ("cafe", "Cafe\u{301} — Testing", "Cafe\u{301}"),
+        ("test", "Cafe\u{301} — Testing", "Test"),
+    ] {
+        let query = Query::new(q);
+        let range = Index::span(field, idx.highlight(&query)).unwrap();
+        assert_eq!(&field[range], want);
+    }
+    let mouse = Index::key(Catalog::Action, 111, true).unwrap();
+    assert!(mouse.highlight(&Query::new("лкм")).is_none());
+    assert_eq!(source_span("İzmir  test", "test"), Some(8..12));
+    assert_eq!(source_span("İ", "i"), None);
+    assert_eq!(source_span("A —  B", "ab"), Some(0..8));
+    assert_eq!(source_span("🧑‍💻", "💻"), None);
 }

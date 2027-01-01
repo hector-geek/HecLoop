@@ -20,7 +20,7 @@ fn indices_and_migration() {
     assert!(p.rows.iter().all(|r| !r.on));
     for k in 0..KEYS.len() {
         for ms in [
-            1, 2, 5, 9, 10, 16, 33, 50, 100, 234, 500, 1000, 5000, 600000,
+            1, 2, 5, 9, 10, 16, 33, 50, 100, 234, 400, 500, 1000, 5000, 600000,
         ] {
             let mut q = p.clone();
             q.rows[9].key = k;
@@ -863,16 +863,16 @@ fn known_legacy_choices_are_repairable_and_unknown_ids_fail_closed() {
 
 #[test]
 fn temporary_floor_never_changes_the_saved_value() {
-    for ms in [1, 50, 100, 250, 499, 500, 750, 1000, MAX_MS] {
+    for ms in [1, 50, 100, 250, 399, 400, 401, 500, 750, 1000, MAX_MS] {
         let mut row = Row {
             ms,
             ..Row::default()
         };
         assert_eq!(row.effective_ms(false), ms);
-        assert_eq!(row.effective_ms(true), ms.max(500));
+        assert_eq!(row.effective_ms(true), ms.max(400));
         assert_eq!(
             parse_interval(&ms.to_string(), true),
-            (ms >= 500).then_some(ms)
+            (ms >= 400).then_some(ms)
         );
         assert_eq!(parse_interval(&ms.to_string(), false), Some(ms));
         row.hold = true;
@@ -906,6 +906,8 @@ fn low_load_profiles_duplicate_round_trip_and_revert() {
         let mut c = Config::default();
         c.edit().target = binding;
         c.edit().rows[0].ms = 1;
+        c.edit().rows[1].ms = 400;
+        c.edit().rows[2].ms = 500;
         let old = c.encode();
         let tkc = c.active().export();
         assert!(!Profile::import(&tkc).unwrap().low_load_mode_enabled);
@@ -930,6 +932,16 @@ fn low_load_profiles_duplicate_round_trip_and_revert() {
         assert_eq!(restored.active().rows[0].ms, 750);
         restored.delete();
         assert!(restored.active().low_load_mode_enabled);
+        for (row, ms, bounds) in [
+            (0, 1, (400, 480)),
+            (1, 400, (400, 480)),
+            (2, 500, (400, 600)),
+        ] {
+            let saved = restored.active().rows[row];
+            assert_eq!(saved.ms, ms);
+            assert_eq!(interval_bounds(saved.ms), bounds);
+            assert_eq!(saved.effective_ms(false), ms);
+        }
         restored.edit().low_load_mode_enabled = false;
         assert_eq!(restored.active().export(), tkc);
         assert_eq!(restored.encode(), old);
@@ -983,7 +995,7 @@ fn late_wake_rebases_once_and_standard_mode_keeps_the_full_range() {
         e.tick(&mut s, 1000);
         assert_eq!(s.sent.len(), 1);
     }
-    for ms in [1, 500, 600000] {
+    for ms in [1, 400, 500, 600000] {
         e.start(repeats(1, ms), 1000, 0);
         s.t = i64::from(ms) - 1;
         s.sent.clear();
@@ -1021,7 +1033,7 @@ fn low_load_spacing_handles_repeated_keys_holds_and_release_failures() {
             assert!(t - prev >= i64::from(GLOBAL_MIN_GAP_MS));
             prev = t;
             if let Some(old) = last[key].replace(t) {
-                assert!(t - old >= 500);
+                assert!(t - old >= 400);
             }
         }
     }
@@ -1052,7 +1064,7 @@ fn million_events_through_the_engine_with_virtual_time() {
                 if mixed {
                     for (i, row) in rows.iter_mut().enumerate() {
                         row.ms = [
-                            1, 50, 100, 250, 499, 500, 501, 750, 1000, 2000, 444, 555, 666, 777,
+                            1, 50, 100, 250, 399, 400, 401, 750, 1000, 2000, 499, 500, 501, 777,
                             888,
                         ][i];
                     }
@@ -1085,7 +1097,7 @@ fn million_events_through_the_engine_with_virtual_time() {
                             assert!(s.t - prev >= gap);
                             prev = s.t;
                             if let Some(t) = last[key].replace(s.t) {
-                                assert!(s.t - t >= 500);
+                                assert!(s.t - t >= 400);
                             }
                         }
                         assert!(wake - serviced[key] <= 2500);
@@ -1136,7 +1148,7 @@ fn rapid_sessions_cancel_deadlines_and_release_only_owned_holds() {
         let next = engine.tick(&mut sink, 1000).1.unwrap();
         if low {
             assert_eq!(next, sink.t + 16); // held mouse watchdog
-            sink.t += 575;
+            sink.t += 480;
         } else {
             sink.t = next;
         }
@@ -1329,7 +1341,7 @@ fn low_load_follows_target_without_modifying_preference() {
                     assert_eq!(p.rows[0].ms, 100);
                     assert_eq!(
                         p.rows[0].effective_ms(p.low_load()),
-                        if prior || *forced { 500 } else { 100 }
+                        if prior || *forced { 400 } else { 100 }
                     );
                 }
                 p.choose_target(Manual("Client.exe".into()), true);
@@ -1583,4 +1595,112 @@ fn fixed_header_and_activation_spacing_at_every_count() {
             }
         }
     }
+}
+
+#[test]
+fn refined_panels_share_the_baseline_and_distribute_space() {
+    use hecloop::layout::{Control::Setting, Layout};
+    for dpi in [96, 120, 144, 168, 192] {
+        for (w, h) in [
+            (960, 700),
+            (1280, 900),
+            (1440, 960),
+            (1920, 1048),
+            (2560, 1600),
+            (3840, 2160),
+        ] {
+            for n in 1..=15 {
+                let l = Layout::for_rows(w, h, dpi, n);
+                assert_eq!(l.left.y + l.left.h, l.settings.y + l.settings.h);
+                let row = |i| l.at(Setting(i));
+                let pad = l.groups[0].y - l.settings.y;
+                assert_eq!(pad, l.settings.y + l.settings.h - row(7).y - row(7).h);
+                for i in 0..8 {
+                    let r = row(i);
+                    assert!((r.h - row(0).h).abs() <= 1 && r.h >= 24);
+                    if i % 4 != 3 {
+                        assert_eq!(r.y + r.h, row(i + 1).y);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn stable_version_boundaries() {
+    use hecloop::update::{CURRENT, version};
+    let current = version(CURRENT).unwrap();
+    assert_eq!(current, version("3.6.0").unwrap());
+    for before in ["3.4.1", "3.5.0", "3.5.1"] {
+        assert!(version(before).unwrap() < current);
+    }
+    for (a, b) in [
+        ("3.6.0", "3.6.1"),
+        ("3.6.0", "3.7.0"),
+        ("3.6.0", "4.0.0"),
+        ("3.9.0", "3.10.0"),
+        ("3.6.9", "3.6.10"),
+    ] {
+        assert!(version(a).unwrap() < version(b).unwrap());
+    }
+    for invalid in [
+        "",
+        "3.6",
+        "3.6.0-rc",
+        "v3.6.0",
+        "3.6.0.0",
+        "3.6.01",
+        "3.6.65536",
+    ] {
+        assert!(version(invalid).is_err());
+    }
+}
+#[test]
+fn stable_api_requires_a_newer_published_tag() {
+    use hecloop::update::*;
+    use serde_json::json;
+    for raw in [
+        "3.4.1", "3.5.0", "3.5.1", "3.6.0", "3.6.1", "3.7.0", "4.0.0",
+    ] {
+        let v = version(raw).unwrap();
+        let assets: Vec<_> = [MANIFEST, SIGNATURE, EXE]
+            .map(|name| json!({"name":name,"state":"uploaded","browser_download_url":url(v,name)}))
+            .into();
+        let mut doc = json!({"draft":false,"prerelease":false,"published_at":"2026-01-01T00:00:00Z","tag_name":format!("v{v}"),"assets":assets});
+        assert_eq!(
+            latest(doc.to_string().as_bytes()),
+            Ok((v > version(CURRENT).unwrap()).then_some(v))
+        );
+        for tag in ["", "v3.6", "v4.0.0-rc", "4.0.0"] {
+            doc["tag_name"] = json!(tag);
+            assert_eq!(latest(doc.to_string().as_bytes()), Err(Error::Invalid));
+        }
+    }
+}
+
+#[test]
+fn snapshot_remains_independent_of_application_version() {
+    let mut config = Config {
+        rect: [64, 72, 1200, 780],
+        dark: false,
+        en: true,
+        top: true,
+        tray: true,
+        ..Config::default()
+    };
+    let mut profile = Profile::new("Проверка Ω");
+    profile.choose_target(Binding::Manual("Window.exe".into()), false);
+    profile.rows.resize(15, Row::EMPTY);
+    profile.rows[0].ms = 501;
+    profile.rows[0].hold = true;
+    profile.rows[0].on = true;
+    profile.hot = 2;
+    config.profiles[1] = Some(profile);
+    config.current = 1;
+    let bytes = config.encode();
+    assert_eq!(&bytes[..4], b"TKC3");
+    let restored = Config::decode(&bytes).unwrap();
+    assert_eq!(restored, config);
+    assert_eq!(restored.encode(), bytes);
 }

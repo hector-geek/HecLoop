@@ -22,5 +22,5 @@
 
 ## Version history
 
-- [HecLoop 3.5.0 release notes](releases/3.5.0.md)
+- [HecLoop 3.6.0 release notes](releases/3.6.0.md)
 - [Changelog](../CHANGELOG.md)

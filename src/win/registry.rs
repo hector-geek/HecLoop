@@ -195,8 +195,11 @@ fn recover(current: Option<&[u8]>, previous: Option<&[u8]>) -> Result<Config, ()
 }
 pub struct Store {
     key: Key,
+    legacy_copy: Option<(Vec<u8>, startup::Identity)>,
     base: Option<Vec<u8>>,
     pub warning: bool,
+    pub screen: Option<placement::Screen>,
+    pending: Option<Vec<u8>>,
 }
 // Probe without creating a snapshot while 3.0.1 may still be editing it.
 pub fn single_instance() -> Result<bool, ()> {
@@ -220,7 +223,27 @@ pub fn single_instance() -> Result<bool, ()> {
 }
 impl Store {
     pub fn open() -> Result<(Self, Config), ()> {
-        Self::read(CURRENT, V3, r"Software\TenKeyClicker")
+        let (mut store, cfg) = Self::read(CURRENT, V3, r"Software\TenKeyClicker")?;
+        store.screen = store
+            .key
+            .get("WindowDisplay", REG_BINARY)
+            .ok()
+            .flatten()
+            .and_then(|bytes| placement::Screen::decode(&bytes, cfg.rect));
+        Ok((store, cfg))
+    }
+    pub fn note_display(&mut self, screen: placement::Screen, r: [i32; 4]) {
+        self.pending = Some(screen.encode(r));
+        self.screen = Some(screen);
+    }
+    fn finish_display(&mut self) -> Result<(), SaveError> {
+        if let Some(data) = &self.pending {
+            self.key
+                .set("WindowDisplay", REG_BINARY, data)
+                .map_err(|_| SaveError::Storage)?;
+            self.pending = None;
+        }
+        Ok(())
     }
     fn read(current: &str, previous: &str, legacy: &str) -> Result<(Self, Config), ()> {
         let lock = WriteLock::acquire()?;
@@ -228,6 +251,9 @@ impl Store {
         let base = k.get("Current", REG_BINARY)?;
         let mut store = Self {
             key: k,
+            legacy_copy: None,
+            screen: None,
+            pending: None,
             base,
             warning: false,
         };
@@ -301,7 +327,7 @@ impl Store {
     }
     pub fn save(&mut self, c: &Config) -> Result<(), SaveError> {
         let new = c.encode();
-        if self.base.as_ref() == Some(&new) {
+        if self.base.as_ref() == Some(&new) && self.pending.is_none() {
             return Ok(());
         }
         if Config::decode(&new).as_ref() != Some(c) {
@@ -325,6 +351,9 @@ impl Store {
                 _ => SaveError::Conflict,
             });
         }
+        if current.as_ref() == Some(&new) {
+            return self.finish_display();
+        }
         if let Some(valid) = self.base.as_ref().filter(|b| Config::decode(b).is_some()) {
             self.key.snapshot("Previous", valid)?
         } else if self.base.is_none() {
@@ -332,23 +361,15 @@ impl Store {
         }
         self.key.snapshot("Current", &new)?;
         self.base = Some(new);
-        Ok(())
+        self.finish_display()
     }
 }
-fn command() -> Result<Vec<u8>, ()> {
-    let p = std::env::current_exe().map_err(|_| ())?;
-    let s: Vec<u16> = std::iter::once(34)
-        .chain(p.as_os_str().encode_wide())
-        .chain([34, 0])
-        .collect();
-    if s.len() > 260 {
-        return Err(());
-    }
-    Ok(s.into_iter().flat_map(u16::to_le_bytes).collect())
-}
+mod startup;
+pub use startup::{Startup, StartupEvents};
+use startup::{command, permitted, restricted};
 // A 3.0.1 startup value contains just a quoted absolute executable path.
 // Do not copy an arbitrary command, arguments or a foreign program into Run.
-fn old_command(data: &[u8]) -> bool {
+fn old_command(data: &[u8], current: &std::path::Path) -> bool {
     if !data.len().is_multiple_of(2) {
         return false;
     }
@@ -362,12 +383,9 @@ fn old_command(data: &[u8]) -> bool {
     let Some(path) = value.strip_prefix('"').and_then(|v| v.strip_suffix("\"\0")) else {
         return false;
     };
-    !path.contains(['"', '\0'])
-        && std::path::Path::new(path).is_absolute()
-        && path
-            .rsplit(['\\', '/'])
-            .next()
-            .is_some_and(|x| x.eq_ignore_ascii_case("TenKeyClicker.exe"))
+    // The 3.0.1 registration belongs to this portable installation only
+    // when the entire quoted sibling path matches. Never follow a foreign Run entry.
+    !path.contains(['"', '\0']) && owns(data, &current.with_file_name("TenKeyClicker.exe"))
 }
 fn remove_value(key: &Key, name: &str) -> Result<(), ()> {
     match unsafe { RegDeleteValueW(key.0, wide(name).as_ptr()) } {
@@ -388,7 +406,9 @@ impl Store {
         if let Some(read) = Key::open(path, false)?
             && let Some(old) = read.get(OLD_RUN, REG_SZ)?
         {
-            if !old_command(&old) {
+            if !old_command(&old, &std::env::current_exe().map_err(|_| ())?)
+                || (path == RUN && (restricted()? || !permitted(OLD_RUN)? || !permitted(APP)?))
+            {
                 return Err(());
             }
             let dest = command()?;
@@ -397,13 +417,21 @@ impl Store {
             if present.as_ref().is_some_and(|v| v != &dest) {
                 return Err(());
             }
+            if k.get(OLD_RUN, REG_SZ)?.as_ref() != Some(&old)
+                || k.get(APP, REG_SZ)? != present
+                || (path == RUN && (restricted()? || !permitted(OLD_RUN)? || !permitted(APP)?))
+            {
+                return Err(());
+            }
             if present.is_none() && k.set(APP, REG_SZ, &dest).is_err() {
                 if k.get(APP, REG_SZ)?.as_ref() == Some(&dest) {
                     remove_value(&k, APP)?;
                 }
                 return Err(());
             }
-            if k.get(OLD_RUN, REG_SZ)?.as_ref() != Some(&old) || remove_value(&k, OLD_RUN).is_err()
+            if k.get(APP, REG_SZ)?.as_ref() != Some(&dest)
+                || k.get(OLD_RUN, REG_SZ)?.as_ref() != Some(&old)
+                || remove_value(&k, OLD_RUN).is_err()
             {
                 if present.is_none() && k.get(APP, REG_SZ)?.as_ref() == Some(&dest) {
                     remove_value(&k, APP)?;
@@ -414,29 +442,91 @@ impl Store {
         self.key.set(DONE, REG_DWORD, &1u32.to_le_bytes())
     }
 }
-pub fn startup() -> bool {
-    if let Ok(Some(k)) = Key::open(RUN, false)
-        && let Ok(Some(v)) = k.get(APP, REG_SZ)
-    {
-        return command().as_ref() == Ok(&v);
+// StartupApproved is owned by Explorer. Unknown formats must never be interpreted as consent.
+fn approval(data: &[u8]) -> Result<bool, ()> {
+    match data {
+        [2 | 6, 0, 0, 0, ..] if data.len() == 12 => Ok(true),
+        [3 | 7, 0, 0, 0, ..] if data.len() == 12 => Ok(false),
+        _ => Err(()),
     }
-    false
 }
-pub fn set_startup(on: bool) -> Result<(), ()> {
-    let _lock = WriteLock::acquire()?;
-    let k = Key::open(RUN, true)?.ok_or(())?;
-    if on {
-        if k.get(OLD_RUN, REG_SZ)?.is_some() {
-            return Err(());
-        }
-        return k.set(APP, REG_SZ, &command()?);
+fn owns(raw: &[u8], exe: &std::path::Path) -> bool {
+    if raw.is_empty() || !raw.len().is_multiple_of(2) {
+        return false;
     }
-    if !startup() {
-        return Err(());
+    let words: Vec<_> = raw
+        .chunks_exact(2)
+        .map(|x| u16::from_le_bytes([x[0], x[1]]))
+        .collect();
+    let Ok(text) = String::from_utf16(&words) else {
+        return false;
+    };
+    let entry = text
+        .strip_suffix('\0')
+        .unwrap_or(&text)
+        .trim_matches([' ', '\t']);
+    let path = entry
+        .strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .unwrap_or(entry);
+    if path.contains(['"', '\0']) || !std::path::Path::new(path).is_absolute() {
+        return false;
     }
-    remove_value(&k, APP)
+    // Compare the entire path, never just the basename or the command's prefix.
+    let Some(actual) = exe.to_str() else {
+        return false;
+    };
+    let normalize = |p: &str| p.strip_prefix(r"\\?\").unwrap_or(p).replace('/', r"\");
+    let (a, b) = (normalize(path), normalize(actual));
+    if a == b {
+        return true;
+    }
+    // Don't resolve arbitrary network entries or follow a link to another copy.
+    if a.starts_with(r"\\") || a.to_lowercase() != b.to_lowercase() {
+        return false;
+    }
+    matches!((std::fs::canonicalize(a),std::fs::canonicalize(b)),(Ok(x),Ok(y)) if x==y)
 }
-
+#[test]
+fn startup_identity_and_policy() {
+    let exe = std::path::Path::new(r"C:\Тест 1\HecLoop (1).exe");
+    let data = |v: &str| {
+        v.encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>()
+    };
+    for path in [
+        r"C:\Тест 1\HecLoop (1).exe",
+        r#""C:\Тест 1\HecLoop (1).exe""#,
+        r"\\?\C:\Тест 1\HecLoop (1).exe",
+    ] {
+        assert!(owns(&data(path), exe));
+        assert!(owns(&data(&format!("{path}\0")), exe));
+    }
+    for path in [
+        r"D:\Тест 1\HecLoop (1).exe",
+        r"C:\Temp\HecLoop (1).exe",
+        r"C:\Тест 1\HecLoop.exe",
+        r#""C:\Тест 1\HecLoop (1).exe" /install"#,
+        "C:\\Тест 1\\HecLoop (1).exe\0x",
+        "HecLoop (1).exe",
+    ] {
+        assert!(!owns(&data(path), exe));
+    }
+    for n in 0..10 {
+        let mut bytes = [0; 12];
+        bytes[0] = n;
+        assert_eq!(
+            approval(&bytes),
+            match n {
+                2 | 6 => Ok(true),
+                3 | 7 => Ok(false),
+                _ => Err(()),
+            }
+        );
+    }
+    assert!(approval(&[2]).is_err())
+}
 // Independent values preserve the TKC3 format and allow old profiles to round-trip.
 pub fn auto_updates() -> bool {
     Key::open(CURRENT, false)
@@ -609,6 +699,7 @@ pub(super) mod migration_tests {
         let site = Sandbox::new();
         let (mut db, mut cfg) = site.read().unwrap();
         cfg.edit().rows[0].ms = 1;
+        cfg.edit().rows[1].ms = 500;
         db.save(&cfg).unwrap();
         let old = cfg.encode();
         cfg.edit().low_load_mode_enabled = true;
@@ -616,7 +707,8 @@ pub(super) mod migration_tests {
         assert_eq!(db.key.get("Previous", REG_BINARY).unwrap().unwrap(), old);
         let (mut db, mut recovered) = site.read().unwrap();
         assert_eq!(recovered, cfg);
-        assert_eq!(recovered.active().rows[0].effective_ms(true), 500);
+        assert_eq!(recovered.active().rows[0].effective_ms(true), 400);
+        assert_eq!(recovered.active().rows[1].effective_ms(true), 500);
         recovered.edit().low_load_mode_enabled = false;
         db.save(&recovered).unwrap();
         assert_eq!(site.read().unwrap().1.encode(), old);
@@ -705,12 +797,22 @@ pub(super) mod migration_tests {
         assert!(store.migrate_run(&path).is_err());
         assert_eq!(run.get(OLD_RUN, REG_SZ).unwrap(), Some(other));
         assert!(run.get(APP, REG_SZ).unwrap().is_none());
-        run.set(
-            OLD_RUN,
-            REG_SZ,
-            &bytes(r#""C:\Demo App\TenKeyClicker.exe""#),
-        )
-        .unwrap();
+        let foreign = bytes(r#""C:\Demo App\TenKeyClicker.exe""#);
+        run.set(OLD_RUN, REG_SZ, &foreign).unwrap();
+        assert!(store.migrate_run(&path).is_err());
+        assert_eq!(run.get(OLD_RUN, REG_SZ).unwrap(), Some(foreign));
+        assert!(run.get(APP, REG_SZ).unwrap().is_none());
+        let sibling = std::env::current_exe()
+            .unwrap()
+            .with_file_name("TenKeyClicker.exe");
+        let local = bytes(&format!(r#""{}""#, sibling.display()));
+        run.set(OLD_RUN, REG_SZ, &local).unwrap();
+        let existing = bytes(r#""C:\Different\HecLoop.exe""#);
+        run.set(APP, REG_SZ, &existing).unwrap();
+        assert!(store.migrate_run(&path).is_err());
+        assert_eq!(run.get(APP, REG_SZ).unwrap(), Some(existing));
+        assert_eq!(run.get(OLD_RUN, REG_SZ).unwrap(), Some(local));
+        remove_value(&run, APP).unwrap();
         store.migrate_run(&path).unwrap();
         assert_eq!(run.get(APP, REG_SZ).unwrap(), Some(command().unwrap()));
         assert!(run.get(OLD_RUN, REG_SZ).unwrap().is_none());
@@ -729,5 +831,19 @@ fn bounded_registry_retries() {
     for error in [Access, Conflict, Corrupt, Unsupported] {
         assert!(error.retry(0).is_none());
         assert_ne!(error.message(true), error.message(false));
+    }
+}
+
+#[test]
+fn sibling_identity_requires_exact_owned_path() {
+    let current = std::path::Path::new(r"C:\Тест 1\HecLoop.exe");
+    for (path, ok) in [
+        (r#""C:\Тест 1\TenKeyClicker.exe""#, true),
+        (r#""C:\Тест 2\TenKeyClicker.exe""#, false),
+        (r#""C:\Тест 1\TenKeyClicker.exe" /go"#, false),
+        ("TenKeyClicker.exe", false),
+    ] {
+        let bytes: Vec<_> = wide(path).into_iter().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(old_command(&bytes, current), ok);
     }
 }

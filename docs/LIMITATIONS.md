@@ -6,7 +6,7 @@ Windows can reject `SendInput` events, particularly when the target runs with hi
 
 If Windows reports a key or button as down, HecLoop skips a new press. Avoid pressing the same key manually during a hold. Windows can't always identify who pressed it. After a focus change, the new window may receive the release. A crash or a system-wide input block can prevent release entirely.
 
-An interval of 1 ms doesn't guarantee delivery every millisecond. In [Low load mode](USAGE.md#low-load-mode), the 500 ms and 30 ms limits apply when sending input. Conflicts, system load, and Windows scheduling can change the timing the target sees.
+An interval of 1 ms doesn't guarantee delivery every millisecond. [Human simulation](USAGE.md#human-simulation) varies repeat timing and applies a minimum interval of 400 ms. Conflicts, system load, and Windows scheduling can change the timing the target sees.
 
 Keyboard navigation is available. The app has no custom UI Automation provider. Screen reader and high-contrast compatibility haven't been verified.
 

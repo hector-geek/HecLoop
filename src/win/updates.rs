@@ -83,6 +83,7 @@ pub fn background_priority() {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum State {
+    InputBlocked,
     Idle,
     Checking,
     Current,
@@ -216,6 +217,7 @@ pub struct Updates {
     preparation: Option<Preparation>,
     job: Option<Job>,
     watch: Option<guard::Watch>,
+    renew_grace: bool,
     manual: bool,
     schedule: Schedule,
     deferred: Option<Version>,
@@ -235,6 +237,7 @@ impl Updates {
             preparation: None,
             job: None,
             watch: None,
+            renew_grace: false,
             manual: false,
             schedule: Schedule::default(),
             deferred: None,
@@ -242,7 +245,17 @@ impl Updates {
             original,
         }
     }
-    fn defer(&mut self) {
+    pub fn countdown(&self) -> Option<u64> {
+        if self.state != Pending {
+            return None;
+        }
+        self.watch
+            .as_ref()?
+            .deadline
+            .map(|deadline| guard::remaining(deadline, Instant::now()))
+            .filter(|&seconds| seconds > 0)
+    }
+    pub fn defer(&mut self) {
         self.deferred = self.ready.map(|f| f.version);
         self.reset_install();
         self.state = Pending;
@@ -258,18 +271,15 @@ impl Updates {
         match self.state {
             Offer(_) if !self.original => l("Проверить обновления", "Check for updates").into(),
             Offer(v) => format!("{} {v}", l("Скачать", "Download")),
-            Checking => l("Проверяем…", "Checking…").into(),
-            Loading(n) => format!("{} {n}%", l("Загрузка", "Downloading")),
+            Checking => l("Проверка…", "Checking…").into(),
+            Loading(0) => l("Загрузка…", "Downloading…").into(),
+            Loading(n) => format!("{} · {n}%", l("Загрузка", "Downloading")),
             Verifying => l("Проверяем файл…", "Verifying file…").into(),
             Preparing | Installing => l("Установка…", "Installing…").into(),
-            Confirm => l("Остановить и установить", "Stop and install").into(),
-            _ if self.manual || self.watch.is_some() => {
-                l("Отменить ожидание", "Cancel pending install").into()
-            }
-            _ if self.ready.is_some() => {
-                l("Установить и перезапустить", "Install and restart").into()
-            }
-            Failed(_) => l("Повторить проверку", "Try again").into(),
+            Confirm => l("Установить сейчас", "Install now").into(),
+            InputBlocked | Failed(_) => l("Повторить", "Retry").into(),
+            _ if self.manual => l("Остановка…", "Stopping…").into(),
+            Pending if self.ready.is_some() => l("Установить сейчас", "Install now").into(),
             _ => l("Проверить обновления", "Check for updates").into(),
         }
     }
@@ -288,6 +298,10 @@ impl Updates {
         }
         let s = match self.state {
             Idle => ("", ""),
+            InputBlocked => (
+                "Проверьте интервалы и остановку ввода. Установка заблокирована.",
+                "Check the intervals and make sure input has stopped. Installation is blocked.",
+            ),
             Checking => (
                 "Проверяем стабильные выпуски на GitHub.",
                 "Checking stable releases on GitHub.",
@@ -312,6 +326,18 @@ impl Updates {
                 let Some(file) = self.ready else {
                     return String::new();
                 };
+                if let Some(seconds) = self.countdown()
+                    && !running
+                {
+                    return if en {
+                        format!("Ready {}. Installing in {seconds} s.", file.version)
+                    } else {
+                        format!(
+                            "Версия {} готова. Установка через {seconds} с.",
+                            file.version
+                        )
+                    };
+                }
                 let why = match self.watch.as_ref().map(|w| w.phase) {
                     _ if self.deferred == Some(file.version) => l(
                         "Установка отложена до перезапуска или вашей команды.",
@@ -322,12 +348,12 @@ impl Updates {
                         "Automation is armed. Installation is deferred.",
                     ),
                     Some(guard::Phase::Target) => l(
-                        "Ожидаем завершения всех целевых процессов.",
-                        "Waiting for all target processes to exit.",
+                        "Ожидаем закрытия приложения.",
+                        "Waiting for the application to close.",
                     ),
                     Some(guard::Phase::Quiet) => l(
-                        "Ожидаем 30 секунд без целевых процессов.",
-                        "Waiting for 30 seconds without a target process.",
+                        "Ожидаем закрытия приложения.",
+                        "Waiting for the application to close.",
                     ),
                     Some(guard::Phase::Denied) => l(
                         "Доступ к процессу ограничен. Повторим проверку.",
@@ -350,8 +376,8 @@ impl Updates {
                         "Finish editing to allow installation.",
                     ),
                     None if self.auto && file.auto => l(
-                        "Установка при следующем запуске или по кнопке выше.",
-                        "Install on next launch or use the button above.",
+                        "Проверяем условия установки.",
+                        "Checking installation conditions.",
                     ),
                     None => l(
                         "Установите обновление, когда будет удобно.",
@@ -360,10 +386,7 @@ impl Updates {
                 };
                 return format!("{} {}. {why}", l("Готово", "Ready"), file.version);
             }
-            Confirm => (
-                "Остановить кликер и отпустить клавиши? Подтвердите кнопкой выше или нажмите Esc.",
-                "Stop clicking and release held keys? Confirm above or press Esc.",
-            ),
+            Confirm => ("", ""),
             Preparing => (
                 "Ожидаем отпускания клавиш…",
                 "Waiting for held keys to be released…",
@@ -470,6 +493,13 @@ impl Updates {
             self.state = Pending;
         }
     }
+    fn pause_install(&mut self) {
+        // Invalidate the observer and its queued replies together. Neither
+        // time asleep nor an unobservable session can establish a clear window.
+        self.renew_grace |= self.watch.take().is_some();
+        self.manual = false;
+        self.cancel_confirmation();
+    }
     fn reset_install(&mut self) {
         self.watch = None;
         self.manual = false;
@@ -478,10 +508,7 @@ impl Updates {
 }
 impl App {
     fn update_ui(&mut self) {
-        if let Some(p) = &mut self.info {
-            p.recheck = self.updates.ready.is_some();
-            self.help_damage();
-        }
+        self.refresh_help();
     }
     fn arm_timer(&mut self) {
         self.updates.timer_failed = false;
@@ -539,13 +566,12 @@ impl App {
         unsafe {
             KillTimer(self.h, TIMER);
         }
-        self.updates.watch = None;
+        self.updates.pause_install();
         if let Some(j) = &self.updates.job
             && !self.updates.locked()
         {
             j.cancel.store(true, Ordering::Release);
         }
-        self.updates.cancel_confirmation();
     }
     pub fn resume_updates(&mut self) {
         self.scheduled_check();
@@ -621,6 +647,7 @@ impl App {
             self.arm_timer();
         } else {
             self.initial_check(false);
+            self.consider_install();
         }
         self.update_ui()
     }
@@ -639,6 +666,7 @@ impl App {
             self.update_ui();
             return;
         }
+        self.updates.reset_install();
         let cache = self.updates.schedule.clone();
         let result = self.updates.spawn(self.h, auto, move |token, notify| {
             if auto && !registry::auto_updates() {
@@ -677,8 +705,15 @@ impl App {
             self.recheck();
             return;
         }
-        if self.updates.manual || self.updates.watch.is_some() {
-            self.updates.defer();
+        if self.updates.manual || self.stop_pending {
+            return;
+        }
+        if matches!(self.state, 3 | 5)
+            || self.interval_invalid
+            || matches!(self.worker.status(), Some(3 | 5))
+        {
+            self.updates.reset_install();
+            self.updates.state = InputBlocked;
             self.update_ui();
             return;
         }
@@ -696,6 +731,9 @@ impl App {
                 return;
             }
             if !self.request_engine(worker::Command::Stop, true) {
+                self.updates.reset_install();
+                self.updates.state = InputBlocked;
+                self.update_ui();
                 return;
             }
             self.sync_tray();
@@ -704,6 +742,7 @@ impl App {
         }
         self.updates.state = Pending;
         self.updates.deferred = None;
+        self.updates.watch = None;
         self.updates.manual = true;
         self.consider_install();
         self.update_ui();
@@ -734,11 +773,16 @@ impl App {
                 Pending
             }
             Ok(Outcome::Downloaded(version, stage)) => {
+                let package = stage.1;
                 if let Err(e) = stage.save(auto) {
                     return Failed(e);
                 }
                 install::discard(!auto);
-                self.set_ready(Some(Ready { version, auto }));
+                self.set_ready(Some(Ready {
+                    version,
+                    auto,
+                    package,
+                }));
                 Pending
             }
             Ok(Outcome::Handoff) => unreachable!(),
@@ -858,7 +902,21 @@ impl App {
         self.update_ui();
     }
     pub fn reset_install(&mut self) {
-        self.updates.reset_install();
+        // Row edits and Stop invalidate manual permission, not the observed
+        // lifetime of a client for an unchanged automatic binding.
+        let u = &mut self.updates;
+        u.manual = false;
+        u.cancel_confirmation();
+        if matches!(self.state, 3 | 5) && u.ready.is_some() && u.state == Pending {
+            u.reset_install();
+            u.state = InputBlocked;
+        } else if u
+            .watch
+            .as_ref()
+            .is_some_and(|w| w.binding != self.cfg.active().target)
+        {
+            u.watch = None;
+        }
         self.consider_install();
     }
     pub fn editing(&self) -> bool {
@@ -887,26 +945,28 @@ impl App {
         let manual = self.updates.manual;
         if self.exiting
             || self.ending_session
-            || !self.input_idle()
             || !self.updates.original
             || self.updates.deferred == Some(file.version)
-            || self.suspended
             || !(manual || file.auto && self.updates.auto)
         {
             self.updates.watch = None;
             return;
         }
-        if self.updates.job.is_some() {
+        if self.suspended || self.updates.job.is_some() {
+            return;
+        }
+        // Keep observing a client that exits while input is armed. The
+        // process grace period and the worker release are independent gates.
+        // No acknowledgment yet is normal during Stop. The command watchdog
+        // handles a missing reply. Only a confirmed failure aborts here.
+        if manual && (matches!(self.state, 3 | 5) || matches!(self.worker.status(), Some(3 | 5))) {
+            self.updates.reset_install();
+            self.updates.state = InputBlocked;
+            self.update_ui();
             return;
         }
         let target = &self.cfg.active().target;
-        match permission(
-            target,
-            self.running,
-            self.suspended,
-            manual,
-            self.updates.startup,
-        ) {
+        match permission(target, false, self.suspended, manual, self.updates.startup) {
             Permission::Watch => {
                 if self
                     .updates
@@ -914,12 +974,21 @@ impl App {
                     .as_ref()
                     .is_none_or(|w| w.binding != *target || w.manual != manual)
                 {
-                    self.updates.watch = guard::Watch::start(self.h, target.clone(), manual);
+                    self.updates.watch = guard::Watch::start(
+                        self.h,
+                        target.clone(),
+                        manual,
+                        self.updates.renew_grace,
+                    );
+                    if self.updates.watch.is_some() {
+                        self.updates.renew_grace = false;
+                    }
                 }
-                let Some(w) = &self.updates.watch else {
+                let Some(w) = &mut self.updates.watch else {
                     self.updates.state = Failed(Error::Busy);
                     return;
                 };
+                w.receive();
                 if w.phase != guard::Phase::Clear {
                     return;
                 }
@@ -927,15 +996,26 @@ impl App {
             Permission::Direct => {}
             _ => return,
         }
-        if self.editing() {
-            self.updates.watch = None;
+        if !self.input_idle() {
             return;
+        }
+        if self.editing() {
+            if manual && self.dirty && !self.flush() {
+                self.updates.reset_install();
+                self.updates.state = Failed(Error::Storage);
+                self.update_ui();
+                return;
+            }
+            if self.editing() {
+                return;
+            }
         }
         if !manual && !registry::auto_updates() {
             self.updates.watch = None;
             return;
         }
         self.updates.state = Preparing;
+        self.update_ui();
         unsafe {
             KillTimer(self.h, TIMER);
         }
@@ -976,8 +1056,21 @@ impl App {
             return;
         }
         self.updates.preparation = None;
+        // A Stop acknowledgment may arrive before the queued process wake.
+        // Wait again if the observer revoked its previous Clear.
+        if !self.updates.manual
+            && let Some(w) = &mut self.updates.watch
+        {
+            w.receive();
+            if w.phase != guard::Phase::Clear || w.binding != self.cfg.active().target {
+                self.updates.state = Pending;
+                self.consider_install();
+                self.update_ui();
+                return;
+            }
+        }
         let target = self.cfg.active().target.clone();
-        let automatic = !self.updates.manual;
+        let automatic = !std::mem::take(&mut self.updates.manual);
         let startup = std::mem::take(&mut self.updates.startup);
         let allowed = match permission(&target, self.running, self.suspended, !automatic, startup) {
             Permission::Watch => self
@@ -1021,11 +1114,35 @@ impl App {
 }
 
 #[test]
+fn suspension_invalidates_both_the_exit_deadline_and_manual_consent() {
+    let mut u = Updates::initial(true, true);
+    let deadline = Instant::now() + Duration::from_secs(25);
+    u.watch = Some(guard::test_quiet_watch(deadline));
+    u.state = Confirm;
+    u.manual = true;
+    u.pause_install();
+    assert!(!u.manual && u.state == Pending);
+    assert!(u.watch.is_none() && u.renew_grace);
+    u.pause_install();
+    assert!(u.renew_grace);
+    let mut grace = hecloop::update_policy::Grace::default();
+    for resume in [0, 1000, 29000, 30000, 3600000] {
+        grace.observe(resume, false);
+        assert_eq!(grace.observe(resume, true), Some(30000));
+        assert_eq!(grace.observe(resume + 29999, true), Some(1));
+        assert_eq!(grace.observe(resume + 30000, true), Some(0));
+    }
+    u.reset_install();
+    assert!(u.watch.is_none());
+}
+
+#[test]
 fn cancellation_and_renamed_binary() {
     let v = version("10.0.0").unwrap();
     let mut u = Updates::initial(true, true);
     u.ready = Some(Ready {
         version: v,
+        package: [0; 32],
         auto: true,
     });
     u.manual = true;
@@ -1206,18 +1323,19 @@ mod preparation_tests {
     #[test]
     fn pending_requires_an_eligible_policy_event() {
         for mode in [Binding::Unselected, Binding::Everywhere] {
-            assert_eq!(
-                permission(&mode, false, false, false, false),
-                Permission::Wait
-            );
+            let auto = || {
+                if mode == Binding::Unselected {
+                    Permission::Direct
+                } else {
+                    Permission::Watch
+                }
+            };
+            assert_eq!(permission(&mode, false, false, false, false), auto());
             assert_eq!(
                 permission(&mode, false, false, true, false),
                 Permission::Direct
             );
-            assert_eq!(
-                permission(&mode, false, false, false, true),
-                Permission::Direct
-            );
+            assert_eq!(permission(&mode, false, false, false, true), auto());
         }
         for mode in [
             Binding::Poe,
@@ -1227,7 +1345,11 @@ mod preparation_tests {
             for manual in [false, true] {
                 assert_eq!(
                     permission(&mode, false, false, manual, false),
-                    Permission::Watch
+                    if manual {
+                        Permission::Direct
+                    } else {
+                        Permission::Watch
+                    }
                 );
                 assert_eq!(
                     permission(&mode, false, true, manual, false),

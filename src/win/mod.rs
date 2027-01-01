@@ -35,9 +35,11 @@ const UPDATE: u32 = WM_APP + 4;
 const RELEASED: u32 = WM_APP + 5;
 const BACKGROUND: u32 = WM_APP + 17;
 const RECONSIDER: u32 = WM_APP + 18;
+const OPEN_STARTUP_PAGE: u32 = WM_APP + 19;
 mod input;
 mod language;
 mod paint;
+mod placement;
 mod processes;
 mod registry;
 mod renderer;
@@ -49,10 +51,64 @@ use ui::*;
 const STATE: u32 = WM_APP + 1;
 const TRAY: u32 = WM_APP + 2;
 const TOGGLE: u32 = WM_APP + 3;
+
+// Never interpret a delayed stop as a fresh start. Only the UI thread
+// owns the ticket. No pointers or profile data cross the message queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Intent {
+    Start { profile: usize, hot: usize },
+    Stop,
+}
+#[derive(Default)]
+struct Activation {
+    ticket: usize,
+    queued: Option<Intent>,
+}
+impl Activation {
+    fn cancel(&mut self) {
+        self.queued = None;
+    }
+    fn cancel_start(&mut self) {
+        if matches!(self.queued, Some(Intent::Start { .. })) {
+            self.cancel();
+        }
+    }
+    fn post(
+        &mut self,
+        intent: Intent,
+        stopping: bool,
+        send: impl FnOnce(usize) -> bool,
+    ) -> Result<(), Intent> {
+        if stopping || self.queued == Some(Intent::Stop) {
+            return Ok(());
+        }
+        // Two distinct presses before dispatch cancel an unstarted session.
+        if self.queued == Some(intent) {
+            self.cancel();
+            return Ok(());
+        }
+        self.ticket = self.ticket.wrapping_add(1);
+        self.queued = Some(intent);
+        if send(self.ticket) {
+            Ok(())
+        } else {
+            self.cancel();
+            Err(intent)
+        }
+    }
+    fn take(&mut self, ticket: usize, current: Intent) -> Option<Intent> {
+        if self.ticket != ticket {
+            return None;
+        }
+        self.queued.take().filter(|&intent| intent == current)
+    }
+}
+
 use std::cell::RefCell;
 use windows_sys::Win32::{System::Com::*, UI::HiDpi::*};
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    static DEFERRED_ACTIVATION: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     static UPDATE_DEFERRED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 fn alert(s: &str) {
@@ -108,7 +164,7 @@ fn start() {
             }
             return;
         }
-        let Ok((store, mut cfg)) = registry::Store::open() else {
+        let Ok((mut store, mut cfg)) = registry::Store::open() else {
             alert_start(
                 "Не удалось открыть настройки. Проверьте реестр.\nCannot load settings. Check registry access and format.",
             );
@@ -158,7 +214,9 @@ fn start() {
             w,
             h,
         ));
-        let mon = if left == i32::MIN {
+        let mon = if let Some(m) = store.screen.as_ref().and_then(placement::Screen::locate) {
+            m
+        } else if left == i32::MIN {
             MonitorFromWindow(null_mut(), MONITOR_DEFAULTTOPRIMARY)
         } else {
             MonitorFromRect(&bounds, MONITOR_DEFAULTTONEAREST)
@@ -168,6 +226,11 @@ fn start() {
         if GetMonitorInfoW(mon, &mut mi) == 0 {
             return;
         }
+        let screen = placement::Screen::query(mon);
+        if let (Some(old), Some(now)) = (&store.screen, &screen) {
+            cfg.rect = old.relocate(cfg.rect, now);
+        }
+        let [left, top, _, _] = cfg.rect;
         let work = mi.rcWork;
         let mw = work.right - work.left;
         let mh = work.bottom - work.top;
@@ -223,12 +286,15 @@ fn start() {
             DestroyWindow(hwnd);
             return;
         };
+        store.screen = screen;
         if cfg.rect[0] == i32::MIN {
             cfg.rect[0] = x;
             cfg.rect[1] = y;
         }
         let warning = store.warning;
-        let startup_warning = store.migrate_startup().is_err();
+        let mut startup_events = registry::StartupEvents::new();
+        let startup_warning = !exists && mutex.is_some() && store.initialize_startup(hwnd).is_err();
+        let startup = store.startup();
         let mut a = App {
             h: hwnd,
             cfg,
@@ -238,13 +304,15 @@ fn start() {
             layout: Default::default(),
             reflow: None,
             canvas: None,
+            paint_retry: paint::PaintRetry::default(),
             focus: None,
             hover: None,
             down: None,
             keyboard: false,
             running: false,
             state: 0,
-            startup: registry::startup(),
+            startup,
+            startup_page: Default::default(),
             processes: Vec::new(),
             scan: None,
             rescan: false,
@@ -267,19 +335,22 @@ fn start() {
             track_leave: false,
             hidden: false,
             tracking: false,
+            display_recorded: false,
             taskmsg: tray.explorer,
             restoremsg: tray.restore,
             tray,
             suspended: false,
             stop_pending: false,
+            activation: Activation::default(),
             exiting: false,
             ending_session: false,
             command_started: None,
             unconfirmed: None,
             asleep: false,
             locked_session: false,
+            disconnected: false,
             high: 0,
-            tip: None,
+            tip: Default::default(),
             slide: None,
             motion: Motion::default(),
             motion_timer: None,
@@ -299,10 +370,7 @@ fn start() {
         a.update_boot(boot, !exists);
         if !boot.quiet() {
             if startup_warning {
-                a.warning(
-                    "Проверьте автозагрузку Windows. Не удалось перенести запись.",
-                    "Check Windows startup. The entry could not be migrated.",
-                );
+                a.notify(a.startup.error(a.cfg.en));
             } else if warning {
                 a.warning(
                     "Восстановлены доступные настройки. Повреждённые данные пропущены.",
@@ -313,7 +381,11 @@ fn start() {
         windows_sys::Win32::UI::Shell::DragAcceptFiles(hwnd, 1);
         let show = !a.hidden;
         if show {
-            a.prime();
+            if a.cfg.maximized && !boot.quiet() {
+                a.prime_maximized(mw, mh);
+            } else {
+                a.prime();
+            }
         }
         let maximized = a.cfg.maximized;
         a.tracking = true;
@@ -331,9 +403,13 @@ fn start() {
             );
             APP.with(|slot| {
                 if let Ok(app) = slot.try_borrow()
-                    && let Some(canvas) = app.as_ref().and_then(|a| a.canvas.as_ref())
+                    && let Some(a) = app.as_ref()
+                    && !a
+                        .canvas
+                        .as_ref()
+                        .is_some_and(|c| c.present_main(hwnd, a.layout.scale))
                 {
-                    canvas.present_first(hwnd);
+                    a.redraw();
                 }
             });
             UpdateWindow(hwnd);
@@ -342,12 +418,17 @@ fn start() {
         boot.ready();
         let mut msg = zeroed();
         let access = access::service();
-        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+        while startup_events.next(&mut msg) {
+            if msg.hwnd == hwnd && msg.message == OPEN_STARTUP_PAGE {
+                open_startup_page();
+                continue;
+            }
             if msg.message != WM_KEYDOWN
                 || msg.wParam != VK_SPACE as usize
                 || APP.with(|v| {
                     v.borrow().as_ref().is_some_and(|a| {
                         a.profile_dialog.is_some()
+                            || a.tray.editing()
                             || a.popup.is_some()
                             || matches!(a.focus, Some(Control::Interval(_)))
                     })
@@ -372,6 +453,42 @@ fn start() {
         }
         drop(mutex);
     }
+}
+// Shell may pump messages. Do not hold a borrow of App across ShellExecuteExW.
+// The Shell result only describes URI dispatch, never permission to run.
+fn open_startup_page() {
+    use windows_sys::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW, ShellExecuteExW};
+    let requested = APP.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let Some(app) = slot.as_mut() else {
+            return false;
+        };
+        if !app.startup_page.take() {
+            return false;
+        }
+        app.refresh_startup();
+        app.startup.disabled_by_windows()
+    });
+    if !requested {
+        return;
+    }
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_FLAG_NO_UI,
+        lpVerb: windows_sys::w!("open"),
+        lpFile: windows_sys::w!("ms-settings:startupapps"),
+        nShow: SW_SHOWNORMAL,
+        ..unsafe { zeroed() }
+    };
+    let dispatched = unsafe { ShellExecuteExW(&mut info) } != 0;
+    APP.with(|cell| {
+        if let Some(app) = cell.borrow_mut().as_mut() {
+            app.refresh_startup();
+            if !dispatched && app.startup.disabled_by_windows() {
+                app.notify(app.startup.error(app.cfg.en));
+            }
+        }
+    });
 }
 unsafe extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
@@ -472,8 +589,13 @@ unsafe extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESU
             PostQuitMessage(0);
             return 0;
         }
+        let mut rows_changed = false;
         let result = APP.with(|cell| {
             let Ok(mut slot) = cell.try_borrow_mut() else {
+                if m == TOGGLE {
+                    DEFERRED_ACTIVATION.set(Some(w));
+                    return Some(0);
+                }
                 // A native file dialog may run its own message loop. Keep the
                 // channel wakeup until the outer command returns.
                 if matches!(m, UPDATE | RELEASED | BACKGROUND | RECONSIDER | STATE) {
@@ -498,7 +620,9 @@ unsafe extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESU
                 return None;
             }
             let was_editing = app.updates.ready.is_some() && app.editing();
+            let prior_count = app.layout.count;
             let result = app.handle(m, w, l);
+            rows_changed = m == WM_LBUTTONUP && prior_count != app.layout.count;
             if was_editing
                 && !app.editing()
                 && app.updates.ready.is_some()
@@ -506,6 +630,9 @@ unsafe extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESU
                 && m != WM_ENDSESSION
             {
                 app.consider_install();
+            }
+            if let Some(ticket) = DEFERRED_ACTIVATION.take() {
+                app.dispatch_activation(ticket);
             }
             if UPDATE_DEFERRED.replace(false) {
                 PostMessageW(h, STATE, 0, 0);
@@ -518,8 +645,9 @@ unsafe extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESU
             }
             result
         });
-        // Present the pressed state even for a fast click.
-        if matches!(m, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK) && result.is_some() {
+        // Present a committed row change before the next queued click.
+        // Leave the App borrow first so a synchronous paint can run.
+        if (rows_changed || matches!(m, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK)) && result.is_some() {
             UpdateWindow(h);
         }
         match result {
@@ -529,8 +657,37 @@ unsafe extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESU
     }
 }
 impl App {
+    fn intent(&self) -> Intent {
+        if self.running {
+            Intent::Stop
+        } else {
+            Intent::Start {
+                profile: self.cfg.current,
+                hot: self.cfg.active().hot,
+            }
+        }
+    }
+    fn dispatch_activation(&mut self, ticket: usize) {
+        let current = self.intent();
+        match self.activation.take(ticket, current) {
+            Some(Intent::Stop) => self.stop_from_input(),
+            Some(Intent::Start { .. }) if !self.reserved() => self.toggle(),
+            _ => {}
+        }
+    }
+    fn stop_from_input(&mut self) {
+        // No synchronous dispatch or waiting for an ACK. A popup taking
+        // focus after the physical press must not swallow an accepted Stop.
+        if self.running && !self.stop_pending && self.request_engine(worker::Command::Stop, true) {
+            self.end_help();
+            self.after_toggle();
+        }
+    }
     // Navigation inside a popup must not also trigger a global action.
     fn reserved(&self) -> bool {
+        if self.tray.open() && !self.running {
+            return true;
+        }
         (self.interval.is_some()
             && matches!(
                 HOT[self.cfg.active().hot].1,
@@ -557,6 +714,7 @@ impl App {
             if matches!(m, WM_CLOSE | WM_QUERYENDSESSION | WM_ENDSESSION) {
                 // A preparation can be canceled. A helper may already own an
                 // installation, so leave the handoff protocol in charge there.
+                self.activation.cancel_start();
                 self.cancel_preparation();
             }
             if (self.updates.locked() || self.exiting || self.ending_session)
@@ -574,6 +732,11 @@ impl App {
                         | WM_CLOSE
                 )
             {
+                self.activation.cancel_start();
+                if m == WM_INPUT {
+                    self.hot.raw(l, true);
+                    return None;
+                }
                 return Some(0);
             }
             if m == self.restoremsg && m != 0 {
@@ -606,6 +769,9 @@ impl App {
                             (style.styleOld ^ style.styleNew) & (WS_THICKFRAME | WS_CAPTION) != 0
                         } =>
                 {
+                    if m == WM_SETTINGCHANGE {
+                        self.refresh_startup();
+                    }
                     if m == WM_DISPLAYCHANGE
                         || m == WM_SETTINGCHANGE && w == SPI_SETWORKAREA as usize
                     {
@@ -627,13 +793,23 @@ impl App {
                 RELEASED => self.prepare_event(),
                 WM_DROPFILES => self.drop_profile(w),
                 WM_PAINT => {
+                    // Merge outstanding damage with an independent paint after
+                    // a persistent failure. BeginPaint then consumes the union.
+                    if let Some(r) = self.paint_retry.pending() {
+                        InvalidateRect(h, &r, 0);
+                    }
                     let regions = renderer::update_regions(h);
                     let mut ps = zeroed();
                     let dc = BeginPaint(h, &mut ps);
-                    if !dc.is_null() {
-                        self.paint(dc, ps.rcPaint, regions.as_slice());
-                    }
+                    let complete = !dc.is_null() && self.paint(dc, ps.rcPaint, regions.as_slice());
                     EndPaint(h, &ps);
+                    if self.paint_retry.finish(ps.rcPaint, complete) {
+                        InvalidateRect(h, &ps.rcPaint, 0);
+                    }
+                }
+                WM_MOUSEACTIVATE if self.tray.open() => {
+                    self.tray.dismiss();
+                    return Some(MA_ACTIVATEANDEAT as isize);
                 }
                 WM_SIZE => {
                     if w != SIZE_MINIMIZED as usize && !self.hidden {
@@ -656,10 +832,12 @@ impl App {
                         SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED,
                     );
                     self.resize();
+                    self.remember();
                     self.sync_tray();
                     self.redraw()
                 }
                 WM_EXITSIZEMOVE => self.remember(),
+                WM_MOVE if IsZoomed(h) != 0 => self.remember(),
                 WM_SYSCOMMAND if w & 0xfff0 == SC_MINIMIZE as usize => {
                     self.hide();
                     if !self.hidden {
@@ -667,12 +845,12 @@ impl App {
                     }
                 }
                 WM_TIMER => match w {
+                    32 => self.tick_help_card(),
                     30 if self.command_started.is_some() => self.engine_event(),
                     29 => {
                         KillTimer(h, 29);
                         self.engine_event()
                     }
-                    23 => self.spin(),
                     files::SCAN | files::TRANSFER => self.complete_io(),
                     files::UPDATE_JOB => self.update_event(),
                     updates::TIMER => self.scheduled_check(),
@@ -695,6 +873,10 @@ impl App {
                     }
                     _ => {}
                 },
+                WM_RBUTTONDOWN | WM_MBUTTONDOWN if self.info.is_some() => {
+                    let (x, y) = self.point(l);
+                    self.dismiss_support_outside(x, y);
+                }
                 WM_RBUTTONUP => {
                     let (x, y) = self.point(l);
                     self.row_menu(x, y)
@@ -717,6 +899,7 @@ impl App {
                     }
                     if let Some(panel) = &mut self.info {
                         panel.down = None;
+                        self.sync_card_motion();
                         self.help_damage();
                     }
                     if let Some(p) = &mut self.popup {
@@ -795,7 +978,10 @@ impl App {
                         self.scroll(n * 3)
                     }
                 }
+                WM_SETFOCUS => self.refresh_startup(),
+                WM_ACTIVATEAPP if w != 0 => self.refresh_startup(),
                 WM_ACTIVATEAPP if w == 0 => {
+                    self.dismiss_support();
                     self.cancel_tip();
                     self.leave();
                     return None;
@@ -873,7 +1059,7 @@ impl App {
                     }
                 }
                 WM_HOTKEY if w == 33 => {
-                    if self.hot.registered(l) {
+                    if self.hot.registered(l) && !self.reserved() {
                         self.toggle()
                     }
                 }
@@ -885,23 +1071,30 @@ impl App {
                         || self.profile_dialog.is_some()
                         || self.file_job.is_some();
                     if self.hot.raw(l, editing)
+                        // Consume key-up state, but never defer a pending-stop
+                        // edge past the ACK as a fresh request to start.
+                        && !self.stop_pending
                         && !self.reserved()
                         && self.popup.is_none()
                         && self.profile_dialog.is_none()
                     {
-                        // Discard queued edges after a profile or shortcut change.
-                        PostMessageW(h, TOGGLE, self.cfg.active().hot, self.cfg.current as isize);
+                        let intent = self.intent();
+                        // Every queue error has the same recovery policy. Capture
+                        // no OS error string and never retry by posting a toggle.
+                        match self.activation.post(intent, self.stop_pending, |ticket| {
+                            PostMessageW(h, TOGGLE, ticket, 0) != 0
+                        }) {
+                            Err(Intent::Stop) => self.stop_from_input(),
+                            Err(Intent::Start { .. }) => self.warning(
+                                "Не удалось передать команду запуска.",
+                                "Could not queue the start command.",
+                            ),
+                            Ok(()) => {}
+                        }
                     }
                     return None;
                 }
-                TOGGLE => {
-                    if w == self.cfg.active().hot
-                        && l as usize == self.cfg.current
-                        && !self.suspended
-                    {
-                        self.toggle()
-                    }
-                }
+                TOGGLE => self.dispatch_activation(w),
                 tray::OBSERVE => {
                     self.observe_menu();
                 }
@@ -909,6 +1102,12 @@ impl App {
                 STATE => self.engine_event(),
                 WM_WTSSESSION_CHANGE | WM_POWERBROADCAST => {
                     match (m, w as u32) {
+                        (WM_WTSSESSION_CHANGE, WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT) => {
+                            self.disconnected = true
+                        }
+                        (WM_WTSSESSION_CHANGE, WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT) => {
+                            self.disconnected = false
+                        }
                         (WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK) => self.locked_session = true,
                         (WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK) => self.locked_session = false,
                         (WM_POWERBROADCAST, PBT_APMSUSPEND) => self.asleep = true,
@@ -918,18 +1117,29 @@ impl App {
                             | PBT_APMRESUMESUSPEND
                             | PBT_APMRESUMECRITICAL
                             | PBT_APMRESUMESTANDBY,
-                        ) => self.asleep = false,
+                        ) => {
+                            // A critical resume can arrive without a suspend message.
+                            if !self.suspended && w as u32 == PBT_APMRESUMECRITICAL {
+                                self.pause_updates();
+                                self.resume_updates();
+                            }
+                            self.asleep = false;
+                        }
                         _ => return None,
                     }
-                    let suspend = self.locked_session || self.asleep;
+                    let suspend = self.locked_session || self.asleep || self.disconnected;
                     if suspend != self.suspended {
+                        self.activation.cancel_start();
                         self.suspended = suspend;
                         if suspend {
                             self.hot.clear(h);
                             self.reset_motion();
                             self.pause_updates();
                             if self.running {
-                                self.request_engine(worker::Command::Stop, false);
+                                // A Stop already requested before suspend must
+                                // not be turned into a resumable pause.
+                                let stopping = self.activation.queued == Some(Intent::Stop);
+                                self.request_engine(worker::Command::Stop, stopping);
                                 self.refresh_help();
                                 self.sync_tray();
                             }
@@ -964,6 +1174,7 @@ impl App {
                         }
                         self.end_help();
                         self.close_popup();
+                        self.closing = None;
                         self.commit_interval();
                         self.reset_motion();
                         self.foot();
@@ -1071,7 +1282,8 @@ impl App {
     fn paste(&mut self) {
         unsafe {
             use windows_sys::Win32::System::{DataExchange::*, Memory::*};
-            if self.profile_dialog.is_none()
+            if !self.tray.open()
+                && self.profile_dialog.is_none()
                 && self.popup.is_none()
                 && !matches!(self.focus, Some(Control::Interval(_)))
             {
@@ -1088,7 +1300,9 @@ impl App {
                     let terminated = units.contains(&0);
                     let s = text(units);
                     GlobalUnlock(b);
-                    if let Some(n) = self.profile_dialog.as_mut() {
+                    if self.tray.open() {
+                        self.tray.insert(&s);
+                    } else if let Some(n) = self.profile_dialog.as_mut() {
                         n.insert(s.trim());
                         self.damage(self.modal());
                     } else if let Some(menu) = &mut self.popup {
@@ -1103,6 +1317,116 @@ impl App {
                 }
             }
             CloseClipboard();
+        }
+    }
+}
+
+#[cfg(test)]
+mod activation_tests {
+    use super::{
+        Activation,
+        Intent::{self, Start, Stop},
+    };
+    const START: Intent = Start { profile: 1, hot: 2 };
+
+    #[test]
+    fn post_failure_is_fail_closed_and_recovers() {
+        let mut a = Activation::default();
+        for _ in 0..2 {
+            assert_eq!(a.post(START, false, |_| false), Err(START));
+            assert_eq!(a.take(a.ticket, START), None);
+        }
+        a.post(START, false, |_| true).unwrap();
+        assert_eq!(a.take(a.ticket, START), Some(START));
+        assert_eq!(a.take(a.ticket, START), None);
+    }
+
+    #[test]
+    fn failed_stop_posts_request_one_direct_stop_even_if_waiting_or_holding() {
+        for (state, holds) in [(1, 0), (2, 0), (1, 3), (5, 1), (6, 0)] {
+            let mut a = Activation::default();
+            let mut stopping = false;
+            let mut stops = 0;
+            for _ in 0..3 {
+                if a.post(Stop, stopping, |_| false) == Err(Stop) {
+                    stops += 1;
+                    stopping = true;
+                }
+                assert_eq!(a.take(a.ticket, START), None);
+            }
+            assert_eq!(stops, 1, "{state} {holds}");
+            a.post(START, true, |_| panic!("posted while pending"))
+                .unwrap();
+            assert_eq!(a.queued, None);
+        }
+    }
+
+    #[test]
+    fn stop_owns_ticket_until_dispatch_or_other_stop() {
+        let mut a = Activation::default();
+        a.post(Stop, false, |_| true).unwrap();
+        let late = a.ticket;
+        a.post(Stop, false, |_| panic!("duplicate")).unwrap();
+        a.cancel_start();
+        assert_eq!(a.take(late, Stop), Some(Stop));
+        assert_eq!(a.take(late, START), None);
+        a.post(START, false, |_| true).unwrap();
+        assert_eq!(a.take(late, START), None);
+        assert_eq!(a.take(a.ticket, START), Some(START));
+        a.post(Stop, false, |_| true).unwrap();
+        assert_eq!(a.take(a.ticket, START), None);
+    }
+
+    #[test]
+    fn context_changes_cancel_unstarted_tickets() {
+        for changed in [
+            Start { profile: 0, hot: 2 },
+            Start { profile: 1, hot: 1 },
+            Stop,
+        ] {
+            let mut a = Activation::default();
+            a.post(START, false, |_| true).unwrap();
+            assert_eq!(a.take(a.ticket, changed), None);
+            a.post(START, false, |_| true).unwrap();
+            a.cancel_start(); // same-index target replacement, suspend or close
+            assert_eq!(a.take(a.ticket, START), None);
+        }
+    }
+
+    #[test]
+    fn rapid_edges_do_not_cross_ack_boundary() {
+        for n in [1, 2, 3, 5, 10] {
+            for interval in [1, 5, 10, 20, 50, 100] {
+                let mut a = Activation::default();
+                let mut posted = Vec::new();
+                for i in 0..n {
+                    let time = i * interval;
+                    if time < 15 {
+                        a.post(Stop, false, |id| {
+                            posted.push(id);
+                            true
+                        })
+                        .unwrap();
+                    } else {
+                        if a.queued.is_some() {
+                            assert_eq!(a.take(posted[0], Stop), Some(Stop));
+                        }
+                        a.post(Stop, true, |_| panic!("pending")).unwrap();
+                    }
+                }
+                assert_eq!(posted.len(), 1);
+                if a.queued.is_some() {
+                    assert_eq!(a.take(posted[0], Stop), Some(Stop));
+                }
+                assert_eq!(a.take(posted[0], START), None);
+                a.post(START, false, |_| true).unwrap();
+                let first = a.ticket;
+                a.post(START, false, |_| panic!("cancel initial start"))
+                    .unwrap();
+                assert_eq!(a.take(first, START), None);
+                a.post(START, false, |_| true).unwrap();
+                assert_eq!(a.take(a.ticket, START), Some(START));
+            }
         }
     }
 }

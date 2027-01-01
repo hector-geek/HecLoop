@@ -320,11 +320,13 @@ impl Engine {
                             self.clocks[i] = Clock::new(now, hz, r.ms);
                             self.paused[i] = false;
                         }
-                        if self.pending.is_some() {
-                            return (false, Some(now.saturating_add(retry())));
-                        }
                     }
+                    // A partial pair already delivered Down. Consume this slot
+                    // before retrying Up so recovery cannot replay the pair.
                     self.clocks[i].advance(now);
+                    if self.pending.is_some() {
+                        return (false, Some(now.saturating_add(retry())));
+                    }
                 }
                 next_repeat = next_repeat.min(self.clocks[i].due);
             }

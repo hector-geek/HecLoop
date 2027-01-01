@@ -3,6 +3,7 @@
 use super::{Binding, Handle, guard, registry, wide};
 use hecloop::semver::Version;
 use hecloop::update::*;
+use sha2::{Digest, Sha256};
 use std::ptr::null;
 use std::{
     env,
@@ -82,6 +83,7 @@ fn unpack(bytes: &[u8]) -> Result<(Version, &[u8])> {
 pub struct Ready {
     pub version: Version,
     pub auto: bool,
+    pub package: [u8; 32],
 }
 impl Ready {
     pub fn matches(self, raw: &[u8]) -> Result<bool> {
@@ -90,11 +92,14 @@ impl Ready {
     }
     pub fn validate(self) -> Result<()> {
         let bytes = read(&pending(self.auto)?)?;
-        if unpack(&bytes)?.0 != self.version {
+        if unpack(&bytes)?.0 != self.version || package_id(&bytes) != self.package {
             return Err(Error::Integrity);
         }
         Ok(())
     }
+}
+fn package_id(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
 }
 pub fn staged() -> Result<Option<Ready>> {
     let mut ready: Option<Ready> = None;
@@ -104,9 +109,13 @@ pub fn staged() -> Result<Option<Ready>> {
         if !path.try_exists().map_err(|_| Error::Storage)? {
             continue;
         }
-        match read(&path).and_then(|b| unpack(&b).map(|(v, _)| v)) {
-            Ok(version) if ready.is_none_or(|r| version > r.version) => {
-                ready = Some(Ready { version, auto })
+        match read(&path).and_then(|b| unpack(&b).map(|(v, _)| (v, package_id(&b)))) {
+            Ok((version, package)) if ready.is_none_or(|r| version > r.version) => {
+                ready = Some(Ready {
+                    version,
+                    auto,
+                    package,
+                })
             }
             Ok(_) => {}
             Err(e) => {
@@ -122,7 +131,7 @@ pub fn staged() -> Result<Option<Ready>> {
     }
     Ok(ready)
 }
-pub struct Staged(PathBuf);
+pub struct Staged(PathBuf, pub [u8; 32]);
 impl Drop for Staged {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
@@ -132,8 +141,16 @@ impl Staged {
     pub fn write(raw: &[u8], sig: &[u8], bytes: &[u8]) -> Result<Self> {
         let path = sibling(&format!("HecLoop.{}.part", std::process::id()))?;
         new_file(&path, &[raw, sig, bytes])?;
-        let stage = Self(path);
-        unpack(&read(&stage.0)?)?;
+        let mut stage = Self(path, [0; 32]);
+        let contents = read(&stage.0)?;
+        unpack(&contents)?;
+        if contents.len() != raw.len() + sig.len() + bytes.len()
+            || !contents.starts_with(raw)
+            || !contents.ends_with(bytes)
+        {
+            return Err(Error::Integrity);
+        }
+        stage.1 = package_id(&contents);
         Ok(stage)
     }
     pub fn save(self, auto: bool) -> Result<()> {
@@ -184,11 +201,20 @@ pub fn busy() -> bool {
         .is_some()
     }
 }
+// Authorization belongs to this parent and this exact verified package.
+fn handoff_name(file: Ready, automatic: bool) -> String {
+    format!(
+        "handoff.{}.{}.{}.{}",
+        file.version,
+        file.auto,
+        automatic,
+        digest(&file.package)
+    )
+}
 pub fn launch(ready: Ready, mode: &Binding, automatic: bool, quiet: bool) -> Result<()> {
     ready.validate()?;
     if registry::saved_binding().as_ref() != Some(mode)
-        || !guard::clear(mode)
-        || automatic && !registry::auto_updates()
+        || automatic && (!registry::auto_updates() || !guard::clear(mode))
     {
         return Err(Error::Busy);
     }
@@ -199,7 +225,7 @@ pub fn launch(ready: Ready, mode: &Binding, automatic: bool, quiet: bool) -> Res
     let pid = std::process::id();
     let helper = helper(pid)?;
     let old = read(&path)?;
-    let handoff = event("handoff", pid)?;
+    let handoff = event(&handoff_name(ready, automatic), pid)?;
     new_file(&helper, &[&old])?;
     let run = || {
         if read(&helper)? != old {
@@ -239,7 +265,7 @@ fn swap(
     let stage = pending(ready_file.auto)?;
     let contents = read(&stage)?;
     let (version, next) = unpack(&contents)?;
-    if version != ready_file.version {
+    if version != ready_file.version || package_id(&contents) != ready_file.package {
         return Err(Error::Integrity);
     }
     let original = read(&helper(parent)?)?;
@@ -256,7 +282,7 @@ fn swap(
     replace_and_start(&live, &original, next, command, 20000, || {
         (!automatic || registry::auto_updates())
             && registry::saved_binding().as_ref() == Some(mode)
-            && guard::clear(mode)
+            && (!automatic || guard::clear(mode))
     })
     .map(|_| ())
 }
@@ -311,7 +337,7 @@ fn replace_and_start(
 }
 fn temporary(path: PathBuf, data: &[u8]) -> Result<Staged> {
     new_file(&path, &[data])?;
-    Ok(Staged(path))
+    Ok(Staged(path, [0; 32]))
 }
 pub fn installer() -> bool {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -330,7 +356,25 @@ pub fn installer() -> bool {
     let Some(version) = args.get(3).and_then(|s| version(s.to_str()?).ok()) else {
         return true;
     };
-    let automatic = args.get(4).is_some_and(|s| s == "scheduled");
+    let automatic = match args.get(4).and_then(|s| s.to_str()) {
+        Some("scheduled") if auto => true,
+        Some("requested") => false,
+        _ => return true,
+    };
+    if args.len() != 6 || !matches!(args[5].to_str(), Some("quiet" | "show")) {
+        return true;
+    }
+    let Ok(contents) = pending(auto).and_then(|p| read(&p)) else {
+        return true;
+    };
+    if unpack(&contents).map(|x| x.0) != Ok(version) {
+        return true;
+    }
+    let file = Ready {
+        version,
+        auto,
+        package: package_id(&contents),
+    };
     let display = if args.get(5).is_some_and(|s| s == "quiet") {
         "quiet"
     } else {
@@ -343,9 +387,8 @@ pub fn installer() -> bool {
         return true;
     };
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS
-        || !guard::clear(&mode)
-        || (automatic && !registry::auto_updates())
-        || !signal("handoff", pid)
+        || (automatic && (!registry::auto_updates() || !guard::clear(&mode)))
+        || !signal(&handoff_name(file, automatic), pid)
         || !wait_for(pid)
     {
         return true;
@@ -362,7 +405,7 @@ pub fn installer() -> bool {
     let result = if another {
         Err(Error::Busy)
     } else {
-        swap(pid, Ready { version, auto }, automatic, display, &mode)
+        swap(pid, file, automatic, display, &mode)
     };
     if !matches!(result, Err(Error::Cancelled | Error::Busy)) {
         discard(auto);
@@ -447,4 +490,19 @@ impl Boot {
             }
         });
     }
+}
+
+#[test]
+fn handoff_is_bound_to_the_request_and_verified_bytes() {
+    let ready = Ready {
+        version: version("4.0.0").unwrap(),
+        auto: true,
+        package: package_id(b"first"),
+    };
+    assert_ne!(handoff_name(ready, false), handoff_name(ready, true));
+    let other = Ready {
+        package: package_id(b"second"),
+        ..ready
+    };
+    assert_ne!(handoff_name(ready, false), handoff_name(other, false));
 }

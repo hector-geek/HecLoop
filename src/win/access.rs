@@ -66,27 +66,30 @@ impl App {
         if let Some(p) = &self.info {
             use help::Item::*;
             return Some(match p.focus {
-                Auto => Focus::check(l("Автообновление", "Automatic updates"), self.updates.auto),
-                Menu => Focus::button("GitHub"),
+                Auto => Focus::check(help::auto_name(en), self.updates.auto),
+                Support => Focus(
+                    help::support_name(en).into(),
+                    ROLE_SYSTEM_BUTTONMENU,
+                    STATE_SYSTEM_HASPOPUP
+                        | if p.support {
+                            STATE_SYSTEM_EXPANDED
+                        } else {
+                            STATE_SYSTEM_COLLAPSED
+                        },
+                ),
+                Topic(i) => Focus::button(help::topics(en)[i]),
                 Update => Focus::button(&self.updates.label(en)),
-                Recheck => Focus::button(l("Проверить ещё", "Check again")),
-                Close | Exit => Focus::button(l("Закрыть", "Close")),
-                Address => Focus::button(l("Копировать URL", "Copy URL")),
-                Link(i) => Focus(
-                    match i {
-                        0 => l(
-                            "Открыть профиль Hector Geek на GitHub",
-                            "View Hector Geek’s GitHub profile",
-                        ),
-                        1 => l("Репозиторий GitHub", "GitHub Repository"),
-                        2 => l("История изменений", "Release Notes"),
-                        3 => l("Сообщить об ошибке", "Report an Issue"),
-                        _ => l("Лицензия MIT", "MIT License"),
-                    }
-                    .into(),
-                    ROLE_SYSTEM_LINK,
+                Demo(true) => Focus::button(l("Удержание", "Hold")),
+                Demo(false) => Focus::button(l("Повтор", "Repeat")),
+                Slider => Focus(
+                    format!("{} {} {}", l("Интервал", "Interval"), p.ms, l("мс", "ms")),
+                    ROLE_SYSTEM_SLIDER,
                     0,
                 ),
+                Cancel => Focus::button(l("Отмена", "Cancel")),
+                Install => Focus::button(l("Установить", "Install")),
+                Close => Focus::button(l("Закрыть", "Close")),
+                Link(i) => Focus(help::link_name(i, en).into(), ROLE_SYSTEM_LINK, 0),
             });
         }
         if let Some(p) = &self.popup {
