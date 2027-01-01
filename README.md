@@ -2,7 +2,7 @@
 
 # HecLoop
 
-A lightweight keyboard and mouse automation tool. Written in Rust. Portable. No installation required.
+HecLoop is a lightweight keyboard and mouse automation tool written in Rust. It runs as a single executable and requires no installation.
 
 **[Download for Windows](https://github.com/hector-geek/HecLoop/releases/latest/download/HecLoop.exe)** · [All releases](https://github.com/hector-geek/HecLoop/releases) · [Documentation](docs/INDEX.md)
 
@@ -38,7 +38,7 @@ A `1` should appear about once a second.
 
 See [Using HecLoop](docs/USAGE.md) for activation keys, profiles, and troubleshooting. [Human simulation](docs/USAGE.md#human-simulation) sets a 400 ms minimum interval and turns on automatically for recognized Path of Exile targets.
 
-HecLoop saves settings in the Windows registry. [Export your profiles](docs/USAGE.md#profiles) before moving to another computer. Automatic updates are off by default. Open **?** to [check for updates](docs/UPDATES.md).
+Settings and profiles are stored in the Windows registry. To move your profiles to another computer, [export each profile](docs/USAGE.md#import-and-export) as a `.tkc` file. Automatic updates are off by default. Open **?** to [check for updates](docs/UPDATES.md).
 
 Check the rules of each application before using automation.
 

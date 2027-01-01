@@ -1,0 +1,50 @@
+name: Bug report
+description: Report a problem with HecLoop.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Remove personal information from screenshots and error messages. Do not attach profile files, registry exports, passwords, or API keys.
+
+        For security vulnerabilities, follow our [security policy](https://github.com/hector-geek/HecLoop/blob/hecloop/SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: HecLoop version
+      placeholder: e.g. 3.6.0
+    validations:
+      required: true
+  - type: input
+    id: operating-system
+    attributes:
+      label: Operating system
+      placeholder: e.g. Windows 11 25H2, 64-bit
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: List the steps that lead to the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What did you expect to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: What happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: additional
+    attributes:
+      label: Additional information
+      description: Include relevant settings, error messages, or screenshots if they help explain the problem.

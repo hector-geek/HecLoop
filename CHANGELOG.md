@@ -4,8 +4,8 @@
 
 ## [3.6.0](https://github.com/hector-geek/HecLoop/releases/tag/v3.6.0)
 
-- Switch profiles, choose an application, and change the activation key from the tray.
-- Search for a window by process ID. Help now includes examples for six topics.
+- Use the new tray submenus to switch profiles, select an application, or change the activation key.
+- Search for applications by process ID from the tray. Help now includes examples for six topics.
 - Renamed Low load mode to Human simulation. It varies repeat timing and uses a minimum interval of 400 ms.
 - HecLoop remembers the monitor and window position. Automatic updates recheck running applications after sleep.
 - HecLoop retries missed key releases and skips overdue repeats. Fixed tray redraw issues.

@@ -1,6 +1,7 @@
 .cargo/config.toml
 .gitattributes
 .githooks/pre-push
+.github/ISSUE_TEMPLATE/bug_report.yml
 .github/workflows/external-links.yml
 .github/workflows/windows.yml
 .gitignore

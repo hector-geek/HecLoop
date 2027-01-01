@@ -35,7 +35,7 @@ Windows input is sent with `SendInput`. Target focus and process state can chang
 
 ## Persistence and compatibility
 
-Platform-independent data structures and validation live in `profiles.rs`. The Windows registry layer stores profiles for the current user and preserves a previous valid snapshot for recovery. `.tkc` files contain one exported profile. The key indexes and serialized profile versions are compatibility data. Changes require migration and recovery tests.
+Platform-independent data structures and validation live in `profiles.rs`. Profile names are limited to 40 UTF-16 code units. The Windows registry layer stores profiles for the current user and preserves a previous valid snapshot for recovery. `.tkc` files contain one exported profile. The key indexes and serialized profile versions are compatibility data. Changes require migration and recovery tests.
 
 ## Tests
 

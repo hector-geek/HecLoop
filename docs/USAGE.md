@@ -6,7 +6,7 @@ Try the [Notepad example](../README.md#getting-started) first. Open **?** in the
 
 Stop automation before changing a profile. Choose one way to direct input.
 
-- **Application** binds the profile to one running instance. Search by window title, executable name, or process ID (PID). Check the PID if several copies are open. The list refreshes when you open it. Close and reopen the list to refresh it. The tray also shows the selected PID when you hover over an ambiguous or shortened name.
+- **Application** binds the profile to one running instance. Search by window title, executable name, or process ID (PID). Check the PID if several copies are open. Reopen the list to refresh it. The tray also shows the selected PID when you hover over an ambiguous or shortened name.
 - **Auto-detect Diablo** and **Auto-detect Path of Exile** wait for a matching game window in the foreground. Launchers don't count. Path of Exile 2 is included.
 - **Work everywhere** sends input to the active application. Check which window has focus before starting.
 
@@ -52,13 +52,13 @@ Open a list and type. Exact matches appear first. The check mark identifies the 
 - Find profiles by name, mode, game, or executable. The second line shows the active row count and saved target. A game icon alone doesn't identify a running client.
 - Search checks both supported keyboard layouts locally without changing your text. Closing the list discards the query. See [search limits](LIMITATIONS.md#search-and-icons).
 
-Use the arrow keys or Page Up and Page Down to move through results. Tab and Shift+Tab move focus. Home and End jump to the start or end of the field or list. Enter selects a visible result. Esc clears the query, then closes the list. The **×** in the field clears only the text.
+Use the arrow keys or Page Up and Page Down to move through results. Tab and Shift+Tab move focus. Home and End jump to the start or end of the field or list. Enter selects a visible result. In the main window, press Esc to clear the search and again to close the list. In the tray, Esc closes the list immediately. The **×** in the field clears only the text.
 
 Drag or hold Shift while moving the cursor to select text. Ctrl+A, Ctrl+C, Ctrl+X, and Ctrl+V select all, copy, cut, and paste. Hold Ctrl with Left or Right to move by word, or with Backspace or Delete to remove a word.
 
 ## Profiles
 
-Open **•••** next to the profile name to create, duplicate, rename, import, export, or delete a profile. You can save up to 24 profiles. Names must be unique and fit within 40 UTF-16 code units. General can't be renamed or deleted. Deleting a profile requires confirmation. Press Esc to cancel. At least one profile must remain.
+Open **•••** next to the profile name to create, duplicate, rename, import, export, or delete a profile. You can save up to 24 profiles. Profile names must be unique. If an edit makes the name too long, HecLoop shows a warning and leaves the field unchanged. General can't be renamed or deleted. Deleting a profile requires confirmation. Press Esc to cancel. At least one profile must remain.
 
 General starts without a target. A name like `D4` or `PoE2` selects the corresponding game series for a new profile. Ambiguous names leave the target unset. Renaming updates the suggested target until you explicitly select or clear one. A manual selection saves the executable name. After restarting, select the intended window again if several copies are running.
 
